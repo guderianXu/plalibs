@@ -1,8 +1,82 @@
 #include <plasfm/sfm.hpp>
 
 #include <cassert>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
+
+namespace
+{
+
+class StubCameraDefinition final : public placamera::CameraDefinition
+{
+public:
+    StubCameraDefinition()
+        : definitionId_("stub-definition"), frame_(placoordinate::CoordinateFrameId{"world"})
+    {
+    }
+
+    const placamera::CameraDefinitionId& definitionId() const noexcept override { return definitionId_; }
+    std::string_view modelType() const noexcept override { return "stub"; }
+    int parameterSchemaVersion() const noexcept override { return 1; }
+    const placamera::FrameId& groundFrame() const noexcept override { return frame_; }
+    placamera::CapabilitySet capabilities() const noexcept override { return {}; }
+
+private:
+    placamera::CameraDefinitionId definitionId_;
+    placamera::FrameId frame_;
+};
+
+class StubRasterModel final : public placamera::RasterModel
+{
+public:
+    explicit StubRasterModel(std::string imageId)
+        : instanceId_(imageId + "-instance"), imageId_(std::move(imageId)), frame_("world")
+    {
+    }
+
+    const placamera::CameraInstanceId& instanceId() const noexcept override { return instanceId_; }
+    const placamera::CameraDefinition& definition() const noexcept override { return definition_; }
+    const placamera::CameraDefinitionId& definitionId() const noexcept override
+    {
+        return definition_.definitionId();
+    }
+    const placamera::ImageId& imageId() const noexcept override { return imageId_; }
+    std::string_view modelType() const noexcept override { return "stub"; }
+    int parameterSchemaVersion() const noexcept override { return 1; }
+    const placamera::FrameId& groundFrame() const noexcept override { return frame_; }
+    const placamera::ImageSize& imageSize() const noexcept override { return imageSize_; }
+    const std::optional<placamera::TimeReference>& captureTime() const noexcept override { return captureTime_; }
+    placamera::CapabilitySet capabilities() const noexcept override { return {}; }
+
+    placamera::EvaluationResult<placamera::Projection> groundToImage(
+        const placamera::GroundCoordinate&, const placamera::EvaluationOptions&) const override
+    {
+        return placamera::EvaluationResult<placamera::Projection>::failure(
+            placamera::CameraErrorCode::UnsupportedModel, "stub camera does not project");
+    }
+
+    placamera::EvaluationResult<placamera::ImagingLocus> imageToImagingLocus(
+        const placamera::ImageCoordinate&, const placamera::EvaluationOptions&) const override
+    {
+        return placamera::EvaluationResult<placamera::ImagingLocus>::failure(
+            placamera::CameraErrorCode::UnsupportedModel, "stub camera does not invert");
+    }
+
+private:
+    StubCameraDefinition definition_;
+    placamera::CameraInstanceId instanceId_;
+    placamera::ImageId imageId_;
+    placamera::FrameId frame_;
+    placamera::ImageSize imageSize_{100, 100};
+    std::optional<placamera::TimeReference> captureTime_;
+};
+
+} // namespace
 
 int main()
 {
@@ -33,5 +107,24 @@ int main()
         sawInvalidPair = sawInvalidPair || diagnostic.code == "invalid_verified_pair";
     }
     assert(sawInvalidPair);
+
+    plasfm::Problem trackProblem;
+    trackProblem.images.push_back({1, placamera::ImageId{"source-1"},
+                                   std::make_shared<StubRasterModel>("source-1")});
+    trackProblem.images.push_back({2, placamera::ImageId{"source-2"},
+                                   std::make_shared<StubRasterModel>("source-2")});
+    trackProblem.observations.push_back({10, 1, 0, {10.0, 20.0}, 1.0, std::nullopt});
+    trackProblem.observations.push_back({20, 2, 0, {11.0, 21.0}, 1.0, std::nullopt});
+    plasfm::VerifiedPair verifiedPair;
+    verifiedPair.firstImageId = 1;
+    verifiedPair.secondImageId = 2;
+    verifiedPair.inliers.push_back({100, 10, 20});
+    verifiedPair.id = 200;
+    trackProblem.verifiedPairs.push_back(std::move(verifiedPair));
+    const plasfm::Result tracked = plasfm::run(trackProblem);
+    assert(tracked.status == plasfm::Status::NotImplemented);
+    assert(tracked.tracks.size() == 1);
+    assert(tracked.tracks.front().id == 10);
+    assert((tracked.tracks.front().observationIds == std::vector<plasfm::EntityId>{10, 20}));
     return 0;
 }

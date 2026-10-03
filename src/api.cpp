@@ -1,9 +1,11 @@
 #include "plasfm/sfm.hpp"
+#include "plasfm/tracks/track_graph.hpp"
 
 #include <algorithm>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 namespace plasfm
 {
@@ -19,6 +21,30 @@ void addDiagnostic(std::vector<Diagnostic>* diagnostics,
     if (diagnostics != nullptr)
     {
         diagnostics->push_back(Diagnostic{severity, code, message});
+    }
+}
+
+void publishDiagnostic(const Diagnostic& diagnostic, const Callbacks& callbacks)
+{
+    if (callbacks.onDiagnostic)
+    {
+        callbacks.onDiagnostic(diagnostic.severity, diagnostic.message);
+    }
+}
+
+void publishTracks(const std::vector<TrackInput>& tracks, Result& result)
+{
+    result.tracks.reserve(tracks.size());
+    for (const TrackInput& track : tracks)
+    {
+        TrackResult published;
+        published.id = track.id;
+        published.observationIds.reserve(track.observations.size());
+        for (const Observation& observation : track.observations)
+        {
+            published.observationIds.push_back(observation.id);
+        }
+        result.tracks.push_back(std::move(published));
     }
 }
 
@@ -161,12 +187,47 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
         result.status = Status::InvalidInput;
         for (const Diagnostic& diagnostic : result.diagnostics)
         {
-            if (callbacks.onDiagnostic)
-            {
-                callbacks.onDiagnostic(diagnostic.severity, diagnostic.message);
-            }
+            publishDiagnostic(diagnostic, callbacks);
         }
         return result;
+    }
+
+    if (callbacks.shouldCancel && callbacks.shouldCancel())
+    {
+        result.status = Status::Cancelled;
+        return result;
+    }
+
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::TrackConstruction, 0.0);
+    }
+
+    std::vector<TrackInput> tracks;
+    if (!problem.tracks.empty())
+    {
+        tracks = problem.tracks;
+    }
+    else
+    {
+        TrackGraphResult graph = buildTrackGraph(problem.observations, problem.verifiedPairs);
+        result.diagnostics.insert(result.diagnostics.end(), graph.diagnostics.begin(), graph.diagnostics.end());
+        for (const Diagnostic& diagnostic : graph.diagnostics)
+        {
+            publishDiagnostic(diagnostic, callbacks);
+        }
+        if (!graph.succeeded())
+        {
+            result.status = Status::Failed;
+            return result;
+        }
+        tracks = std::move(graph.tracks);
+    }
+
+    publishTracks(tracks, result);
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::TrackConstruction, 1.0);
     }
 
     if (callbacks.shouldCancel && callbacks.shouldCancel())
