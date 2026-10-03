@@ -359,19 +359,31 @@ std::vector<plamatrix::Matrix3d> fivePointEssentialCandidates(
             design(row, column) = values[column];
         }
     }
-    const auto decomposition = design.jacobiSvd<plamatrix::ComputeFullV>();
+    // The reference implementation transposes the 5x9 design and extracts
+    // the last four columns of the complete left factor.  For a rank-deficient
+    // wide matrix this is numerically more stable than asking for full V on
+    // the wide input and also preserves the target's null-space orientation.
+    plamatrix::Matrix<double, 9, 5> transposed;
+    for (int row = 0; row < 5; ++row)
+    {
+        for (int column = 0; column < 9; ++column)
+        {
+            transposed(column, row) = design(row, column);
+        }
+    }
+    const auto decomposition = transposed.jacobiSvd<plamatrix::ComputeFullU>();
     if (decomposition.info() != plamatrix::Success)
     {
         return {};
     }
-    const auto& fullV = decomposition.matrixV();
+    const auto& fullU = decomposition.matrixU();
     std::array<std::array<double, 9>, 4> basis{};
     for (std::size_t component = 0; component < 4; ++component)
     {
         for (std::size_t entry = 0; entry < 9; ++entry)
         {
-            basis[component][entry] = fullV(static_cast<plamatrix::Index>(entry),
-                                             static_cast<plamatrix::Index>(5 + component));
+            basis[component][entry] = fullU(static_cast<plamatrix::Index>(entry),
+                                            static_cast<plamatrix::Index>(5 + component));
         }
     }
 

@@ -164,6 +164,10 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_two_view_initialization_test COMMAND plasfm_two_view_initialization_test)
 
+    add_executable(plasfm_five_point_differential_test tests/five_point_differential_test.cpp)
+    target_link_libraries(plasfm_five_point_differential_test PRIVATE plasfm::plasfm plamatrix::plamatrix)
+    add_test(NAME plasfm_five_point_differential_test COMMAND plasfm_five_point_differential_test)
+
     add_executable(plasfm_bundle_problem_test tests/bundle_problem_test.cpp)
     target_link_libraries(plasfm_bundle_problem_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_bundle_problem_test COMMAND plasfm_bundle_problem_test)
