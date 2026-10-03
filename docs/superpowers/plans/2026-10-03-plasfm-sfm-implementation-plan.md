@@ -130,7 +130,7 @@
 
 **步骤：**
 
-- [ ] 定义 image、verified pair、observation、track、camera、component、reconstructed point 的稳定 ID。
+- [x] 定义 image、verified pair、observation、track、camera、component、reconstructed point 的稳定 ID。
 - [x] 用 image ID、track ID、x/y、尺度、可选不确定度和确定性的源顺序表示观测。
 - [x] 在已经由 PLA 库负责表示的地方直接引用 `placamera` 的相机定义/状态；不能复制成另一套通用相机类。
 - [x] 允许调用方提供 verified pairs 或 tracks，并验证重复归属、无效 ID、不一致的图像顺序和混用的坐标约定。

@@ -47,6 +47,7 @@ struct VerifiedPair
     EntityId firstImageId = 0;
     EntityId secondImageId = 0;
     std::vector<VerifiedMatch> inliers;
+    EntityId id = 0;
 };
 
 struct Problem

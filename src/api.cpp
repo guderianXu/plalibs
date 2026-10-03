@@ -86,14 +86,17 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
         valid = false;
     }
 
+    std::unordered_set<EntityId> verifiedPairIds;
+    std::unordered_set<EntityId> verifiedMatchIds;
     for (const VerifiedPair& pair : problem.verifiedPairs)
     {
-        if (pair.firstImageId == 0 || pair.secondImageId == 0 ||
+        if (pair.id == 0 || !verifiedPairIds.insert(pair.id).second ||
+            pair.firstImageId == 0 || pair.secondImageId == 0 ||
             pair.firstImageId == pair.secondImageId ||
             !imageIds.contains(pair.firstImageId) || !imageIds.contains(pair.secondImageId))
         {
             addDiagnostic(diagnostics, DiagnosticSeverity::Error,
-                          "invalid_verified_pair", "verified pairs must reference two distinct known images");
+                          "invalid_verified_pair", "verified pairs must have unique IDs and reference two distinct known images");
             valid = false;
         }
         if (pair.inliers.empty())
@@ -104,6 +107,12 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
         }
         for (const VerifiedMatch& match : pair.inliers)
         {
+            if (match.id == 0 || !verifiedMatchIds.insert(match.id).second)
+            {
+                addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                              "invalid_verified_match", "verified matches must have unique non-zero IDs");
+                valid = false;
+            }
             const auto first = observationsById.find(match.firstObservationId);
             const auto second = observationsById.find(match.secondObservationId);
             if (first == observationsById.end() || second == observationsById.end() ||

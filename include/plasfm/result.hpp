@@ -1,7 +1,9 @@
 #pragma once
 
 #include "plasfm/callbacks.hpp"
+#include "plasfm/problem.hpp"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -25,9 +27,48 @@ struct Diagnostic
     std::string message;
 };
 
+/** Published camera state for one input image.
+ *
+ * The model is kept as the PLA camera abstraction so callers can consume the
+ * same camera implementation without a plasfm-specific compatibility layer.
+ */
+struct CameraResult
+{
+    EntityId imageId = 0;
+    placamera::RasterModelPtr model;
+    std::optional<placamera::Pose> pose;
+};
+
+/** Published reconstructed point and its stable observation membership. */
+struct PointResult
+{
+    EntityId id = 0;
+    placamera::GroundCoordinate position;
+    std::vector<EntityId> observationIds;
+};
+
+/** Published feature track before/alongside point filtering. */
+struct TrackResult
+{
+    EntityId id = 0;
+    std::vector<EntityId> observationIds;
+};
+
+/** Published connected component membership. */
+struct ComponentResult
+{
+    EntityId id = 0;
+    std::vector<EntityId> imageIds;
+    std::vector<EntityId> pointIds;
+};
+
 struct Result
 {
     Status status = Status::Failed;
+    std::vector<CameraResult> cameras;
+    std::vector<TrackResult> tracks;
+    std::vector<PointResult> points;
+    std::vector<ComponentResult> components;
     std::vector<Diagnostic> diagnostics;
 
     bool succeeded() const noexcept
