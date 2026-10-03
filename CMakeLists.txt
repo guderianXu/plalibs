@@ -160,6 +160,10 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_initial_pair_trial_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_initial_pair_trial_test COMMAND plasfm_initial_pair_trial_test)
 
+    add_executable(plasfm_initial_pair_differential_test tests/initial_pair_differential_test.cpp)
+    target_link_libraries(plasfm_initial_pair_differential_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_initial_pair_differential_test COMMAND plasfm_initial_pair_differential_test)
+
     add_executable(plasfm_two_view_initialization_test tests/two_view_initialization_test.cpp)
     target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_two_view_initialization_test COMMAND plasfm_two_view_initialization_test)
