@@ -33,9 +33,9 @@
 - `run` 已报告初始化、BA 和注册三个公开进度阶段；帧式 BA 显式固定锚点和尺度相机，并在结果点中保留原始观测 ID。两视图 bootstrap 仍沿用已有专用组装路径，以保持现有初始 pair 数值行为；多相机串行注册的真实基线 fixture 仍待补齐。
 - 组件图已抽成公开的确定性 `components::buildImageComponents`；Sim(3) 拟合使用 `plamatrix` SVD 完成。提供 `Problem.componentTies` 后，库会按稳定组件 ID 分组对应点、拟合并应用组件间相似变换，并将连通组件折叠为一个结果组件；该步骤不做 RANSAC，鲁棒对应关系仍由上游负责。
 - `CameraResult.registered` 区分已进入当前 SfM 规范的相机和仅作为输入保留的相机状态；取消或注册停滞时，部分结果仍可被调用方安全识别。
-- 多个断开组件现在会分别执行局部 SfM 并聚合结果；有足够有效 `componentTies` 时会完成 Sim(3) 合并并发布 `global_bundle_pending`，对应不足或图不连通时保留局部结果并发布 `component_merge_pending`。
+- 多个断开组件现在会分别执行局部 SfM 并聚合结果；有足够有效 `componentTies` 时会完成 Sim(3) 合并，并把合并后的点作为初值送入 `plabundle` 全局 BA。全局 BA 会固定各局部组件的规范相机和 tie 点，成功时发布 `global_bundle_solved`；对应不足、模型不支持或求解失败时保留已合并结果并发布 `global_bundle_skipped`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
-- 全局合并后的 `plabundle` BA、组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。原因是当前 `FrameBundleOptions` 还不能表达“跨局部组件的点对应/相似变换约束”；直接把断开的轨迹送入一个全局 BA 会留下未约束的独立规范自由度，因此当前实现明确返回 `global_bundle_pending`，不静默运行不等价的优化。
+- 组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。全局 BA 通过固定每个局部组件的规范相机和 `componentTies` 对应的轨迹点消除独立规范自由度；后续仍需要真实项目序列化数据验证其与旧实现的阶段级数值一致性。
 
 ## 已发现的版本问题
 

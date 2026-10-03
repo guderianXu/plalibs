@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_set>
 #include <unordered_map>
 
 namespace plasfm::bundle
@@ -74,6 +75,18 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
     {
         problem.fixedCameraIndices.push_back(static_cast<int>(options.scaleCameraIndex));
     }
+    for (const EntityId imageId : options.fixedCameraIds)
+    {
+        const auto camera = cameraIndices.find(imageId);
+        if (camera != cameraIndices.end())
+        {
+            problem.fixedCameraIndices.push_back(camera->second);
+        }
+    }
+    std::sort(problem.fixedCameraIndices.begin(), problem.fixedCameraIndices.end());
+    problem.fixedCameraIndices.erase(
+        std::unique(problem.fixedCameraIndices.begin(), problem.fixedCameraIndices.end()),
+        problem.fixedCameraIndices.end());
     problem.gauge.policy = plabundle::GaugePolicy::RequireExplicitGauge;
     problem.gauge.referenceAnchorCameraIndex = static_cast<int>(options.anchorCameraIndex);
     problem.gauge.referenceScaleCameraIndex = static_cast<int>(options.scaleCameraIndex);
@@ -91,6 +104,25 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
 
     std::vector<EntityId> trackIds;
     std::vector<std::vector<EntityId>> trackObservationIds;
+    std::unordered_map<EntityId, std::array<double, 3>> pointSeeds;
+    for (const FrameBundlePointSeed& seed : options.pointSeeds)
+    {
+        if (seed.trackId != 0 && finitePoint(seed.point))
+        {
+            pointSeeds.emplace(seed.trackId, seed.point);
+        }
+    }
+    std::unordered_map<EntityId, FrameBundlePointConstraint> pointConstraints;
+    for (const FrameBundlePointConstraint& constraint : options.pointConstraints)
+    {
+        if (constraint.trackId != 0 && finitePoint(constraint.point) &&
+            std::isfinite(constraint.sigmaMeters) && constraint.sigmaMeters > 0.0 &&
+            std::isfinite(constraint.weight) && constraint.weight > 0.0)
+        {
+            pointConstraints.emplace(constraint.trackId, constraint);
+        }
+    }
+    const std::unordered_set<EntityId> fixedTrackIds(options.fixedTrackIds.begin(), options.fixedTrackIds.end());
     trackIds.reserve(tracks.size());
     trackObservationIds.reserve(tracks.size());
     for (const TrackInput& track : tracks)
@@ -101,6 +133,11 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
         }
 
         std::optional<std::array<double, 3>> initialPoint;
+        const auto seededPoint = pointSeeds.find(track.id);
+        if (seededPoint != pointSeeds.end())
+        {
+            initialPoint = seededPoint->second;
+        }
         for (std::size_t first = 0; first < track.observations.size() && !initialPoint; ++first)
         {
             for (std::size_t second = first + 1; second < track.observations.size(); ++second)
@@ -149,7 +186,21 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
         {
             continue;
         }
+        const auto pointConstraint = pointConstraints.find(track.id);
+        if (pointConstraint != pointConstraints.end())
+        {
+            plabundle::ControlPointConstraint constraint;
+            constraint.point = pointConstraint->second.point;
+            constraint.sigmaMeters = pointConstraint->second.sigmaMeters;
+            constraint.weight = pointConstraint->second.weight;
+            bundleTrack.controlPointConstraints.push_back(constraint);
+        }
+        const int bundleTrackIndex = static_cast<int>(problem.tracks.size());
         problem.tracks.push_back(std::move(bundleTrack));
+        if (fixedTrackIds.contains(track.id))
+        {
+            problem.fixedTrackIndices.push_back(bundleTrackIndex);
+        }
         trackIds.push_back(track.id);
         std::vector<EntityId> observationIds;
         observationIds.reserve(track.observations.size());

@@ -272,11 +272,11 @@
 - [x] 迁移组件划分、组件对应关系分组、尺度处理和确定性的合并顺序；对应关系由调用方通过 `Problem.componentTies` 提供，RANSAC 仍由上游负责。
 - [ ] 可以使用 `plamatrix` 的 SVD/优化基础运算，不能引入第二套数值实现。
 - [ ] 合并和最终重新编号过程中保留稳定的组件 ID 和点 ID。
-- [ ] 合并后重新执行当前应用相同的全局 BA 阶段。
+- [x] 合并后重新执行当前应用相同的全局 BA 阶段；合并点作为初值，局部规范相机和 tie 点进入 `plabundle` 的固定参数集合。
 
 **验证：** 组件数量、合并序列、Sim(3) 参数、点/相机变换和最终顺序与基线一致。
 
-**当前进展（2026-10-03）：** 已将确定性的图像组件构建抽成公开 `components::buildImageComponents`，并新增基于 `plamatrix` SVD 的无 RANSAC Sim(3) 拟合核心及独立退化测试。多个断开组件现在会分别执行局部 SfM；`Problem.componentTies` 已完成契约校验，顶层会按组件对拟合并应用 Sim(3)，沿稳定组件图传播到根组件，并在图连通时折叠结果。当前仍返回 `global_bundle_pending`，因为合并后的全局 `plabundle` BA 还需要公开的跨组件点对应/相似变换约束接口；在该接口存在前直接运行全局 BA 会保留独立规范自由度，不能保证与当前算法一致。
+**当前进展（2026-10-03）：** 已将确定性的图像组件构建抽成公开 `components::buildImageComponents`，并新增基于 `plamatrix` SVD 的无 RANSAC Sim(3) 拟合核心及独立退化测试。多个断开组件现在会分别执行局部 SfM；`Problem.componentTies` 已完成契约校验，顶层会按组件对拟合并应用 Sim(3)，沿稳定组件图传播到根组件，并在图连通时折叠结果。合并后的点作为初值进入 `plabundle` 全局 BA，并固定各组件的规范相机和 tie 点，以避免 BA 重新引入独立规范自由度；集成测试现在覆盖 `global_bundle_solved`。真实序列化输入的完整阶段级差分仍待补齐。
 
 ## 阶段 4：让 Align Photos 调用库
 

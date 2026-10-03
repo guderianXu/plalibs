@@ -93,7 +93,7 @@ int main()
         {903, firstObservations[0][4], firstObservations[1][4]}};
 
     const plasfm::Result result = plasfm::run(problem);
-    if (result.status != plasfm::Status::NotImplemented || result.components.size() != 1 ||
+    if (result.status != plasfm::Status::Success || result.components.size() != 1 ||
         result.cameras.size() != 4 ||
         std::count_if(result.cameras.begin(), result.cameras.end(), [](const plasfm::CameraResult& camera) {
             return camera.registered;
@@ -107,7 +107,7 @@ int main()
         });
     const auto globalBundle = std::find_if(
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
-            return diagnostic.code == "global_bundle_pending";
+            return diagnostic.code == "global_bundle_solved";
         });
     if (pending != result.diagnostics.end() || globalBundle == result.diagnostics.end())
     {

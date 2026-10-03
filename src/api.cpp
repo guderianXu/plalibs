@@ -580,6 +580,133 @@ bool mergeComponentResults(const Problem& problem,
     return mergedAll;
 }
 
+bool refineMergedBundle(const Problem& problem,
+                        const std::vector<TrackInput>& tracks,
+                        const components::GraphResult& graph,
+                        const Options& options,
+                        Result& aggregate)
+{
+    std::vector<ImageInput> images;
+    images.reserve(problem.images.size());
+    std::unordered_map<EntityId, const CameraResult*> camerasByImage;
+    for (const CameraResult& camera : aggregate.cameras)
+    {
+        camerasByImage.emplace(camera.imageId, &camera);
+    }
+    for (const ImageInput& input : problem.images)
+    {
+        const auto camera = camerasByImage.find(input.id);
+        if (camera == camerasByImage.end() || !camera->second->model)
+        {
+            return false;
+        }
+        images.push_back({input.id, input.sourceId, camera->second->model});
+    }
+    if (images.size() < 2)
+    {
+        return false;
+    }
+
+    std::unordered_map<EntityId, std::size_t> imageIndices;
+    for (std::size_t index = 0; index < images.size(); ++index)
+    {
+        imageIndices.emplace(images[index].id, index);
+    }
+    const auto rootComponent = std::min_element(
+        graph.components.begin(), graph.components.end(), [](const ComponentResult& first, const ComponentResult& second) {
+            return first.id < second.id;
+        });
+    if (rootComponent == graph.components.end() || rootComponent->imageIds.size() < 2)
+    {
+        return false;
+    }
+    const auto anchor = imageIndices.find(rootComponent->imageIds[0]);
+    const auto scale = imageIndices.find(rootComponent->imageIds[1]);
+    if (anchor == imageIndices.end() || scale == imageIndices.end())
+    {
+        return false;
+    }
+
+    bundle::FrameBundleOptions bundleOptions;
+    bundleOptions.anchorCameraIndex = anchor->second;
+    bundleOptions.scaleCameraIndex = scale->second;
+    bundleOptions.threadCount = static_cast<int>(std::max<std::size_t>(1, options.threadCount));
+    bundleOptions.maxIterations = std::max(1, options.bundleMaxIterations);
+    bundleOptions.refineCameraPose = options.refineCameraPose;
+    bundleOptions.refineSharedIntrinsics = options.refineSharedIntrinsics;
+    bundleOptions.enablePointFilter = options.enableBundlePointFilter;
+
+    std::unordered_set<EntityId> fixedCameraIds;
+    for (const ComponentResult& component : graph.components)
+    {
+        if (component.imageIds.size() >= 2)
+        {
+            fixedCameraIds.insert(component.imageIds[0]);
+            fixedCameraIds.insert(component.imageIds[1]);
+        }
+    }
+    bundleOptions.fixedCameraIds.assign(fixedCameraIds.begin(), fixedCameraIds.end());
+    std::sort(bundleOptions.fixedCameraIds.begin(), bundleOptions.fixedCameraIds.end());
+
+    std::unordered_map<EntityId, EntityId> observationToTrack;
+    for (const TrackInput& track : tracks)
+    {
+        for (const Observation& observation : track.observations)
+        {
+            observationToTrack.emplace(observation.id, track.id);
+        }
+    }
+    for (const PointResult& point : aggregate.points)
+    {
+        bundleOptions.pointSeeds.push_back(
+            {point.id, {point.position.position[0], point.position.position[1], point.position.position[2]}});
+    }
+    std::unordered_set<EntityId> fixedTrackIds;
+    for (const ComponentTie& tie : problem.componentTies)
+    {
+        const auto firstTrack = observationToTrack.find(tie.firstObservationId);
+        const auto secondTrack = observationToTrack.find(tie.secondObservationId);
+        if (firstTrack == observationToTrack.end() || secondTrack == observationToTrack.end())
+        {
+            continue;
+        }
+        fixedTrackIds.insert(firstTrack->second);
+        fixedTrackIds.insert(secondTrack->second);
+    }
+    bundleOptions.fixedTrackIds.assign(fixedTrackIds.begin(), fixedTrackIds.end());
+    std::sort(bundleOptions.fixedTrackIds.begin(), bundleOptions.fixedTrackIds.end());
+
+    const bundle::FrameBundleResult bundleResult =
+        bundle::solveFrameBundle(images, tracks, bundleOptions);
+    aggregate.diagnostics.insert(aggregate.diagnostics.end(),
+                                bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
+    if (!bundleResult.succeeded())
+    {
+        return false;
+    }
+
+    for (std::size_t index = 0; index < images.size() && index < bundleResult.cameras.size(); ++index)
+    {
+        for (CameraResult& camera : aggregate.cameras)
+        {
+            if (camera.imageId != images[index].id)
+            {
+                continue;
+            }
+            const auto pose = bundleResult.cameras[index].pose();
+            camera.pose = pose;
+            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(camera.model.get());
+            if (frame != nullptr)
+            {
+                camera.model = std::make_shared<const placamera::FramePinholeModel>(
+                    frame->withPose(frame->instanceId(), pose));
+            }
+        }
+    }
+    aggregate.points = bundleResult.points;
+    return true;
+}
+
 Result runIndependentComponents(const Problem& problem,
                                 const std::vector<TrackInput>& tracks,
                                 const components::GraphResult& graph,
@@ -609,11 +736,18 @@ Result runIndependentComponents(const Problem& problem,
                         mergeComponentResults(problem, tracks, graph, aggregate, callbacks);
     if (merged)
     {
-        const Diagnostic diagnostic{DiagnosticSeverity::Info,
-                                    "global_bundle_pending",
-                                    "components are merged, but global bundle adjustment is not enabled yet"};
+        const bool bundled = refineMergedBundle(problem, tracks, graph, options, aggregate);
+        const Diagnostic diagnostic{bundled ? DiagnosticSeverity::Info : DiagnosticSeverity::Warning,
+                                    bundled ? "global_bundle_solved" : "global_bundle_skipped",
+                                    bundled ? "merged components were refined by plabundle"
+                                            : "merged components were kept without a usable global bundle solution"};
         aggregate.diagnostics.push_back(diagnostic);
         publishDiagnostic(diagnostic, callbacks);
+        if (bundled && allSucceeded)
+        {
+            aggregate.status = Status::Success;
+            return aggregate;
+        }
     }
     else
     {
