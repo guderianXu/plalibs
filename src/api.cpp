@@ -294,7 +294,8 @@ Problem initializedProblem(const Problem& problem, const initialization::TwoView
 
 void publishCameras(const Problem& problem,
                     Result& result,
-                    const std::optional<initialization::TwoViewResult>& initialization)
+                    const std::optional<initialization::TwoViewResult>& initialization,
+                    const std::unordered_set<EntityId>* registeredImageIds)
 {
     result.cameras.reserve(problem.images.size());
     for (const ImageInput& image : problem.images)
@@ -302,6 +303,7 @@ void publishCameras(const Problem& problem,
         CameraResult camera;
         camera.imageId = image.id;
         camera.model = image.camera;
+        camera.registered = registeredImageIds != nullptr && registeredImageIds->contains(image.id);
         if (const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get()))
         {
             camera.pose = frame->pose();
@@ -495,8 +497,10 @@ bool registerIncrementalImages(const Problem& problem,
                                const Options& options,
                                Problem& geometryProblem,
                                Result& result,
-                               const Callbacks& callbacks)
+                               const Callbacks& callbacks,
+                               std::unordered_set<EntityId>& registeredImageIds)
 {
+    registeredImageIds.clear();
     if (!result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
     {
         return false;
@@ -512,6 +516,7 @@ bool registerIncrementalImages(const Problem& problem,
 
     std::vector<EntityId> registeredOrder{pair->firstImageId, pair->secondImageId};
     std::unordered_set<EntityId> registered(registeredOrder.begin(), registeredOrder.end());
+    registeredImageIds = registered;
     registration::ResectionOptions resectionOptions;
     resectionOptions.minimumCorrespondences = 6;
 
@@ -571,6 +576,7 @@ bool registerIncrementalImages(const Problem& problem,
             }
         }
         registered.insert(selected->imageId);
+        registeredImageIds = registered;
         registeredOrder.push_back(selected->imageId);
         result.points = triangulatePointResults(tracks, geometryProblem, &registered);
         if (!refineRegisteredBundle(registeredOrder, tracks, options, geometryProblem, result))
@@ -855,12 +861,13 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         callbacks.onProgress(Stage::Registration, 0.0);
     }
     const bool registrationCancelled =
-        registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks);
+    registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks,
+                              initialRegisteredImages);
     if (registrationCancelled)
     {
         result.components.clear();
         publishComponents(tracks, geometryProblem, result);
-        publishCameras(geometryProblem, result, twoViewInitialization);
+        publishCameras(geometryProblem, result, twoViewInitialization, &initialRegisteredImages);
         result.status = Status::Cancelled;
         result.diagnostics.push_back({DiagnosticSeverity::Info,
                                       "sfm_cancelled",
@@ -873,7 +880,7 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     }
     result.components.clear();
     publishComponents(tracks, geometryProblem, result);
-    publishCameras(geometryProblem, result, twoViewInitialization);
+    publishCameras(geometryProblem, result, twoViewInitialization, &initialRegisteredImages);
     result.status = Status::NotImplemented;
     result.diagnostics.push_back({DiagnosticSeverity::Info,
                                   "pipeline_not_started",

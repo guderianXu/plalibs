@@ -69,6 +69,7 @@ int main()
     };
     const auto result = plasfm::run(problem, options, callbacks);
     if (result.status != plasfm::Status::NotImplemented || result.cameras.size() != 2 ||
+        !result.cameras[0].registered || !result.cameras[1].registered ||
         !result.cameras[1].pose.has_value())
     {
         return 1;
@@ -101,7 +102,8 @@ int main()
         return registrationStarted;
     };
     const auto cancelled = plasfm::run(problem, options, cancellationCallbacks);
-    if (cancelled.status != plasfm::Status::Cancelled || cancelled.cameras.size() != 2)
+    if (cancelled.status != plasfm::Status::Cancelled || cancelled.cameras.size() != 2 ||
+        !cancelled.cameras[0].registered || !cancelled.cameras[1].registered)
     {
         return 1;
     }

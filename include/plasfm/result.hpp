@@ -37,6 +37,8 @@ struct CameraResult
     EntityId imageId = 0;
     placamera::RasterModelPtr model;
     std::optional<placamera::Pose> pose;
+    /** True when this camera was registered into the current SfM gauge. */
+    bool registered = false;
 };
 
 /** Published reconstructed point and its stable observation membership. */
