@@ -60,6 +60,12 @@ int main()
     assert(result.succeeded());
     assert(result.cameras.size() == 2);
     assert(result.points.size() == tracks.size());
+    assert(std::abs(result.cameras[0].pose().center[0]) < 1.0e-9);
+    assert(std::abs(result.cameras[0].pose().center[1]) < 1.0e-9);
+    assert(std::abs(result.cameras[0].pose().center[2]) < 1.0e-9);
+    assert(std::abs(std::hypot(result.cameras[1].pose().center[0] - result.cameras[0].pose().center[0],
+                               std::hypot(result.cameras[1].pose().center[1] - result.cameras[0].pose().center[1],
+                                          result.cameras[1].pose().center[2] - result.cameras[0].pose().center[2])) - 1.0) < 1.0e-6);
     assert(std::isfinite(result.finalCost));
     assert(result.finalCost <= result.initialCost + 1.0e-9);
     return 0;
