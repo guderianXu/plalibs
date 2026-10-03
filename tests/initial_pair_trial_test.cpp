@@ -70,5 +70,8 @@ int main()
     assert(trial.score.pointCount >= 8);
     assert(std::isfinite(trial.score.reprojectionError));
     assert(trial.score.accuracy >= 0.0);
+    const auto best = plasfm::initialization::selectBestInitialPairTrial(problem, tracks);
+    assert(best.has_value());
+    assert(best->candidate.pairId == pair.id);
     return 0;
 }
