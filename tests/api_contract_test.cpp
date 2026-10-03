@@ -123,6 +123,7 @@ int main()
     trackProblem.verifiedPairs.push_back(std::move(verifiedPair));
     const plasfm::Result tracked = plasfm::run(trackProblem);
     assert(tracked.status == plasfm::Status::NotImplemented);
+    assert(tracked.initialPairId.has_value() && *tracked.initialPairId == 200);
     assert(tracked.tracks.size() == 1);
     assert(tracked.tracks.front().id == 10);
     assert((tracked.tracks.front().observationIds == std::vector<plasfm::EntityId>{10, 20}));

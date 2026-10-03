@@ -1,4 +1,5 @@
 #include "plasfm/sfm.hpp"
+#include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
 #include <algorithm>
@@ -234,6 +235,15 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
     {
         result.status = Status::Cancelled;
         return result;
+    }
+
+    if (const auto initialPair = initialization::selectInitialPair(problem.verifiedPairs))
+    {
+        result.initialPairId = initialPair->pairId;
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "initial_pair_selected",
+                                      "deterministic initial image pair selected; pose initialization is pending"});
+        publishDiagnostic(result.diagnostics.back(), callbacks);
     }
 
     result.status = Status::NotImplemented;

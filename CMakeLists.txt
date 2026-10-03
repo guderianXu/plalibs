@@ -100,6 +100,7 @@ configure_file(
 add_library(plasfm STATIC
     src/api.cpp
     src/geometry/camera_geometry.cpp
+    src/initialization/initial_pair.cpp
     src/tracks/track_graph.cpp
 )
 add_library(plasfm::plasfm ALIAS plasfm)
@@ -144,6 +145,10 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_camera_geometry_test tests/camera_geometry_test.cpp)
     target_link_libraries(plasfm_camera_geometry_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_camera_geometry_test COMMAND plasfm_camera_geometry_test)
+
+    add_executable(plasfm_initial_pair_test tests/initial_pair_test.cpp)
+    target_link_libraries(plasfm_initial_pair_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_initial_pair_test COMMAND plasfm_initial_pair_test)
 endif()
 
 if(PLASFM_INSTALL)

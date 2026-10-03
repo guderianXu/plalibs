@@ -65,6 +65,7 @@ struct ComponentResult
 struct Result
 {
     Status status = Status::Failed;
+    std::optional<EntityId> initialPairId;
     std::vector<CameraResult> cameras;
     std::vector<TrackResult> tracks;
     std::vector<PointResult> points;
