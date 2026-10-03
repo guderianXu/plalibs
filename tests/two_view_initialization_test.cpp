@@ -39,9 +39,9 @@ int main()
     pair.id = 500;
     pair.firstImageId = 1;
     pair.secondImageId = 2;
-    const std::array<placamera::Vector3, 8> points{{
+    const std::array<placamera::Vector3, 5> points{{
         {{-1.0, -0.6, 4.0}}, {{0.2, -0.5, 4.5}}, {{1.0, -0.3, 5.0}}, {{-0.6, 0.1, 5.5}},
-        {{0.5, 0.2, 6.0}}, {{1.1, 0.5, 4.2}}, {{-1.2, 0.7, 5.2}}, {{0.0, 1.0, 6.5}}}};
+        {{0.5, 0.2, 6.0}}}};
     plasfm::EntityId observationId = 1000;
     plasfm::EntityId matchId = 2000;
     for (const auto& point : points)
@@ -62,8 +62,8 @@ int main()
     assert(selected.has_value());
     const auto initialized = plasfm::initialization::initializeTwoView(problem, *selected);
     assert(initialized.succeeded());
-    assert(initialized.cheiralityInliers >= 8);
-    assert(initialized.acceptedMatchIds.size() >= 8);
+    assert(initialized.cheiralityInliers >= 5);
+    assert(initialized.acceptedMatchIds.size() >= 5);
     assert(initialized.firstPose->center[0] == 0.0);
 
     const auto runResult = plasfm::run(problem);
@@ -71,6 +71,6 @@ int main()
     assert(runResult.cameras.size() == 2);
     assert(runResult.cameras[0].pose.has_value());
     assert(runResult.cameras[1].pose.has_value());
-    assert(runResult.points.size() >= 8);
+    assert(runResult.points.size() >= 5);
     return 0;
 }

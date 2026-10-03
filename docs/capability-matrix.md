@@ -26,8 +26,8 @@
 - `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；调用方仍需提供 verified pairs 或预构建 tracks。
 - `plasfm::geometry` 直接转发 `placamera::RasterModel` 的投影和反投影射线；帧式双视图三角化直接调用 `FramePinholeNumericState::triangulatePair`。
 - 已知相机状态时，库会按观测源顺序尝试轨迹三角化，并发布点与图像组件归属；不支持的模型只产生结构化告警。
-- 初始化已加入帧式中心相机的确定性归一化八点本质矩阵、四分支位姿选择和正深度筛选；候选 pair 现在会经过初始化、三角化和两视图 BA 后再按完整字段比较。
-- trial 的重投影误差已按观测尺度统计；accuracy 使用 PlaCamera 投影的确定性数值 Jacobian。要达到旧程序逐位一致，还需要迁移其帧相机解析 Jacobian 和五点位姿路径。
+- 初始化已加入帧式中心相机的确定性五点本质矩阵候选生成、四分支位姿选择和正深度筛选；候选 pair 现在会经过初始化、三角化和两视图 BA 后再按完整字段比较。输入匹配已由上游完成几何验证，`plasfm` 不执行 RANSAC。
+- trial 的重投影误差已按观测尺度统计；accuracy 使用 PlaCamera 投影的确定性数值 Jacobian。要达到旧程序逐位一致，还需要迁移其帧相机解析 Jacobian，以及用差分 fixture 校准五点求解中的 SVD/多项式舍入。
 - `plabundle` 帧式 BA 已接入两视图初始化后的第一轮，显式固定锚点和尺度基线；`plabundle` 负责 BA 残差、求解器和质量结果。
 - 中心帧相机已提供不带 RANSAC 的确定性 DLT resection，以及按“支持数降序、图像 ID 降序”的增量注册调度。RANSAC、特征匹配和几何验证仍由库外部负责。
 - 组件 Sim(3) 合并、完整多轮 BA 和与旧实现的阶段级差分仍未完成。

@@ -103,6 +103,7 @@ add_library(plasfm STATIC
     src/geometry/camera_geometry.cpp
     src/initialization/initial_pair.cpp
     src/initialization/initial_pair_trial.cpp
+    src/initialization/five_point_essential.cpp
     src/initialization/two_view_initialize.cpp
     src/registration/resection.cpp
     src/registration/incremental.cpp

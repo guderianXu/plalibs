@@ -1,6 +1,7 @@
 #include "plasfm/initialization/two_view_initialize.hpp"
 
 #include "plasfm/geometry/camera_geometry.hpp"
+#include "five_point_essential.hpp"
 
 #include <placamera/frame_camera.h>
 #include <placamera/frame_numeric_state.h>
@@ -276,26 +277,72 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
         }
         correspondences.push_back({match.id, *first->second, *second->second, *firstBearing, *secondBearing});
     }
-    if (correspondences.size() < 8)
+    if (correspondences.size() < 5)
     {
         return failure(TwoViewStatus::InsufficientCorrespondences, pair,
-                       "two-view initialization requires at least eight valid correspondences");
+                       "two-view initialization requires at least five valid correspondences");
     }
 
-    plamatrix::MatrixXd design(static_cast<plamatrix::Index>(correspondences.size()), 9);
-    for (plamatrix::Index row = 0; row < design.rows(); ++row)
-    {
-        const auto& first = correspondences[static_cast<std::size_t>(row)].firstBearing;
-        const auto& second = correspondences[static_cast<std::size_t>(row)].secondBearing;
-        const double values[9]{second[0] * first[0], second[0] * first[1], second[0] * first[2],
-                               second[1] * first[0], second[1] * first[1], second[1] * first[2],
-                               second[2] * first[0], second[2] * first[1], second[2] * first[2]};
-        for (int column = 0; column < 9; ++column)
+    const auto buildEightPointDesign = [&]() {
+        plamatrix::MatrixXd design(static_cast<plamatrix::Index>(correspondences.size()), 9);
+        for (plamatrix::Index row = 0; row < design.rows(); ++row)
         {
-            design(row, column) = values[column];
+            const auto& first = correspondences[static_cast<std::size_t>(row)].firstBearing;
+            const auto& second = correspondences[static_cast<std::size_t>(row)].secondBearing;
+            const double values[9]{second[0] * first[0], second[0] * first[1], second[0] * first[2],
+                                   second[1] * first[0], second[1] * first[1], second[1] * first[2],
+                                   second[2] * first[0], second[2] * first[1], second[2] * first[2]};
+            for (int column = 0; column < 9; ++column)
+            {
+                design(row, column) = values[column];
+            }
         }
+        return design;
+    };
+
+    // The matching stage owns RANSAC.  We therefore enumerate a bounded,
+    // deterministic set of five-match windows only to cover a degenerate
+    // ordering in an otherwise verified inlier list; no random sampling or
+    // outlier decision is made here.
+    std::vector<Matrix3> essentialCandidates;
+    const std::size_t subsetCount = correspondences.size() - 4;
+    const std::size_t stride = std::max<std::size_t>(1, subsetCount / 8);
+    std::size_t windows = 0;
+    for (std::size_t begin = 0; begin < subsetCount && windows < 16; begin += stride, ++windows)
+    {
+        std::array<placamera::Vector3, 5> first{};
+        std::array<placamera::Vector3, 5> second{};
+        for (std::size_t offset = 0; offset < 5; ++offset)
+        {
+            first[offset] = correspondences[begin + offset].firstBearing;
+            second[offset] = correspondences[begin + offset].secondBearing;
+        }
+        const auto candidates = fivePointEssentialCandidates(first, second);
+        essentialCandidates.insert(essentialCandidates.end(), candidates.begin(), candidates.end());
     }
-    const Matrix3 essential = toEssential(design);
+    if (subsetCount > 1 && (subsetCount - 1) % stride != 0)
+    {
+        std::array<placamera::Vector3, 5> first{};
+        std::array<placamera::Vector3, 5> second{};
+        const std::size_t begin = subsetCount - 1;
+        for (std::size_t offset = 0; offset < 5; ++offset)
+        {
+            first[offset] = correspondences[begin + offset].firstBearing;
+            second[offset] = correspondences[begin + offset].secondBearing;
+        }
+        const auto candidates = fivePointEssentialCandidates(first, second);
+        essentialCandidates.insert(essentialCandidates.end(), candidates.begin(), candidates.end());
+    }
+
+    Matrix3 essential = Matrix3::Zero();
+    if (essentialCandidates.empty() && correspondences.size() >= 8)
+    {
+        essential = toEssential(buildEightPointDesign());
+    }
+    else if (!essentialCandidates.empty())
+    {
+        essential = essentialCandidates.front();
+    }
     if (essential.norm() <= 1.0e-12 || !essential.allFinite())
     {
         return failure(TwoViewStatus::Degenerate, pair, "essential matrix estimation was degenerate");
@@ -313,37 +360,50 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     result.firstImageId = pair.firstImageId;
     result.secondImageId = pair.secondImageId;
     std::size_t bestCount = 0;
-    for (const PoseCandidate& candidate : decompose(essential))
-    {
-        const placamera::Pose secondPose = relativePose(firstFrame->groundFrame(), candidate);
-        const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
-        std::size_t count = 0;
-        std::vector<EntityId> accepted;
-        for (const Correspondence& correspondence : correspondences)
+    const auto evaluateEssential = [&](const Matrix3& candidateEssential) {
+        for (const PoseCandidate& candidate : decompose(candidateEssential))
         {
-            const auto triangulation = geometry::triangulatePair(firstRelative,
-                                                                  correspondence.first.pixel,
-                                                                  secondRelative,
-                                                                  correspondence.second.pixel);
-            if (triangulation.succeeded())
+            const placamera::Pose secondPose = relativePose(firstFrame->groundFrame(), candidate);
+            const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
+            std::size_t count = 0;
+            std::vector<EntityId> accepted;
+            for (const Correspondence& correspondence : correspondences)
             {
-                ++count;
-                accepted.push_back(correspondence.matchId);
+                const auto triangulation = geometry::triangulatePair(firstRelative,
+                                                                      correspondence.first.pixel,
+                                                                      secondRelative,
+                                                                      correspondence.second.pixel);
+                if (triangulation.succeeded())
+                {
+                    ++count;
+                    accepted.push_back(correspondence.matchId);
+                }
+            }
+            if (count > bestCount)
+            {
+                bestCount = count;
+                result.status = count >= 5 ? TwoViewStatus::Success : TwoViewStatus::Degenerate;
+                result.firstPose = firstPose;
+                result.secondPose = secondPose;
+                result.cheiralityInliers = count;
+                result.acceptedMatchIds = std::move(accepted);
             }
         }
-        if (count > bestCount)
+    };
+    if (!essentialCandidates.empty())
+    {
+        for (const Matrix3& candidate : essentialCandidates)
         {
-            bestCount = count;
-            result.status = count >= 8 ? TwoViewStatus::Success : TwoViewStatus::Degenerate;
-            result.firstPose = firstPose;
-            result.secondPose = secondPose;
-            result.cheiralityInliers = count;
-            result.acceptedMatchIds = std::move(accepted);
+            evaluateEssential(candidate);
         }
+    }
+    else
+    {
+        evaluateEssential(essential);
     }
     if (!result.succeeded())
     {
-        result.message = "none of the relative-pose branches produced eight positive-depth points";
+        result.message = "none of the relative-pose branches produced five positive-depth points";
     }
     return result;
 }
