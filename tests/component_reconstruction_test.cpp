@@ -39,8 +39,12 @@ int main()
     plasfm::Problem problem;
     const auto first = makeCamera(frame, "component-a-first", "component-a-first", 0.0);
     const auto second = makeCamera(frame, "component-a-second", "component-a-second", 1.0);
-    const auto third = makeCamera(frame, "component-b-first", "component-b-first", 0.0);
-    const auto fourth = makeCamera(frame, "component-b-second", "component-b-second", 1.0);
+    // Give the second disconnected pair a different physical baseline. Its
+    // local reconstruction therefore has a different arbitrary scale and the
+    // integration test must exercise the fitted Sim(3), rather than only an
+    // identity transform.
+    const auto third = makeCamera(frame, "component-b-first", "component-b-first", 5.0);
+    const auto fourth = makeCamera(frame, "component-b-second", "component-b-second", 7.0);
     problem.images = {{1, first->imageId(), first}, {2, second->imageId(), second},
                       {3, third->imageId(), third}, {4, fourth->imageId(), fourth}};
 
@@ -104,5 +108,32 @@ int main()
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "global_bundle_pending";
         });
-    return pending != result.diagnostics.end() || globalBundle == result.diagnostics.end() ? 1 : 0;
+    if (pending != result.diagnostics.end() || globalBundle == result.diagnostics.end())
+    {
+        return 1;
+    }
+
+    const auto pointForObservation = [&](plasfm::EntityId observationId) {
+        return std::find_if(result.points.begin(), result.points.end(), [&](const plasfm::PointResult& point) {
+            return std::find(point.observationIds.begin(), point.observationIds.end(), observationId) !=
+                   point.observationIds.end();
+        });
+    };
+    for (std::size_t index = 0; index < 3; ++index)
+    {
+        const auto target = pointForObservation(firstObservations[0][index]);
+        const auto source = pointForObservation(firstObservations[1][index]);
+        if (target == result.points.end() || source == result.points.end())
+        {
+            return 1;
+        }
+        for (std::size_t axis = 0; axis < 3; ++axis)
+        {
+            if (std::abs(target->position.position[axis] - source->position.position[axis]) > 1.0e-5)
+            {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
