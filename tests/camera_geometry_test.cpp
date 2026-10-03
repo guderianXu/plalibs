@@ -1,4 +1,5 @@
 #include "plasfm/geometry/camera_geometry.hpp"
+#include "plasfm/sfm.hpp"
 
 #include <placamera/frame_camera.h>
 
@@ -43,6 +44,23 @@ int main()
     assert(std::abs(intersection.value->point.position[0] - point.position[0]) < 1.0e-6);
     assert(std::abs(intersection.value->point.position[1] - point.position[1]) < 1.0e-6);
     assert(std::abs(intersection.value->point.position[2] - point.position[2]) < 1.0e-6);
+
+    plasfm::Problem problem;
+    problem.images.push_back({1, first->imageId(), first});
+    problem.images.push_back({2, second->imageId(), second});
+    problem.observations.push_back({10, 1, 0, firstProjection.value->image, 1.0, std::nullopt});
+    problem.observations.push_back({20, 2, 0, secondProjection.value->image, 1.0, std::nullopt});
+    plasfm::VerifiedPair pair;
+    pair.firstImageId = 1;
+    pair.secondImageId = 2;
+    pair.inliers.push_back({100, 10, 20});
+    pair.id = 200;
+    problem.verifiedPairs.push_back(pair);
+    const auto reconstruction = plasfm::run(problem);
+    assert(reconstruction.status == plasfm::Status::NotImplemented);
+    assert(reconstruction.points.size() == 1);
+    assert(reconstruction.points.front().id == 10);
+    assert(reconstruction.points.front().observationIds.size() == 2);
 
     const placamera::GroundCoordinate wrongFrame{placamera::FrameId{"other"}, {0.0, 0.0, 5.0}};
     const auto invalid = plasfm::geometry::project(*first, wrongFrame);

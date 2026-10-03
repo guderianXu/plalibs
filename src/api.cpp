@@ -1,4 +1,5 @@
 #include "plasfm/sfm.hpp"
+#include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
@@ -46,6 +47,66 @@ void publishTracks(const std::vector<TrackInput>& tracks, Result& result)
             published.observationIds.push_back(observation.id);
         }
         result.tracks.push_back(std::move(published));
+    }
+}
+
+void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
+                               const Problem& problem,
+                               Result& result,
+                               const Callbacks& callbacks)
+{
+    std::unordered_map<EntityId, const ImageInput*> imagesById;
+    imagesById.reserve(problem.images.size());
+    for (const ImageInput& image : problem.images)
+    {
+        imagesById.emplace(image.id, &image);
+    }
+
+    for (const TrackInput& track : tracks)
+    {
+        bool published = false;
+        for (std::size_t first = 0; first < track.observations.size() && !published; ++first)
+        {
+            for (std::size_t second = first + 1; second < track.observations.size(); ++second)
+            {
+                const Observation& firstObservation = track.observations[first];
+                const Observation& secondObservation = track.observations[second];
+                if (firstObservation.imageId == secondObservation.imageId)
+                {
+                    continue;
+                }
+                const auto firstImage = imagesById.find(firstObservation.imageId);
+                const auto secondImage = imagesById.find(secondObservation.imageId);
+                if (firstImage == imagesById.end() || secondImage == imagesById.end())
+                {
+                    continue;
+                }
+                const geometry::TriangulationResult triangulation = geometry::triangulatePair(
+                    *firstImage->second->camera, firstObservation.pixel,
+                    *secondImage->second->camera, secondObservation.pixel);
+                if (!triangulation.succeeded())
+                {
+                    continue;
+                }
+
+                PointResult point{track.id, triangulation.value->point, {}};
+                point.observationIds.reserve(track.observations.size());
+                for (const Observation& observation : track.observations)
+                {
+                    point.observationIds.push_back(observation.id);
+                }
+                result.points.push_back(std::move(point));
+                published = true;
+            }
+        }
+        if (!published)
+        {
+            const Diagnostic diagnostic{DiagnosticSeverity::Warning,
+                                        "track_triangulation_unavailable",
+                                        "track has no supported, successfully triangulated observation pair"};
+            result.diagnostics.push_back(diagnostic);
+            publishDiagnostic(diagnostic, callbacks);
+        }
     }
 }
 
@@ -226,6 +287,7 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
     }
 
     publishTracks(tracks, result);
+    publishTriangulatedPoints(tracks, problem, result, callbacks);
     if (callbacks.onProgress)
     {
         callbacks.onProgress(Stage::TrackConstruction, 1.0);
