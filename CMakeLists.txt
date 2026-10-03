@@ -55,6 +55,13 @@ if(PLASFM_PLA_ROOT)
                          EXCLUDE_FROM_ALL)
     endif()
     if(NOT TARGET plabundle::plabundle)
+        if(EXISTS "${PLASFM_PLA_ROOT}/plabundle/src/camera/CameraState.h" AND
+           NOT EXISTS "${PLASFM_PLA_ROOT}/placamera/include/placamera/bundle_linearization.h")
+            message(FATAL_ERROR
+                "The PlaBundle and PlaCamera source trees are from incompatible revisions: "
+                "plabundle requires placamera/bundle_linearization.h. Use a matched installed "
+                "PLA prefix or update both source trees together.")
+        endif()
         set(PLABUNDLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
         set(PLABUNDLE_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
         set(PLABUNDLE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
