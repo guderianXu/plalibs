@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -433,6 +434,7 @@ bool mergeComponentResults(const Problem& problem,
 
     using ComponentPair = std::pair<EntityId, EntityId>;
     std::map<ComponentPair, std::vector<components::SimilarityCorrespondence>> correspondences;
+    std::map<ComponentPair, std::set<std::pair<EntityId, EntityId>>> seenPointPairs;
     for (const ComponentTie& tie : problem.componentTies)
     {
         const auto firstComponent = observationComponents.find(tie.firstObservationId);
@@ -450,6 +452,10 @@ bool mergeComponentResults(const Problem& problem,
         const EntityId source = std::max(firstComponent->second, secondComponent->second);
         const PointResult* targetPoint = firstComponent->second == target ? firstPoint->second : secondPoint->second;
         const PointResult* sourcePoint = firstComponent->second == source ? firstPoint->second : secondPoint->second;
+        if (!seenPointPairs[{target, source}].insert({targetPoint->id, sourcePoint->id}).second)
+        {
+            continue;
+        }
         correspondences[{target, source}].push_back({tie.id,
                                                       {sourcePoint->position.position[0],
                                                        sourcePoint->position.position[1],

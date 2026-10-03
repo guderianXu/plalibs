@@ -90,7 +90,9 @@ int main()
         {900, firstObservations[0][0], firstObservations[1][0]},
         {901, firstObservations[0][1], firstObservations[1][1]},
         {902, firstObservations[0][2], firstObservations[1][2]},
-        {903, firstObservations[0][4], firstObservations[1][4]}};
+        {903, firstObservations[0][4], firstObservations[1][4]},
+        // A repeated observation pair must not receive twice the Sim(3) weight.
+        {904, firstObservations[0][0], firstObservations[1][0]}};
 
     const plasfm::Result result = plasfm::run(problem);
     if (result.status != plasfm::Status::Success || result.components.size() != 1 ||
