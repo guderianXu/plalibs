@@ -1,6 +1,7 @@
 #pragma once
 
 #include "plasfm/callbacks.hpp"
+#include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/options.hpp"
 #include "plasfm/problem.hpp"
 #include "plasfm/result.hpp"
