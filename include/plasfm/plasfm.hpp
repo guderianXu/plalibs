@@ -5,4 +5,5 @@
 #include "plasfm/problem.hpp"
 #include "plasfm/result.hpp"
 #include "plasfm/sfm.hpp"
+#include "plasfm/tracks/track_graph.hpp"
 #include "plasfm/version.hpp"

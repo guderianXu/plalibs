@@ -58,6 +58,27 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
         valid = false;
     }
 
+    std::unordered_map<EntityId, const Observation*> observationsById;
+    observationsById.reserve(problem.observations.size());
+    for (const Observation& observation : problem.observations)
+    {
+        if (observation.id == 0 || !observationsById.emplace(observation.id, &observation).second ||
+            observation.imageId == 0 || !imageIds.contains(observation.imageId) ||
+            observation.scale <= 0.0)
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "invalid_observation", "raw observations must have unique IDs, known images and positive scales");
+            valid = false;
+        }
+    }
+
+    if (!problem.verifiedPairs.empty() && problem.observations.empty())
+    {
+        addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                      "missing_raw_observations", "verified pairs require the referenced raw observations");
+        valid = false;
+    }
+
     if (!problem.verifiedPairs.empty() && !problem.tracks.empty())
     {
         addDiagnostic(diagnostics, DiagnosticSeverity::Error,
@@ -80,6 +101,19 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
             addDiagnostic(diagnostics, DiagnosticSeverity::Error,
                           "empty_verified_pair", "verified pairs must contain at least one inlier");
             valid = false;
+        }
+        for (const VerifiedMatch& match : pair.inliers)
+        {
+            const auto first = observationsById.find(match.firstObservationId);
+            const auto second = observationsById.find(match.secondObservationId);
+            if (first == observationsById.end() || second == observationsById.end() ||
+                first->second->imageId != pair.firstImageId ||
+                second->second->imageId != pair.secondImageId)
+            {
+                addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                              "invalid_verified_match", "verified matches must reference observations from their ordered image pair");
+                valid = false;
+            }
         }
     }
 

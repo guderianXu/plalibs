@@ -38,10 +38,8 @@ struct TrackInput
 struct VerifiedMatch
 {
     EntityId id = 0;
-    placamera::ImageCoordinate firstPixel;
-    placamera::ImageCoordinate secondPixel;
-    double firstScale = 1.0;
-    double secondScale = 1.0;
+    EntityId firstObservationId = 0;
+    EntityId secondObservationId = 0;
 };
 
 struct VerifiedPair
@@ -54,6 +52,7 @@ struct VerifiedPair
 struct Problem
 {
     std::vector<ImageInput> images;
+    std::vector<Observation> observations;
     std::vector<VerifiedPair> verifiedPairs;
     std::vector<TrackInput> tracks;
 };

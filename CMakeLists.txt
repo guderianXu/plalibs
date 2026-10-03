@@ -92,6 +92,7 @@ configure_file(
 
 add_library(plasfm STATIC
     src/api.cpp
+    src/tracks/track_graph.cpp
 )
 add_library(plasfm::plasfm ALIAS plasfm)
 
@@ -127,6 +128,10 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_dependency_smoke_test tests/dependency_smoke_test.cpp)
     target_link_libraries(plasfm_dependency_smoke_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_dependency_smoke_test COMMAND plasfm_dependency_smoke_test)
+
+    add_executable(plasfm_track_graph_test tests/track_graph_test.cpp)
+    target_link_libraries(plasfm_track_graph_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_track_graph_test COMMAND plasfm_track_graph_test)
 endif()
 
 if(PLASFM_INSTALL)
