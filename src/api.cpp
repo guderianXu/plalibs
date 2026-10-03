@@ -2,6 +2,7 @@
 #include "plasfm/bundle/frame_bundle.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
+#include "plasfm/initialization/initial_pair_trial.hpp"
 #include "plasfm/initialization/two_view_initialize.hpp"
 #include "plasfm/registration/incremental.hpp"
 #include "plasfm/tracks/track_graph.hpp"
@@ -642,7 +643,17 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
 
     std::optional<initialization::TwoViewResult> twoViewInitialization;
     Problem geometryProblem = problem;
-    if (const auto initialPair = initialization::selectInitialPair(problem.verifiedPairs))
+    if (const auto bestTrial = initialization::selectBestInitialPairTrial(problem, tracks, options))
+    {
+        result.initialPairId = bestTrial->candidate.pairId;
+        twoViewInitialization = bestTrial->initialization;
+        geometryProblem = initializedProblem(problem, *twoViewInitialization);
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "initial_pair_trial_selected",
+                                      "selected the deterministic initial pair after initialization, triangulation and BA scoring"});
+        publishDiagnostic(result.diagnostics.back(), callbacks);
+    }
+    else if (const auto initialPair = initialization::selectInitialPair(problem.verifiedPairs))
     {
         result.initialPairId = initialPair->pairId;
         twoViewInitialization = initialization::initializeTwoView(problem, *initialPair);

@@ -102,6 +102,7 @@ add_library(plasfm STATIC
     src/bundle/frame_bundle.cpp
     src/geometry/camera_geometry.cpp
     src/initialization/initial_pair.cpp
+    src/initialization/initial_pair_trial.cpp
     src/initialization/two_view_initialize.cpp
     src/registration/resection.cpp
     src/registration/incremental.cpp
@@ -153,6 +154,10 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_initial_pair_test tests/initial_pair_test.cpp)
     target_link_libraries(plasfm_initial_pair_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_initial_pair_test COMMAND plasfm_initial_pair_test)
+
+    add_executable(plasfm_initial_pair_trial_test tests/initial_pair_trial_test.cpp)
+    target_link_libraries(plasfm_initial_pair_trial_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_initial_pair_trial_test COMMAND plasfm_initial_pair_trial_test)
 
     add_executable(plasfm_two_view_initialization_test tests/two_view_initialization_test.cpp)
     target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
