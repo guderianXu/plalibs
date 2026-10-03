@@ -278,6 +278,8 @@
 
 **当前进展（2026-10-03）：** 已将确定性的图像组件构建抽成公开 `components::buildImageComponents`，并新增基于 `plamatrix` SVD 的无 RANSAC Sim(3) 拟合核心及独立退化测试。多个断开组件现在会分别执行局部 SfM；`Problem.componentTies` 已完成契约校验，顶层会按组件对拟合并应用 Sim(3)，沿稳定组件图传播到根组件，并在图连通时折叠结果。合并后的点作为初值进入 `plabundle` 全局 BA，固定各组件规范相机和 tie 点以避免 BA 重新引入独立规范自由度；集成测试现在覆盖 `global_bundle_solved`。真实序列化输入的完整阶段级差分仍待补齐。
 
+已增加一个真实数据边界回放：`plasfm_serialized_fixture_test` 从 `adaptive_assembled_ba_target` 的相机/点表切片重建公开观测，验证确定性初始 pair、点身份发布和明确的增量注册不完整状态。它用于锁定当前迁移阶段的行为，不替代完整旧实现差分。
+
 ## 阶段 4：让 Align Photos 调用库
 
 ### 任务 4.1：添加应用到库的调用边界

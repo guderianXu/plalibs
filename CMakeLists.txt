@@ -202,6 +202,12 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_registration_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_registration_test COMMAND plasfm_registration_test)
 
+    add_executable(plasfm_serialized_fixture_test tests/serialized_fixture_test.cpp)
+    target_compile_definitions(plasfm_serialized_fixture_test PRIVATE
+        PLASFM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_link_libraries(plasfm_serialized_fixture_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_serialized_fixture_test COMMAND plasfm_serialized_fixture_test)
+
 endif()
 
 if(PLASFM_INSTALL)
