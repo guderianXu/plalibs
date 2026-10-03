@@ -99,9 +99,12 @@ configure_file(
 
 add_library(plasfm STATIC
     src/api.cpp
+    src/bundle/frame_bundle.cpp
     src/geometry/camera_geometry.cpp
     src/initialization/initial_pair.cpp
     src/initialization/two_view_initialize.cpp
+    src/registration/resection.cpp
+    src/registration/incremental.cpp
     src/tracks/track_graph.cpp
 )
 add_library(plasfm::plasfm ALIAS plasfm)
@@ -154,6 +157,14 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_two_view_initialization_test tests/two_view_initialization_test.cpp)
     target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_two_view_initialization_test COMMAND plasfm_two_view_initialization_test)
+
+    add_executable(plasfm_bundle_problem_test tests/bundle_problem_test.cpp)
+    target_link_libraries(plasfm_bundle_problem_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_bundle_problem_test COMMAND plasfm_bundle_problem_test)
+
+    add_executable(plasfm_registration_test tests/registration_test.cpp)
+    target_link_libraries(plasfm_registration_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_registration_test COMMAND plasfm_registration_test)
 endif()
 
 if(PLASFM_INSTALL)

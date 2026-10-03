@@ -17,7 +17,7 @@
 | 帧式 BA 的 perspective/fisheye/equidistant/equisolid 支持 | `plabundle` | 已验证 | 仍需建立和当前 SfM 阶段的结果差分 |
 | 线阵 BA | `plabundle::linescan` | 待加入差分测试 | 依赖库已有独立路径 |
 | RPC、球面、柱面等模型的完整 BA | `plabundle` | 需要扩展/能力门禁 | 在启用对应 `plasfm` 路径前必须有公开残差、Jacobian 和结果回写 |
-| PnP/resection 和相对位姿的通用公开求解 | `placamera` + `plasfm` | 需要扩展 | `placamera` 提供几何；求解基础和 `plasfm` 调度的责任需要明确 |
+| PnP/resection 和相对位姿的通用公开求解 | `placamera` + `plasfm` | 已验证（中心帧初版） | `plasfm` 使用 `plamatrix` DLT + SO(3) 投影做确定性重定位；不含 RANSAC，输入必须是上游已验证的对应关系 |
 | 轨迹图、注册调度、分层重建、Sim(3) 合并 | `plasfm` | 属于 PlaSFM | 不下沉到 PLA 依赖库 |
 | 点云、ICP、搜索和点云 IO | `plapoint` | 可选 | 不进入 `plasfm` 核心依赖 |
 
@@ -26,8 +26,10 @@
 - `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；调用方仍需提供 verified pairs 或预构建 tracks。
 - `plasfm::geometry` 直接转发 `placamera::RasterModel` 的投影和反投影射线；帧式双视图三角化直接调用 `FramePinholeNumericState::triangulatePair`。
 - 已知相机状态时，库会按观测源顺序尝试轨迹三角化，并发布点与图像组件归属；不支持的模型只产生结构化告警。
-- 初始化已加入帧式中心相机的确定性归一化八点本质矩阵、四分支位姿选择和正深度筛选；当前仍需要迁移现有算法的五点/RANSAC、精确评分、尺度规范化和后续 BA。
-- PnP、增量注册、组件 Sim(3) 合并和 BA 尚未接入。
+- 初始化已加入帧式中心相机的确定性归一化八点本质矩阵、四分支位姿选择和正深度筛选；精确评分比较器已按现有实现迁移，试验级 reprojection/accuracy 统计仍待接入。
+- `plabundle` 帧式 BA 已接入两视图初始化后的第一轮，显式固定锚点和尺度基线；`plabundle` 负责 BA 残差、求解器和质量结果。
+- 中心帧相机已提供不带 RANSAC 的确定性 DLT resection，以及按“支持数降序、图像 ID 降序”的增量注册调度。RANSAC、特征匹配和几何验证仍由库外部负责。
+- 组件 Sim(3) 合并、完整多轮 BA 和与旧实现的阶段级差分仍未完成。
 
 ## 已发现的版本问题
 

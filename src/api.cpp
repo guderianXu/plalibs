@@ -1,7 +1,9 @@
 #include "plasfm/sfm.hpp"
+#include "plasfm/bundle/frame_bundle.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/initialization/two_view_initialize.hpp"
+#include "plasfm/registration/incremental.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
 #include <placamera/frame_camera.h>
@@ -280,8 +282,182 @@ void publishCameras(const Problem& problem,
                 camera.pose = initialization->secondPose;
             }
         }
+        if (!camera.pose)
+        {
+            if (const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get()))
+            {
+                camera.pose = frame->pose();
+            }
+        }
         result.cameras.push_back(std::move(camera));
     }
+}
+
+void refineInitialPairWithBundle(const Problem& problem,
+                                 const std::vector<TrackInput>& tracks,
+                                 const Options& options,
+                                 Problem& geometryProblem,
+                                 Result& result)
+{
+    if (result.initialPairId == std::nullopt || problem.verifiedPairs.empty())
+    {
+        return;
+    }
+    const auto pair = std::find_if(problem.verifiedPairs.begin(), problem.verifiedPairs.end(),
+                                   [&](const VerifiedPair& candidate) {
+                                       return candidate.id == *result.initialPairId;
+                                   });
+    if (pair == problem.verifiedPairs.end())
+    {
+        return;
+    }
+
+    std::vector<ImageInput> pairImages;
+    const auto appendPairImage = [&](EntityId imageId) {
+        const auto image = std::find_if(geometryProblem.images.begin(), geometryProblem.images.end(),
+                                        [&](const ImageInput& candidate) { return candidate.id == imageId; });
+        if (image != geometryProblem.images.end())
+        {
+            pairImages.push_back(*image);
+        }
+    };
+    appendPairImage(pair->firstImageId);
+    appendPairImage(pair->secondImageId);
+    if (pairImages.size() != 2)
+    {
+        return;
+    }
+
+    std::vector<TrackInput> pairTracks;
+    pairTracks.reserve(tracks.size());
+    for (const TrackInput& track : tracks)
+    {
+        TrackInput filtered;
+        filtered.id = track.id;
+        for (const Observation& observation : track.observations)
+        {
+            if (observation.imageId == pair->firstImageId || observation.imageId == pair->secondImageId)
+            {
+                filtered.observations.push_back(observation);
+            }
+        }
+        if (filtered.observations.size() >= 2)
+        {
+            pairTracks.push_back(std::move(filtered));
+        }
+    }
+
+    bundle::FrameBundleOptions bundleOptions;
+    bundleOptions.threadCount = static_cast<int>(std::max<std::size_t>(1, options.threadCount));
+    const bundle::FrameBundleResult bundleResult =
+        bundle::solveFrameBundle(pairImages, pairTracks, bundleOptions);
+    if (!bundleResult.succeeded())
+    {
+        result.diagnostics.insert(result.diagnostics.end(),
+                                  bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
+        return;
+    }
+
+    for (std::size_t index = 0; index < pairImages.size() && index < bundleResult.cameras.size(); ++index)
+    {
+        for (ImageInput& image : geometryProblem.images)
+        {
+            if (image.id != pairImages[index].id)
+            {
+                continue;
+            }
+            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+            if (frame != nullptr)
+            {
+                image.camera = std::make_shared<const placamera::FramePinholeModel>(
+                    frame->withPose(frame->instanceId(), bundleResult.cameras[index].pose()));
+            }
+        }
+    }
+    result.diagnostics.insert(result.diagnostics.end(),
+                              bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
+}
+
+void registerIncrementalImages(const Problem& problem,
+                               const std::vector<TrackInput>& tracks,
+                               const Options& options,
+                               Problem& geometryProblem,
+                               Result& result)
+{
+    if (!result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
+    {
+        return;
+    }
+    const auto pair = std::find_if(problem.verifiedPairs.begin(), problem.verifiedPairs.end(),
+                                   [&](const VerifiedPair& candidate) {
+                                       return candidate.id == *result.initialPairId;
+                                   });
+    if (pair == problem.verifiedPairs.end())
+    {
+        return;
+    }
+
+    std::unordered_set<EntityId> registered{pair->firstImageId, pair->secondImageId};
+    std::unordered_map<EntityId, registration::ResectionResult> estimates;
+    std::vector<registration::IncrementalCandidate> candidates;
+    registration::ResectionOptions resectionOptions;
+    resectionOptions.minimumCorrespondences = 6;
+    for (const ImageInput& image : geometryProblem.images)
+    {
+        if (registered.contains(image.id))
+        {
+            continue;
+        }
+        registration::ResectionResult estimate = registration::registerNextImage(
+            image, tracks, result.points, resectionOptions);
+        if (!estimate.succeeded())
+        {
+            continue;
+        }
+        candidates.push_back({image.id, estimate.acceptedTrackIds.size()});
+        estimates.emplace(image.id, std::move(estimate));
+    }
+
+    while (true)
+    {
+        const auto selected = registration::selectNextImage(candidates, registered);
+        if (!selected)
+        {
+            break;
+        }
+        const std::size_t strongest = selected->support;
+        const std::size_t cutoff = strongest <= 99
+                                       ? std::max<std::size_t>(2, strongest * 3 / 4)
+                                       : std::min<std::size_t>(1000, strongest / 2 + 25);
+        if (selected->support < cutoff)
+        {
+            break;
+        }
+        const auto estimate = estimates.find(selected->imageId);
+        if (estimate == estimates.end() || !estimate->second.pose)
+        {
+            registered.insert(selected->imageId);
+            continue;
+        }
+        for (ImageInput& image : geometryProblem.images)
+        {
+            if (image.id != selected->imageId)
+            {
+                continue;
+            }
+            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+            if (frame != nullptr)
+            {
+                image.camera = std::make_shared<const placamera::FramePinholeModel>(
+                    frame->withPose(frame->instanceId(), *estimate->second.pose));
+            }
+        }
+        registered.insert(selected->imageId);
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "incremental_camera_registered",
+                                      "registered one camera from deterministic 3D/2D resection"});
+    }
+    static_cast<void>(options);
 }
 
 } // namespace
@@ -414,7 +590,7 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
     return valid;
 }
 
-Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
+Result run(const Problem& problem, const Options& options, const Callbacks& callbacks)
 {
     Result result;
     callbacks.onProgress ? callbacks.onProgress(Stage::Validation, 0.0) : void();
@@ -496,6 +672,8 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
         return result;
     }
 
+    refineInitialPairWithBundle(problem, tracks, options, geometryProblem, result);
+    registerIncrementalImages(problem, tracks, options, geometryProblem, result);
     publishCameras(geometryProblem, result, twoViewInitialization);
     result.status = Status::NotImplemented;
     result.diagnostics.push_back({DiagnosticSeverity::Info,
