@@ -88,5 +88,22 @@ int main()
     {
         return 1;
     }
+
+    bool registrationStarted = false;
+    plasfm::Callbacks cancellationCallbacks;
+    cancellationCallbacks.onProgress = [&registrationStarted](plasfm::Stage stage, double progress) {
+        if (stage == plasfm::Stage::Registration && progress == 0.0)
+        {
+            registrationStarted = true;
+        }
+    };
+    cancellationCallbacks.shouldCancel = [&registrationStarted]() {
+        return registrationStarted;
+    };
+    const auto cancelled = plasfm::run(problem, options, cancellationCallbacks);
+    if (cancelled.status != plasfm::Status::Cancelled || cancelled.cameras.size() != 2)
+    {
+        return 1;
+    }
     return 0;
 }

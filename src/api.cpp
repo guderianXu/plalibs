@@ -490,7 +490,7 @@ bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
     return true;
 }
 
-void registerIncrementalImages(const Problem& problem,
+bool registerIncrementalImages(const Problem& problem,
                                const std::vector<TrackInput>& tracks,
                                const Options& options,
                                Problem& geometryProblem,
@@ -499,7 +499,7 @@ void registerIncrementalImages(const Problem& problem,
 {
     if (!result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
     {
-        return;
+        return false;
     }
     const auto pair = std::find_if(problem.verifiedPairs.begin(), problem.verifiedPairs.end(),
                                    [&](const VerifiedPair& candidate) {
@@ -507,7 +507,7 @@ void registerIncrementalImages(const Problem& problem,
                                    });
     if (pair == problem.verifiedPairs.end())
     {
-        return;
+        return false;
     }
 
     std::vector<EntityId> registeredOrder{pair->firstImageId, pair->secondImageId};
@@ -519,7 +519,7 @@ void registerIncrementalImages(const Problem& problem,
     {
         if (callbacks.shouldCancel && callbacks.shouldCancel())
         {
-            return;
+            return true;
         }
         std::unordered_map<EntityId, registration::ResectionResult> estimates;
         std::vector<registration::IncrementalCandidate> candidates;
@@ -578,7 +578,7 @@ void registerIncrementalImages(const Problem& problem,
                                       "incremental_camera_registered",
                                       "registered one camera from deterministic 3D/2D resection"});
     }
-    static_cast<void>(options);
+    return false;
 }
 
 } // namespace
@@ -839,7 +839,19 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         callbacks.onProgress(Stage::BundleAdjustment, 1.0);
         callbacks.onProgress(Stage::Registration, 0.0);
     }
-    registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks);
+    const bool registrationCancelled =
+        registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks);
+    if (registrationCancelled)
+    {
+        result.components.clear();
+        publishComponents(tracks, geometryProblem, result);
+        publishCameras(geometryProblem, result, twoViewInitialization);
+        result.status = Status::Cancelled;
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "sfm_cancelled",
+                                      "SfM cancelled during incremental registration"});
+        return result;
+    }
     if (callbacks.onProgress)
     {
         callbacks.onProgress(Stage::Registration, 1.0);
