@@ -1,6 +1,7 @@
 #include "plasfm/initialization/initial_pair.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 namespace plasfm::initialization
 {
