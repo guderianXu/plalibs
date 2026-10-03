@@ -21,6 +21,13 @@
 | 轨迹图、注册调度、分层重建、Sim(3) 合并 | `plasfm` | 属于 PlaSFM | 不下沉到 PLA 依赖库 |
 | 点云、ICP、搜索和点云 IO | `plapoint` | 可选 | 不进入 `plasfm` 核心依赖 |
 
+## 当前已实现的 PlaSFM 切片
+
+- `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；调用方仍需提供 verified pairs 或预构建 tracks。
+- `plasfm::geometry` 直接转发 `placamera::RasterModel` 的投影和反投影射线；帧式双视图三角化直接调用 `FramePinholeNumericState::triangulatePair`。
+- 已知相机状态时，库会按观测源顺序尝试轨迹三角化，并发布点与图像组件归属；不支持的模型只产生结构化告警。
+- 初始化目前只完成 verified pair 的确定性选择，PnP、相对位姿、尺度规范化、注册和 BA 尚未接入。
+
 ## 已发现的版本问题
 
 直接从 `E:/code/plascan/3rdparty` 添加源码子目录时，当前源码树中的 `plabundle` 会引用：
