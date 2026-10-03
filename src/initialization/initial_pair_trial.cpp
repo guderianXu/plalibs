@@ -1,4 +1,5 @@
 #include "plasfm/initialization/initial_pair_trial.hpp"
+#include "plasfm/geometry/camera_geometry.hpp"
 
 #include <plamatrix/plamatrix.h>
 #include <placamera/frame_camera.h>
@@ -176,20 +177,29 @@ double scorePointAccuracy(const std::vector<ImageInput>& images,
                 continue;
             }
             std::array<std::array<double, 3>, 2> jacobian{};
-            for (int column = 0; column < 3; ++column)
+            const auto analytic = geometry::projectPointJacobian(camera, point->second->position);
+            if (analytic.succeeded())
             {
-                placamera::GroundCoordinate shifted = point->second->position;
-                const double epsilon = 1.0e-6 * std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(column)]));
-                shifted.position[static_cast<std::size_t>(column)] += epsilon;
-                const auto projected = camera.groundToImage(shifted);
-                if (!projected)
+                jacobian = *analytic.value;
+            }
+            else
+            {
+                for (int column = 0; column < 3; ++column)
                 {
-                    continue;
+                    placamera::GroundCoordinate shifted = point->second->position;
+                    const double epsilon = 1.0e-6 *
+                                           std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(column)]));
+                    shifted.position[static_cast<std::size_t>(column)] += epsilon;
+                    const auto projected = camera.groundToImage(shifted);
+                    if (!projected)
+                    {
+                        continue;
+                    }
+                    jacobian[0][static_cast<std::size_t>(column)] =
+                        (projected.value().image.sample - base.value().image.sample) / epsilon;
+                    jacobian[1][static_cast<std::size_t>(column)] =
+                        (projected.value().image.line - base.value().image.line) / epsilon;
                 }
-                jacobian[0][static_cast<std::size_t>(column)] =
-                    (projected.value().image.sample - base.value().image.sample) / epsilon;
-                jacobian[1][static_cast<std::size_t>(column)] =
-                    (projected.value().image.line - base.value().image.line) / epsilon;
             }
             const double scale = observation.scale == 0.0 ? 1.0 : observation.scale;
             for (int row = 0; row < 3; ++row)

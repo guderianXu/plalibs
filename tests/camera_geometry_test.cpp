@@ -3,6 +3,7 @@
 
 #include <placamera/frame_camera.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <memory>
@@ -45,6 +46,77 @@ int main()
     assert(std::abs(intersection.value->point.position[0] - point.position[0]) < 1.0e-6);
     assert(std::abs(intersection.value->point.position[1] - point.position[1]) < 1.0e-6);
     assert(std::abs(intersection.value->point.position[2] - point.position[2]) < 1.0e-6);
+
+    const placamera::GroundCoordinate differentialPoint{frame, {0.7, -0.4, 4.5}};
+    const auto state = placamera::FramePinholeNumericState::fromModel(*first);
+    const auto analytic = plasfm::geometry::projectPointJacobian(state, differentialPoint);
+    assert(analytic.succeeded());
+    const auto base = state.groundToImage(differentialPoint);
+    assert(base);
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        auto shifted = differentialPoint;
+        const double epsilon = 1.0e-6 * std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(axis)]));
+        shifted.position[static_cast<std::size_t>(axis)] += epsilon;
+        const auto projected = state.groundToImage(shifted);
+        assert(projected);
+        const double numericalSample =
+            (projected.value().image.sample - base.value().image.sample) / epsilon;
+        const double numericalLine =
+            (projected.value().image.line - base.value().image.line) / epsilon;
+        assert(std::abs((*analytic.value)[0][static_cast<std::size_t>(axis)] - numericalSample) < 1.0e-7);
+        assert(std::abs((*analytic.value)[1][static_cast<std::size_t>(axis)] - numericalLine) < 1.0e-7);
+    }
+
+    const auto checkJacobian = [&](const placamera::FramePinholeModel& model, double tolerance) {
+        const auto numericState = placamera::FramePinholeNumericState::fromModel(model);
+        const auto differential = plasfm::geometry::projectPointJacobian(numericState, differentialPoint);
+        assert(differential.succeeded());
+        const auto origin = numericState.groundToImage(differentialPoint);
+        assert(origin);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            auto shifted = differentialPoint;
+            const double epsilon = 1.0e-6 *
+                                   std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(axis)]));
+            shifted.position[static_cast<std::size_t>(axis)] += epsilon;
+            const auto projected = numericState.groundToImage(shifted);
+            assert(projected);
+            const double numericalSample =
+                (projected.value().image.sample - origin.value().image.sample) / epsilon;
+            const double numericalLine =
+                (projected.value().image.line - origin.value().image.line) / epsilon;
+            assert(std::abs((*differential.value)[0][static_cast<std::size_t>(axis)] - numericalSample) < tolerance);
+            assert(std::abs((*differential.value)[1][static_cast<std::size_t>(axis)] - numericalLine) < tolerance);
+        }
+    };
+
+    placamera::BrownConradyDistortion openCvDistortion;
+    openCvDistortion.radialK1 = 1.0e-3;
+    openCvDistortion.radialK2 = -2.0e-4;
+    openCvDistortion.tangentialP1 = 3.0e-4;
+    openCvDistortion.tangentialP2 = -2.0e-4;
+    const auto openCvDefinition = placamera::FramePinholeDefinition::create(
+        placamera::CameraDefinitionId{"geometry-opencv-distortion"}, intrinsics,
+        openCvDistortion, placamera::PixelConvention::PixelCenter, frame);
+    const auto openCvModel = placamera::FramePinholeModel::create(
+        placamera::CameraInstanceId{"geometry-opencv-distortion"},
+        placamera::ImageId{"geometry-opencv-distortion"}, openCvDefinition,
+        placamera::ImageSize{100, 100}, first->pose());
+    checkJacobian(openCvModel, 1.0e-6);
+
+    placamera::BrownConradyDistortion metashapeDistortion = openCvDistortion;
+    metashapeDistortion.tangentialConvention = placamera::BrownTangentialConvention::Metashape;
+    metashapeDistortion.tangentialP3 = 2.0e-4;
+    metashapeDistortion.tangentialP4 = -1.0e-4;
+    const auto metashapeDefinition = placamera::FramePinholeDefinition::create(
+        placamera::CameraDefinitionId{"geometry-metashape-distortion"}, intrinsics,
+        metashapeDistortion, placamera::PixelConvention::PixelCenter, frame);
+    const auto metashapeModel = placamera::FramePinholeModel::create(
+        placamera::CameraInstanceId{"geometry-metashape-distortion"},
+        placamera::ImageId{"geometry-metashape-distortion"}, metashapeDefinition,
+        placamera::ImageSize{100, 100}, first->pose());
+    checkJacobian(metashapeModel, 1.0e-6);
 
     plasfm::Problem problem;
     problem.images.push_back({1, first->imageId(), first});
