@@ -35,7 +35,7 @@
 - `CameraResult.registered` 区分已进入当前 SfM 规范的相机和仅作为输入保留的相机状态；取消或注册停滞时，部分结果仍可被调用方安全识别。
 - 多个断开组件现在会分别执行局部 SfM 并聚合结果；有足够有效 `componentTies` 时会完成 Sim(3) 合并并发布 `global_bundle_pending`，对应不足或图不连通时保留局部结果并发布 `component_merge_pending`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
-- 全局合并后的 `plabundle` BA、组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。
+- 全局合并后的 `plabundle` BA、组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。原因是当前 `FrameBundleOptions` 还不能表达“跨局部组件的点对应/相似变换约束”；直接把断开的轨迹送入一个全局 BA 会留下未约束的独立规范自由度，因此当前实现明确返回 `global_bundle_pending`，不静默运行不等价的优化。
 
 ## 已发现的版本问题
 
