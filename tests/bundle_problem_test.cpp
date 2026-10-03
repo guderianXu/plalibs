@@ -60,6 +60,7 @@ int main()
     assert(result.succeeded());
     assert(result.cameras.size() == 2);
     assert(result.points.size() == tracks.size());
+    assert(result.points.front().observationIds.size() == 2);
     assert(std::abs(result.cameras[0].pose().center[0]) < 1.0e-9);
     assert(std::abs(result.cameras[0].pose().center[1]) < 1.0e-9);
     assert(std::abs(result.cameras[0].pose().center[2]) < 1.0e-9);

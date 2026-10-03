@@ -168,6 +168,10 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_two_view_initialization_test COMMAND plasfm_two_view_initialization_test)
 
+    add_executable(plasfm_pipeline_publication_test tests/pipeline_publication_test.cpp)
+    target_link_libraries(plasfm_pipeline_publication_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_pipeline_publication_test COMMAND plasfm_pipeline_publication_test)
+
     add_executable(plasfm_five_point_differential_test tests/five_point_differential_test.cpp)
     target_link_libraries(plasfm_five_point_differential_test PRIVATE plasfm::plasfm plamatrix::plamatrix)
     add_test(NAME plasfm_five_point_differential_test COMMAND plasfm_five_point_differential_test)
@@ -179,6 +183,7 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_registration_test tests/registration_test.cpp)
     target_link_libraries(plasfm_registration_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_registration_test COMMAND plasfm_registration_test)
+
 endif()
 
 if(PLASFM_INSTALL)

@@ -70,6 +70,10 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
     plabundle::Problem problem;
     problem.cameras = cameras;
     problem.fixedCameraIndices.push_back(static_cast<int>(options.anchorCameraIndex));
+    if (options.scaleCameraIndex != options.anchorCameraIndex)
+    {
+        problem.fixedCameraIndices.push_back(static_cast<int>(options.scaleCameraIndex));
+    }
     problem.gauge.policy = plabundle::GaugePolicy::RequireExplicitGauge;
     problem.gauge.referenceAnchorCameraIndex = static_cast<int>(options.anchorCameraIndex);
     problem.gauge.referenceScaleCameraIndex = static_cast<int>(options.scaleCameraIndex);
@@ -86,7 +90,9 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
     }
 
     std::vector<EntityId> trackIds;
+    std::vector<std::vector<EntityId>> trackObservationIds;
     trackIds.reserve(tracks.size());
+    trackObservationIds.reserve(tracks.size());
     for (const TrackInput& track : tracks)
     {
         if (track.observations.size() < 2)
@@ -145,6 +151,13 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
         }
         problem.tracks.push_back(std::move(bundleTrack));
         trackIds.push_back(track.id);
+        std::vector<EntityId> observationIds;
+        observationIds.reserve(track.observations.size());
+        for (const Observation& observation : track.observations)
+        {
+            observationIds.push_back(observation.id);
+        }
+        trackObservationIds.push_back(std::move(observationIds));
     }
 
     if (problem.tracks.empty())
@@ -176,8 +189,8 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
                             : solved.status == plabundle::SolveStatus::Cancelled ? Status::Cancelled : Status::Failed;
         output.diagnostics.push_back({DiagnosticSeverity::Error,
                                       "frame_bundle_failed",
-                                      solved.backendMessage.empty() ? "PlaBundle did not produce a usable solution"
-                                                                     : solved.backendMessage});
+                                      (solved.backendMessage.empty() ? "PlaBundle did not produce a usable solution"
+                                                                      : solved.backendMessage)});
         return output;
     }
 
@@ -194,7 +207,7 @@ FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
         output.points.push_back(PointResult{
             trackIds[index],
             placamera::GroundCoordinate{output.cameras.front().groundFrame(), point.point},
-            {}});
+            index < trackObservationIds.size() ? trackObservationIds[index] : std::vector<EntityId>{}});
     }
     output.diagnostics.push_back({DiagnosticSeverity::Info,
                                   "frame_bundle_solved",

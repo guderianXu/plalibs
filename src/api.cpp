@@ -58,10 +58,10 @@ void publishTracks(const std::vector<TrackInput>& tracks, Result& result)
     }
 }
 
-void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
-                               const Problem& problem,
-                               Result& result,
-                               const Callbacks& callbacks)
+std::vector<PointResult> triangulatePointResults(
+    const std::vector<TrackInput>& tracks,
+    const Problem& problem,
+    const std::unordered_set<EntityId>* activeImageIds)
 {
     std::unordered_map<EntityId, const ImageInput*> imagesById;
     imagesById.reserve(problem.images.size());
@@ -70,6 +70,8 @@ void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
         imagesById.emplace(image.id, &image);
     }
 
+    std::vector<PointResult> points;
+    points.reserve(tracks.size());
     for (const TrackInput& track : tracks)
     {
         bool published = false;
@@ -80,6 +82,12 @@ void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
                 const Observation& firstObservation = track.observations[first];
                 const Observation& secondObservation = track.observations[second];
                 if (firstObservation.imageId == secondObservation.imageId)
+                {
+                    continue;
+                }
+                if (activeImageIds != nullptr &&
+                    (!activeImageIds->contains(firstObservation.imageId) ||
+                     !activeImageIds->contains(secondObservation.imageId)))
                 {
                     continue;
                 }
@@ -103,11 +111,33 @@ void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
                 {
                     point.observationIds.push_back(observation.id);
                 }
-                result.points.push_back(std::move(point));
+                points.push_back(std::move(point));
                 published = true;
             }
         }
-        if (!published)
+    }
+    return points;
+}
+
+void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
+                               const Problem& problem,
+                               Result& result,
+                               const Callbacks& callbacks,
+                               const std::unordered_set<EntityId>* activeImageIds = nullptr)
+{
+    result.points = triangulatePointResults(tracks, problem, activeImageIds);
+    std::unordered_set<EntityId> publishedIds;
+    publishedIds.reserve(result.points.size());
+    for (const PointResult& point : result.points)
+    {
+        publishedIds.insert(point.id);
+    }
+    for (const TrackInput& track : tracks)
+    {
+        // When an active camera subset is supplied, tracks that only touch
+        // unregistered cameras are expected to wait for a later registration
+        // round. Keep diagnostics for the final/full publication only.
+        if (activeImageIds == nullptr && !publishedIds.contains(track.id))
         {
             const Diagnostic diagnostic{DiagnosticSeverity::Warning,
                                         "track_triangulation_unavailable",
@@ -272,7 +302,11 @@ void publishCameras(const Problem& problem,
         CameraResult camera;
         camera.imageId = image.id;
         camera.model = image.camera;
-        if (initialization && initialization->succeeded())
+        if (const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get()))
+        {
+            camera.pose = frame->pose();
+        }
+        if (!camera.pose && initialization && initialization->succeeded())
         {
             if (image.id == initialization->firstImageId)
             {
@@ -281,13 +315,6 @@ void publishCameras(const Problem& problem,
             else if (image.id == initialization->secondImageId)
             {
                 camera.pose = initialization->secondPose;
-            }
-        }
-        if (!camera.pose)
-        {
-            if (const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get()))
-            {
-                camera.pose = frame->pose();
             }
         }
         result.cameras.push_back(std::move(camera));
@@ -383,11 +410,92 @@ void refineInitialPairWithBundle(const Problem& problem,
                               bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
 }
 
+bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
+                            const std::vector<TrackInput>& tracks,
+                            const Options& options,
+                            Problem& geometryProblem,
+                            Result& result)
+{
+    if (registeredOrder.size() < 2)
+    {
+        return false;
+    }
+    std::unordered_set<EntityId> registered(registeredOrder.begin(), registeredOrder.end());
+    std::vector<ImageInput> images;
+    images.reserve(registeredOrder.size());
+    for (const EntityId imageId : registeredOrder)
+    {
+        const auto found = std::find_if(geometryProblem.images.begin(), geometryProblem.images.end(),
+                                        [&](const ImageInput& image) { return image.id == imageId; });
+        if (found == geometryProblem.images.end())
+        {
+            return false;
+        }
+        images.push_back(*found);
+    }
+
+    std::vector<TrackInput> activeTracks;
+    activeTracks.reserve(tracks.size());
+    for (const TrackInput& track : tracks)
+    {
+        TrackInput active;
+        active.id = track.id;
+        for (const Observation& observation : track.observations)
+        {
+            if (registered.contains(observation.imageId))
+            {
+                active.observations.push_back(observation);
+            }
+        }
+        if (active.observations.size() >= 2)
+        {
+            activeTracks.push_back(std::move(active));
+        }
+    }
+
+    bundle::FrameBundleOptions bundleOptions;
+    bundleOptions.anchorCameraIndex = 0;
+    bundleOptions.scaleCameraIndex = 1;
+    bundleOptions.threadCount = static_cast<int>(std::max<std::size_t>(1, options.threadCount));
+    bundleOptions.maxIterations = std::max(1, options.bundleMaxIterations);
+    bundleOptions.refineCameraPose = options.refineCameraPose;
+    bundleOptions.refineSharedIntrinsics = options.refineSharedIntrinsics;
+    bundleOptions.enablePointFilter = options.enableBundlePointFilter;
+    const bundle::FrameBundleResult bundleResult =
+        bundle::solveFrameBundle(images, activeTracks, bundleOptions);
+    result.diagnostics.insert(result.diagnostics.end(),
+                              bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
+    if (!bundleResult.succeeded())
+    {
+        return false;
+    }
+
+    for (std::size_t index = 0; index < images.size() && index < bundleResult.cameras.size(); ++index)
+    {
+        for (ImageInput& image : geometryProblem.images)
+        {
+            if (image.id != images[index].id)
+            {
+                continue;
+            }
+            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+            if (frame != nullptr)
+            {
+                image.camera = std::make_shared<const placamera::FramePinholeModel>(
+                    frame->withPose(frame->instanceId(), bundleResult.cameras[index].pose()));
+            }
+        }
+    }
+    result.points = bundleResult.points;
+    return true;
+}
+
 void registerIncrementalImages(const Problem& problem,
                                const std::vector<TrackInput>& tracks,
                                const Options& options,
                                Problem& geometryProblem,
-                               Result& result)
+                               Result& result,
+                               const Callbacks& callbacks)
 {
     if (!result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
     {
@@ -402,29 +510,34 @@ void registerIncrementalImages(const Problem& problem,
         return;
     }
 
-    std::unordered_set<EntityId> registered{pair->firstImageId, pair->secondImageId};
-    std::unordered_map<EntityId, registration::ResectionResult> estimates;
-    std::vector<registration::IncrementalCandidate> candidates;
+    std::vector<EntityId> registeredOrder{pair->firstImageId, pair->secondImageId};
+    std::unordered_set<EntityId> registered(registeredOrder.begin(), registeredOrder.end());
     registration::ResectionOptions resectionOptions;
     resectionOptions.minimumCorrespondences = 6;
-    for (const ImageInput& image : geometryProblem.images)
-    {
-        if (registered.contains(image.id))
-        {
-            continue;
-        }
-        registration::ResectionResult estimate = registration::registerNextImage(
-            image, tracks, result.points, resectionOptions);
-        if (!estimate.succeeded())
-        {
-            continue;
-        }
-        candidates.push_back({image.id, estimate.acceptedTrackIds.size()});
-        estimates.emplace(image.id, std::move(estimate));
-    }
 
     while (true)
     {
+        if (callbacks.shouldCancel && callbacks.shouldCancel())
+        {
+            return;
+        }
+        std::unordered_map<EntityId, registration::ResectionResult> estimates;
+        std::vector<registration::IncrementalCandidate> candidates;
+        for (const ImageInput& image : geometryProblem.images)
+        {
+            if (registered.contains(image.id))
+            {
+                continue;
+            }
+            registration::ResectionResult estimate = registration::registerNextImage(
+                image, tracks, result.points, resectionOptions);
+            if (!estimate.succeeded())
+            {
+                continue;
+            }
+            candidates.push_back({image.id, estimate.acceptedTrackIds.size()});
+            estimates.emplace(image.id, std::move(estimate));
+        }
         const auto selected = registration::selectNextImage(candidates, registered);
         if (!selected)
         {
@@ -458,6 +571,9 @@ void registerIncrementalImages(const Problem& problem,
             }
         }
         registered.insert(selected->imageId);
+        registeredOrder.push_back(selected->imageId);
+        result.points = triangulatePointResults(tracks, geometryProblem, &registered);
+        refineRegisteredBundle(registeredOrder, tracks, options, geometryProblem, result);
         result.diagnostics.push_back({DiagnosticSeverity::Info,
                                       "incremental_camera_registered",
                                       "registered one camera from deterministic 3D/2D resection"});
@@ -643,6 +759,10 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
 
     std::optional<initialization::TwoViewResult> twoViewInitialization;
     Problem geometryProblem = problem;
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::Initialization, 0.0);
+    }
     if (const auto bestTrial = initialization::selectBestInitialPairTrial(problem, tracks, options))
     {
         result.initialPairId = bestTrial->candidate.pairId;
@@ -673,8 +793,21 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         publishDiagnostic(result.diagnostics.back(), callbacks);
     }
 
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::Initialization, 1.0);
+    }
+
     publishTracks(tracks, result);
-    publishTriangulatedPoints(tracks, geometryProblem, result, callbacks);
+    std::unordered_set<EntityId> initialRegisteredImages;
+    if (twoViewInitialization && twoViewInitialization->succeeded())
+    {
+        initialRegisteredImages.insert(twoViewInitialization->firstImageId);
+        initialRegisteredImages.insert(twoViewInitialization->secondImageId);
+    }
+    const std::unordered_set<EntityId>* activeImages =
+        initialRegisteredImages.empty() ? nullptr : &initialRegisteredImages;
+    publishTriangulatedPoints(tracks, geometryProblem, result, callbacks, activeImages);
     publishComponents(tracks, geometryProblem, result);
     if (callbacks.onProgress)
     {
@@ -687,8 +820,32 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         return result;
     }
 
-    refineInitialPairWithBundle(problem, tracks, options, geometryProblem, result);
-    registerIncrementalImages(problem, tracks, options, geometryProblem, result);
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::BundleAdjustment, 0.0);
+    }
+    std::vector<EntityId> registeredOrder;
+    if (twoViewInitialization && twoViewInitialization->succeeded())
+    {
+        registeredOrder = {twoViewInitialization->firstImageId, twoViewInitialization->secondImageId};
+        // Keep the established two-view BA assembly for the bootstrap stage;
+        // the multi-camera bundle path is only entered after a new camera has
+        // been registered and the active point set has been refreshed.
+        refineInitialPairWithBundle(problem, tracks, options, geometryProblem, result);
+        result.points = triangulatePointResults(tracks, geometryProblem, &initialRegisteredImages);
+    }
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::BundleAdjustment, 1.0);
+        callbacks.onProgress(Stage::Registration, 0.0);
+    }
+    registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks);
+    if (callbacks.onProgress)
+    {
+        callbacks.onProgress(Stage::Registration, 1.0);
+    }
+    result.components.clear();
+    publishComponents(tracks, geometryProblem, result);
     publishCameras(geometryProblem, result, twoViewInitialization);
     result.status = Status::NotImplemented;
     result.diagnostics.push_back({DiagnosticSeverity::Info,
