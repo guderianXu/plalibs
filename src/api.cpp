@@ -1,0 +1,142 @@
+#include "plasfm/sfm.hpp"
+
+#include <algorithm>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace plasfm
+{
+
+namespace
+{
+
+void addDiagnostic(std::vector<Diagnostic>* diagnostics,
+                   DiagnosticSeverity severity,
+                   const char* code,
+                   const char* message)
+{
+    if (diagnostics != nullptr)
+    {
+        diagnostics->push_back(Diagnostic{severity, code, message});
+    }
+}
+
+} // namespace
+
+bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
+{
+    bool valid = true;
+    if (problem.images.empty())
+    {
+        addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                      "empty_images", "at least one image is required");
+        valid = false;
+    }
+
+    std::unordered_set<EntityId> imageIds;
+    for (const ImageInput& image : problem.images)
+    {
+        if (image.id == 0 || !imageIds.insert(image.id).second)
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "invalid_image_id", "image IDs must be non-zero and unique");
+            valid = false;
+        }
+        if (!image.camera)
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "missing_camera", "every image must provide a PlaCamera model");
+            valid = false;
+        }
+    }
+
+    if (problem.verifiedPairs.empty() && problem.tracks.empty())
+    {
+        addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                      "missing_observations", "verified pairs or tracks are required");
+        valid = false;
+    }
+
+    if (!problem.verifiedPairs.empty() && !problem.tracks.empty())
+    {
+        addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                      "ambiguous_observations", "provide verified pairs or pre-built tracks, not both");
+        valid = false;
+    }
+
+    for (const VerifiedPair& pair : problem.verifiedPairs)
+    {
+        if (pair.firstImageId == 0 || pair.secondImageId == 0 ||
+            pair.firstImageId == pair.secondImageId ||
+            !imageIds.contains(pair.firstImageId) || !imageIds.contains(pair.secondImageId))
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "invalid_verified_pair", "verified pairs must reference two distinct known images");
+            valid = false;
+        }
+        if (pair.inliers.empty())
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "empty_verified_pair", "verified pairs must contain at least one inlier");
+            valid = false;
+        }
+    }
+
+    std::unordered_set<EntityId> trackIds;
+    std::unordered_set<EntityId> observationIds;
+    for (const TrackInput& track : problem.tracks)
+    {
+        if (track.id == 0 || !trackIds.insert(track.id).second || track.observations.empty())
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "invalid_track", "tracks must have unique non-zero IDs and observations");
+            valid = false;
+        }
+        for (const Observation& observation : track.observations)
+        {
+            if (observation.id == 0 || !observationIds.insert(observation.id).second ||
+                observation.imageId == 0 || !imageIds.contains(observation.imageId) ||
+                observation.trackId != track.id || observation.scale <= 0.0)
+            {
+                addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                              "invalid_observation", "observations must have unique IDs, known images, owning tracks and positive scales");
+                valid = false;
+            }
+        }
+    }
+
+    return valid;
+}
+
+Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
+{
+    Result result;
+    callbacks.onProgress ? callbacks.onProgress(Stage::Validation, 0.0) : void();
+    if (!validate(problem, &result.diagnostics))
+    {
+        result.status = Status::InvalidInput;
+        for (const Diagnostic& diagnostic : result.diagnostics)
+        {
+            if (callbacks.onDiagnostic)
+            {
+                callbacks.onDiagnostic(diagnostic.severity, diagnostic.message);
+            }
+        }
+        return result;
+    }
+
+    if (callbacks.shouldCancel && callbacks.shouldCancel())
+    {
+        result.status = Status::Cancelled;
+        return result;
+    }
+
+    result.status = Status::NotImplemented;
+    result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                  "pipeline_not_started",
+                                  "SfM pipeline stages will be added after the public contract slice"});
+    return result;
+}
+
+} // namespace plasfm

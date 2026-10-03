@@ -1,0 +1,42 @@
+# PlaSFM 依赖能力矩阵
+
+本文档记录 `plasfm` 对四个核心 PLA 库的直接依赖，以及当前验证结果。能力状态分为：
+
+- **已验证：** 当前公开头文件和 CMake target 可以被 `plasfm` 直接使用；
+- **需要扩展：** 需要补充所属 PLA 库的公开 API 或模型实现；
+- **属于 PlaSFM：** 不应下沉到依赖库，由 `plasfm` 负责编排和状态管理。
+
+## 当前结果
+
+| 能力 | 所属库 | 状态 | 说明 |
+| --- | --- | --- | --- |
+| 相机模型、投影、射线、帧式/线阵/RPC 基础类型 | `placamera::placamera` | 已验证 | 已通过 `plasfm_dependency_smoke_test` 编译链接 |
+| 带类型坐标框架和刚体变换 | `placoordinate::types` | 已验证 | `placamera` 的公开类型直接引用该库 |
+| 矩阵、SVD、Schur 和数值后端 | `plamatrix::plamatrix` | 已验证 | 作为 `plasfm` 的私有数值依赖；公共头文件不暴露其实现类型 |
+| BA 问题、轨迹、约束和求解器 | `plabundle::plabundle` | 已验证（安装前缀） | 已通过安装前缀的 target 编译链接 |
+| 帧式 BA 的 perspective/fisheye/equidistant/equisolid 支持 | `plabundle` | 已验证 | 仍需建立和当前 SfM 阶段的结果差分 |
+| 线阵 BA | `plabundle::linescan` | 待加入差分测试 | 依赖库已有独立路径 |
+| RPC、球面、柱面等模型的完整 BA | `plabundle` | 需要扩展/能力门禁 | 在启用对应 `plasfm` 路径前必须有公开残差、Jacobian 和结果回写 |
+| PnP/resection 和相对位姿的通用公开求解 | `placamera` + `plasfm` | 需要扩展 | `placamera` 提供几何；求解基础和 `plasfm` 调度的责任需要明确 |
+| 轨迹图、注册调度、分层重建、Sim(3) 合并 | `plasfm` | 属于 PlaSFM | 不下沉到 PLA 依赖库 |
+| 点云、ICP、搜索和点云 IO | `plapoint` | 可选 | 不进入 `plasfm` 核心依赖 |
+
+## 已发现的版本问题
+
+直接从 `E:/code/plascan/3rdparty` 添加源码子目录时，当前源码树中的 `plabundle` 会引用：
+
+- `placamera/bundle_linearization.h`；
+- `placamera::RigTopology`。
+
+这些文件和类型在同一源码树的 `placamera` 头文件中不存在，但在
+`E:/code/plascan/build/tmp/plabundle-baseline/prefix` 的已安装匹配版本中存在。因此当前 `plasfm` 的可验证构建使用已安装 PLA 前缀；源码树直接组合必须先统一四个库的版本或修复 CMake/源码依赖关系。
+
+这不是 `plasfm` 的兼容层问题。正确处理方式是让 `placamera` 和 `plabundle` 使用同一版本契约，并在各自库中补充公开头文件、target 依赖和版本检查。
+
+## 进入 SfM 迁移前的门禁
+
+1. `placamera` 和 `plabundle` 必须来自同一套可验证版本，不能混用源码树和旧安装包。
+2. 所有当前使用的相机模型都要有明确的 BA 支持状态。
+3. PnP/resection、相对位姿和三角化的输入输出坐标约定必须写入公开 API 文档。
+4. 每个支持的模型必须有至少一个阶段级差分 fixture。
+5. 不支持的模型必须返回结构化诊断，不能静默转换模型。

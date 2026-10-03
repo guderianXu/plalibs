@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(placoordinate CONFIG COMPONENTS types)
+find_dependency(plamatrix CONFIG)
+find_dependency(placamera CONFIG)
+find_dependency(plabundle CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/plasfmTargets.cmake")
