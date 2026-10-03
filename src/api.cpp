@@ -1,9 +1,13 @@
 #include "plasfm/sfm.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
+#include "plasfm/initialization/two_view_initialize.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
+#include <placamera/frame_camera.h>
+
 #include <algorithm>
+#include <memory>
 #include <numeric>
 #include <string>
 #include <unordered_map>
@@ -227,6 +231,59 @@ void publishComponents(const std::vector<TrackInput>& tracks,
     }
 }
 
+std::shared_ptr<const placamera::RasterModel> reposedCamera(const ImageInput& image,
+                                                             const placamera::Pose& pose)
+{
+    const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+    if (frame == nullptr)
+    {
+        return image.camera;
+    }
+    return std::make_shared<placamera::FramePinholeModel>(frame->withPose(frame->instanceId(), pose));
+}
+
+Problem initializedProblem(const Problem& problem, const initialization::TwoViewResult& initialization)
+{
+    Problem result = problem;
+    for (ImageInput& image : result.images)
+    {
+        if (initialization.firstPose && image.id == initialization.firstImageId)
+        {
+            image.camera = reposedCamera(image, *initialization.firstPose);
+        }
+        else if (initialization.secondPose && image.id == initialization.secondImageId)
+        {
+            image.camera = reposedCamera(image, *initialization.secondPose);
+        }
+    }
+    return result;
+}
+
+void publishCameras(const Problem& problem,
+                    Result& result,
+                    const std::optional<initialization::TwoViewResult>& initialization)
+{
+    result.cameras.reserve(problem.images.size());
+    for (const ImageInput& image : problem.images)
+    {
+        CameraResult camera;
+        camera.imageId = image.id;
+        camera.model = image.camera;
+        if (initialization && initialization->succeeded())
+        {
+            if (image.id == initialization->firstImageId)
+            {
+                camera.pose = initialization->firstPose;
+            }
+            else if (image.id == initialization->secondImageId)
+            {
+                camera.pose = initialization->secondPose;
+            }
+        }
+        result.cameras.push_back(std::move(camera));
+    }
+}
+
 } // namespace
 
 bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
@@ -403,9 +460,31 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
         tracks = std::move(graph.tracks);
     }
 
+    std::optional<initialization::TwoViewResult> twoViewInitialization;
+    Problem geometryProblem = problem;
+    if (const auto initialPair = initialization::selectInitialPair(problem.verifiedPairs))
+    {
+        result.initialPairId = initialPair->pairId;
+        twoViewInitialization = initialization::initializeTwoView(problem, *initialPair);
+        if (twoViewInitialization->succeeded())
+        {
+            geometryProblem = initializedProblem(problem, *twoViewInitialization);
+            result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                          "two_view_initialized",
+                                          "deterministic two-view pose initialized from the selected pair"});
+        }
+        else
+        {
+            result.diagnostics.push_back({DiagnosticSeverity::Warning,
+                                          "two_view_initialization_pending",
+                                          twoViewInitialization->message});
+        }
+        publishDiagnostic(result.diagnostics.back(), callbacks);
+    }
+
     publishTracks(tracks, result);
-    publishTriangulatedPoints(tracks, problem, result, callbacks);
-    publishComponents(tracks, problem, result);
+    publishTriangulatedPoints(tracks, geometryProblem, result, callbacks);
+    publishComponents(tracks, geometryProblem, result);
     if (callbacks.onProgress)
     {
         callbacks.onProgress(Stage::TrackConstruction, 1.0);
@@ -417,15 +496,7 @@ Result run(const Problem& problem, const Options&, const Callbacks& callbacks)
         return result;
     }
 
-    if (const auto initialPair = initialization::selectInitialPair(problem.verifiedPairs))
-    {
-        result.initialPairId = initialPair->pairId;
-        result.diagnostics.push_back({DiagnosticSeverity::Info,
-                                      "initial_pair_selected",
-                                      "deterministic initial image pair selected; pose initialization is pending"});
-        publishDiagnostic(result.diagnostics.back(), callbacks);
-    }
-
+    publishCameras(geometryProblem, result, twoViewInitialization);
     result.status = Status::NotImplemented;
     result.diagnostics.push_back({DiagnosticSeverity::Info,
                                   "pipeline_not_started",

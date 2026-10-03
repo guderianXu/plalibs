@@ -101,6 +101,7 @@ add_library(plasfm STATIC
     src/api.cpp
     src/geometry/camera_geometry.cpp
     src/initialization/initial_pair.cpp
+    src/initialization/two_view_initialize.cpp
     src/tracks/track_graph.cpp
 )
 add_library(plasfm::plasfm ALIAS plasfm)
@@ -149,6 +150,10 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_initial_pair_test tests/initial_pair_test.cpp)
     target_link_libraries(plasfm_initial_pair_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_initial_pair_test COMMAND plasfm_initial_pair_test)
+
+    add_executable(plasfm_two_view_initialization_test tests/two_view_initialization_test.cpp)
+    target_link_libraries(plasfm_two_view_initialization_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_two_view_initialization_test COMMAND plasfm_two_view_initialization_test)
 endif()
 
 if(PLASFM_INSTALL)

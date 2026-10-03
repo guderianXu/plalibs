@@ -26,7 +26,8 @@
 - `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；调用方仍需提供 verified pairs 或预构建 tracks。
 - `plasfm::geometry` 直接转发 `placamera::RasterModel` 的投影和反投影射线；帧式双视图三角化直接调用 `FramePinholeNumericState::triangulatePair`。
 - 已知相机状态时，库会按观测源顺序尝试轨迹三角化，并发布点与图像组件归属；不支持的模型只产生结构化告警。
-- 初始化目前只完成 verified pair 的确定性选择，PnP、相对位姿、尺度规范化、注册和 BA 尚未接入。
+- 初始化已加入帧式中心相机的确定性归一化八点本质矩阵、四分支位姿选择和正深度筛选；当前仍需要迁移现有算法的五点/RANSAC、精确评分、尺度规范化和后续 BA。
+- PnP、增量注册、组件 Sim(3) 合并和 BA 尚未接入。
 
 ## 已发现的版本问题
 
