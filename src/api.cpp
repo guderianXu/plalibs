@@ -349,6 +349,10 @@ void refineInitialPairWithBundle(const Problem& problem,
 
     bundle::FrameBundleOptions bundleOptions;
     bundleOptions.threadCount = static_cast<int>(std::max<std::size_t>(1, options.threadCount));
+    bundleOptions.maxIterations = std::max(1, options.bundleMaxIterations);
+    bundleOptions.refineCameraPose = options.refineCameraPose;
+    bundleOptions.refineSharedIntrinsics = options.refineSharedIntrinsics;
+    bundleOptions.enablePointFilter = options.enableBundlePointFilter;
     const bundle::FrameBundleResult bundleResult =
         bundle::solveFrameBundle(pairImages, pairTracks, bundleOptions);
     if (!bundleResult.succeeded())
