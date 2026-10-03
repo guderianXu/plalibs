@@ -109,10 +109,10 @@
 
 **步骤：**
 
-- [ ] 要求 C++20 和 CMake 3.25 或更新版本，暴露 `BUILD_SHARED_LIBS`，并将所有 PLA 依赖声明为普通 target 依赖。
-- [ ] 定义 `plasfm` target、include/install 规则、export set、命名空间、版本和 package config。
-- [ ] 依赖查找全部放在 CMake 中，不能要求调用方设置进程级环境变量。
-- [ ] 在 `plasfm/tests/consumer/` 添加最小安装后消费者示例，只包含公开 `plasfm` 头文件并链接导出的 target。
+- [x] 要求 C++20 和 CMake 3.25 或更新版本，暴露 `BUILD_SHARED_LIBS`，并将所有 PLA 依赖声明为普通 target 依赖。
+- [x] 定义 `plasfm` target、include/install 规则、export set、命名空间、版本和 package config。
+- [x] 依赖查找全部放在 CMake 中，不能要求调用方设置进程级环境变量。
+- [x] 在 `plasfm/tests/consumer/` 添加最小安装后消费者示例，只包含公开 `plasfm` 头文件并链接导出的 target。
 
 **验证：** 在干净构建目录配置、编译并运行测试；再针对 install tree 配置并编译安装后消费者项目。
 
@@ -131,9 +131,9 @@
 **步骤：**
 
 - [ ] 定义 image、verified pair、observation、track、camera、component、reconstructed point 的稳定 ID。
-- [ ] 用 image ID、track ID、x/y、尺度、可选不确定度和确定性的源顺序表示观测。
-- [ ] 在已经由 PLA 库负责表示的地方直接引用 `placamera` 的相机定义/状态；不能复制成另一套通用相机类。
-- [ ] 允许调用方提供 verified pairs 或 tracks，并验证重复归属、无效 ID、不一致的图像顺序和混用的坐标约定。
+- [x] 用 image ID、track ID、x/y、尺度、可选不确定度和确定性的源顺序表示观测。
+- [x] 在已经由 PLA 库负责表示的地方直接引用 `placamera` 的相机定义/状态；不能复制成另一套通用相机类。
+- [x] 允许调用方提供 verified pairs 或 tracks，并验证重复归属、无效 ID、不一致的图像顺序和混用的坐标约定。
 - [ ] 暴露初始化、注册、三角化、BA 调度、层次/合并、参考约束、线程数、确定性模式、取消和检查点回调选项。
 - [ ] 定义 `Result`，包含位姿、相机状态、点/轨迹、组件归属、诊断、失败状态和来源/检查点标识。
 
@@ -151,10 +151,10 @@
 
 **步骤：**
 
-- [ ] 根据 verified pairs 构建轨迹，使用确定性的 union/merge 顺序并保留源观测顺序。
-- [ ] 检测冲突的图像/轨迹归属、重复观测和无效图像对引用，并返回结构化诊断。
-- [ ] 该模块不能包含特征描述子、图像缓冲区或 matcher 状态。
-- [ ] 生成与基线 fixture 一致的轨迹顺序。
+- [x] 根据 verified pairs 构建轨迹，使用确定性的 union/merge 顺序并保留源观测顺序。
+- [x] 检测冲突的图像/轨迹归属、重复观测和无效图像对引用，并返回结构化诊断。
+- [x] 该模块不能包含特征描述子、图像缓冲区或 matcher 状态。
+- [x] 生成与基线 fixture 一致的轨迹顺序。
 
 **验证：** 轨迹 ID、观测顺序、冲突诊断和选中轨迹数量与冻结基线一致。
 
@@ -352,4 +352,3 @@
 - [ ] 只有当替代目标所需的能力矩阵项目全部通过后，才将本计划标记为完成。
 
 **验证：** 替代结论必须由可复现的中间检查点比较和干净的安装后消费者构建共同证明。
-
