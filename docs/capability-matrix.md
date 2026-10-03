@@ -23,7 +23,7 @@
 
 ## 当前已实现的 PlaSFM 切片
 
-- `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；调用方仍需提供 verified pairs 或预构建 tracks。
+- `plasfm::run` 已完成输入校验、确定性轨迹图构建和轨迹结果发布；当当前支持的单组件路径把所有输入图像注册成功并发布有效点时返回 `Status::Success`，否则返回带部分结果的 `Status::NotImplemented`。调用方仍需提供 verified pairs 或预构建 tracks。
 - `plasfm::geometry` 直接转发 `placamera::RasterModel` 的投影和反投影射线；帧式双视图三角化直接调用 `FramePinholeNumericState::triangulatePair`。
 - 已知相机状态时，库会按观测源顺序尝试轨迹三角化，并发布点与图像组件归属；不支持的模型只产生结构化告警。
 - 初始化已加入帧式中心相机的确定性五点本质矩阵候选生成、四分支位姿选择和正深度筛选；候选 pair 现在会经过初始化、三角化和两视图 BA 后再按完整字段比较。输入匹配已由上游完成几何验证，`plasfm` 不执行 RANSAC。

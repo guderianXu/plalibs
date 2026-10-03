@@ -148,7 +148,7 @@ int main()
     options.bundleMaxIterations = 8;
     options.refineCameraPose = false;
     const plasfm::Result result = plasfm::run(pairProblem, options);
-    if (result.status != plasfm::Status::NotImplemented || result.cameras.size() != 3 ||
+    if (result.status != plasfm::Status::Success || result.cameras.size() != 3 ||
         !result.cameras[0].registered || !result.cameras[1].registered || !result.cameras[2].registered)
     {
         return 1;

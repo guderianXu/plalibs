@@ -67,10 +67,11 @@ int main()
     assert(initialized.firstPose->center[0] == 0.0);
 
     const auto runResult = plasfm::run(problem);
-    assert(runResult.status == plasfm::Status::NotImplemented);
-    assert(runResult.cameras.size() == 2);
-    assert(runResult.cameras[0].pose.has_value());
-    assert(runResult.cameras[1].pose.has_value());
-    assert(runResult.points.size() >= 5);
+    if (runResult.status != plasfm::Status::Success || runResult.cameras.size() != 2 ||
+        !runResult.cameras[0].pose.has_value() || !runResult.cameras[1].pose.has_value() ||
+        runResult.points.size() < 5)
+    {
+        return 1;
+    }
     return 0;
 }

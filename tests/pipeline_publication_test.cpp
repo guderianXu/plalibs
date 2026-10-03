@@ -68,7 +68,7 @@ int main()
         stages.push_back(stage);
     };
     const auto result = plasfm::run(problem, options, callbacks);
-    if (result.status != plasfm::Status::NotImplemented || result.cameras.size() != 2 ||
+    if (result.status != plasfm::Status::Success || result.cameras.size() != 2 ||
         !result.cameras[0].registered || !result.cameras[1].registered ||
         !result.cameras[1].pose.has_value())
     {

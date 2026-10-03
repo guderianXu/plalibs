@@ -881,10 +881,27 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     result.components.clear();
     publishComponents(tracks, geometryProblem, result);
     publishCameras(geometryProblem, result, twoViewInitialization, &initialRegisteredImages);
-    result.status = Status::NotImplemented;
-    result.diagnostics.push_back({DiagnosticSeverity::Info,
-                                  "pipeline_not_started",
-                                  "SfM pipeline stages will be added after the public contract slice"});
+    const bool hasError = std::any_of(result.diagnostics.begin(), result.diagnostics.end(),
+                                      [](const Diagnostic& diagnostic) {
+                                          return diagnostic.severity == DiagnosticSeverity::Error;
+                                      });
+    const bool fullyRegistered = !problem.images.empty() &&
+                                 initialRegisteredImages.size() == problem.images.size() &&
+                                 !result.points.empty() && !result.components.empty() && !hasError;
+    if (fullyRegistered)
+    {
+        result.status = Status::Success;
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "sfm_completed",
+                                      "SfM reconstruction completed for all input images"});
+    }
+    else
+    {
+        result.status = Status::NotImplemented;
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "pipeline_incomplete",
+                                      "SfM reconstruction returned a partial result"});
+    }
     return result;
 }
 
