@@ -573,10 +573,25 @@ bool registerIncrementalImages(const Problem& problem,
         registered.insert(selected->imageId);
         registeredOrder.push_back(selected->imageId);
         result.points = triangulatePointResults(tracks, geometryProblem, &registered);
-        refineRegisteredBundle(registeredOrder, tracks, options, geometryProblem, result);
+        if (!refineRegisteredBundle(registeredOrder, tracks, options, geometryProblem, result))
+        {
+            const Diagnostic diagnostic{DiagnosticSeverity::Warning,
+                                        "incremental_bundle_skipped",
+                                        "incremental frame bundle adjustment did not produce a usable solution"};
+            result.diagnostics.push_back(diagnostic);
+            publishDiagnostic(diagnostic, callbacks);
+        }
         result.diagnostics.push_back({DiagnosticSeverity::Info,
                                       "incremental_camera_registered",
                                       "registered one camera from deterministic 3D/2D resection"});
+    }
+    if (registered.size() < geometryProblem.images.size())
+    {
+        const Diagnostic diagnostic{DiagnosticSeverity::Info,
+                                    "incremental_registration_incomplete",
+                                    "incremental registration stopped before all input images were registered"};
+        result.diagnostics.push_back(diagnostic);
+        publishDiagnostic(diagnostic, callbacks);
     }
     return false;
 }

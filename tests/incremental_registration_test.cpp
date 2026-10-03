@@ -160,5 +160,13 @@ int main()
     {
         return 1;
     }
+    const auto incomplete = std::find_if(
+        result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
+            return diagnostic.code == "incremental_registration_incomplete";
+        });
+    if (incomplete != result.diagnostics.end())
+    {
+        return 1;
+    }
     return 0;
 }
