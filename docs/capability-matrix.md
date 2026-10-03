@@ -31,11 +31,11 @@
 - `plabundle` 帧式 BA 已接入两视图初始化后的第一轮和增量注册后的精化，显式固定锚点和尺度基线；`plabundle` 负责 BA 残差、求解器和质量结果。三相机合成夹具已覆盖“初始 pair → DLT 重定位 → 增量 BA”路径。
 - 中心帧相机已提供不带 RANSAC 的确定性 DLT resection，以及按“支持数降序、图像 ID 降序”的增量注册调度。每轮注册都会基于当前已注册相机重新计算候选支持、刷新可用轨迹并尝试帧式 BA；RANSAC、特征匹配和几何验证仍由库外部负责。
 - `run` 已报告初始化、BA 和注册三个公开进度阶段；帧式 BA 显式固定锚点和尺度相机，并在结果点中保留原始观测 ID。两视图 bootstrap 仍沿用已有专用组装路径，以保持现有初始 pair 数值行为；多相机串行注册的真实基线 fixture 仍待补齐。
-- 组件图已抽成公开的确定性 `components::buildImageComponents`；Sim(3) 拟合已使用 `plamatrix` SVD 完成无鲁棒筛选的相似变换核心，组件间对应关系筛选和实际合并仍未启用。
+- 组件图已抽成公开的确定性 `components::buildImageComponents`；Sim(3) 拟合使用 `plamatrix` SVD 完成。提供 `Problem.componentTies` 后，库会按稳定组件 ID 分组对应点、拟合并应用组件间相似变换，并将连通组件折叠为一个结果组件；该步骤不做 RANSAC，鲁棒对应关系仍由上游负责。
 - `CameraResult.registered` 区分已进入当前 SfM 规范的相机和仅作为输入保留的相机状态；取消或注册停滞时，部分结果仍可被调用方安全识别。
-- 多个断开组件现在会分别执行局部 SfM 并聚合结果；`Problem.componentTies` 已完成引用校验，但没有对应的 Sim(3) 合并时顶层返回 `component_merge_pending`。
+- 多个断开组件现在会分别执行局部 SfM 并聚合结果；有足够有效 `componentTies` 时会完成 Sim(3) 合并并发布 `global_bundle_pending`，对应不足或图不连通时保留局部结果并发布 `component_merge_pending`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
-- 组件 Sim(3) 合并、完整多轮 BA 和与旧实现的阶段级差分仍未完成。
+- 全局合并后的 `plabundle` BA、组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。
 
 ## 已发现的版本问题
 

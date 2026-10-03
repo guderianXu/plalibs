@@ -3,6 +3,7 @@
 #include <placamera/frame_camera.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -45,6 +46,7 @@ int main()
 
     plasfm::EntityId observationId = 1000;
     plasfm::EntityId matchId = 2000;
+    std::array<std::vector<plasfm::EntityId>, 2> firstObservations;
     for (std::size_t component = 0; component < 2; ++component)
     {
         const plasfm::EntityId firstImageId = component == 0 ? 1 : 3;
@@ -74,13 +76,19 @@ int main()
                 observationId++, secondImageId, 0, secondProjection.value().image, 1.0, std::nullopt};
             problem.observations.push_back(firstObservation);
             problem.observations.push_back(secondObservation);
+            firstObservations[component].push_back(firstObservation.id);
             pair.inliers.push_back({matchId++, firstObservation.id, secondObservation.id});
         }
         problem.verifiedPairs.push_back(std::move(pair));
     }
 
+    problem.componentTies = {
+        {900, firstObservations[0][0], firstObservations[1][0]},
+        {901, firstObservations[0][1], firstObservations[1][1]},
+        {902, firstObservations[0][2], firstObservations[1][2]}};
+
     const plasfm::Result result = plasfm::run(problem);
-    if (result.status != plasfm::Status::NotImplemented || result.components.size() != 2 ||
+    if (result.status != plasfm::Status::NotImplemented || result.components.size() != 1 ||
         result.cameras.size() != 4 ||
         std::count_if(result.cameras.begin(), result.cameras.end(), [](const plasfm::CameraResult& camera) {
             return camera.registered;
@@ -92,5 +100,9 @@ int main()
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "component_merge_pending";
         });
-    return pending == result.diagnostics.end() ? 1 : 0;
+    const auto globalBundle = std::find_if(
+        result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
+            return diagnostic.code == "global_bundle_pending";
+        });
+    return pending != result.diagnostics.end() || globalBundle == result.diagnostics.end() ? 1 : 0;
 }

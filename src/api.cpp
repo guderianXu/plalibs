@@ -1,6 +1,7 @@
 #include "plasfm/sfm.hpp"
 #include "plasfm/bundle/frame_bundle.hpp"
 #include "plasfm/components/component_graph.hpp"
+#include "plasfm/components/sim3_fit.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/initialization/initial_pair_trial.hpp"
@@ -11,6 +12,7 @@
 #include <placamera/frame_camera.h>
 
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -306,6 +308,278 @@ std::vector<Problem> partitionComponentProblems(const Problem& problem,
     return partitions;
 }
 
+struct ComponentMergeEdge
+{
+    EntityId targetComponentId = 0;
+    EntityId sourceComponentId = 0;
+    components::SimilarityTransform sourceToTarget;
+};
+
+components::SimilarityTransform composeSimilarity(const components::SimilarityTransform& first,
+                                                   const components::SimilarityTransform& second)
+{
+    components::SimilarityTransform result;
+    result.scale = first.scale * second.scale;
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            double value = 0.0;
+            for (std::size_t inner = 0; inner < 3; ++inner)
+            {
+                value += first.rotation[row * 3 + inner] * second.rotation[inner * 3 + column];
+            }
+            result.rotation[row * 3 + column] = value;
+        }
+    }
+    const auto rotatedTranslation = second.translation;
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        double value = first.translation[row];
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            value += first.scale * first.rotation[row * 3 + column] * rotatedTranslation[column];
+        }
+        result.translation[row] = value;
+    }
+    return result;
+}
+
+components::SimilarityTransform inverseSimilarity(const components::SimilarityTransform& transform)
+{
+    components::SimilarityTransform result;
+    result.scale = 1.0 / transform.scale;
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            result.rotation[row * 3 + column] = transform.rotation[column * 3 + row];
+        }
+    }
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        double value = 0.0;
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            value += result.rotation[row * 3 + column] * transform.translation[column];
+        }
+        result.translation[row] = -result.scale * value;
+    }
+    return result;
+}
+
+void applySimilarityToCamera(CameraResult& camera,
+                             const components::SimilarityTransform& transform)
+{
+    if (!camera.registered || !camera.pose)
+    {
+        return;
+    }
+    const placamera::Pose oldPose = *camera.pose;
+    const std::array<double, 3> oldCenter{{oldPose.center[0], oldPose.center[1], oldPose.center[2]}};
+    const std::array<double, 3> newCenter = transform.apply(oldCenter);
+    placamera::RotationMatrix newRotation{};
+    for (std::size_t row = 0; row < 3; ++row)
+    {
+        for (std::size_t column = 0; column < 3; ++column)
+        {
+            double value = 0.0;
+            for (std::size_t inner = 0; inner < 3; ++inner)
+            {
+                value += transform.rotation[row * 3 + inner] *
+                         oldPose.cameraToWorldRotation[inner * 3 + column];
+            }
+            newRotation[row * 3 + column] = value;
+        }
+    }
+    const placamera::Pose newPose = placamera::Pose::create(
+        oldPose.frame, {newCenter[0], newCenter[1], newCenter[2]}, newRotation);
+    camera.pose = newPose;
+    const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(camera.model.get());
+    if (frame != nullptr)
+    {
+        camera.model = std::make_shared<const placamera::FramePinholeModel>(
+            frame->withPose(frame->instanceId(), newPose));
+    }
+}
+
+bool mergeComponentResults(const Problem& problem,
+                           const std::vector<TrackInput>& tracks,
+                           const components::GraphResult& graph,
+                           Result& aggregate,
+                           const Callbacks& callbacks)
+{
+    std::unordered_map<EntityId, EntityId> observationComponents;
+    for (const TrackInput& track : tracks)
+    {
+        const auto owner = graph.trackToComponent.find(track.id);
+        if (owner == graph.trackToComponent.end())
+        {
+            continue;
+        }
+        for (const Observation& observation : track.observations)
+        {
+            observationComponents.emplace(observation.id, owner->second);
+        }
+    }
+    std::unordered_map<EntityId, const PointResult*> pointsByObservation;
+    for (const PointResult& point : aggregate.points)
+    {
+        for (const EntityId observationId : point.observationIds)
+        {
+            pointsByObservation.emplace(observationId, &point);
+        }
+    }
+
+    using ComponentPair = std::pair<EntityId, EntityId>;
+    std::map<ComponentPair, std::vector<components::SimilarityCorrespondence>> correspondences;
+    for (const ComponentTie& tie : problem.componentTies)
+    {
+        const auto firstComponent = observationComponents.find(tie.firstObservationId);
+        const auto secondComponent = observationComponents.find(tie.secondObservationId);
+        const auto firstPoint = pointsByObservation.find(tie.firstObservationId);
+        const auto secondPoint = pointsByObservation.find(tie.secondObservationId);
+        if (firstComponent == observationComponents.end() || secondComponent == observationComponents.end() ||
+            firstPoint == pointsByObservation.end() || secondPoint == pointsByObservation.end() ||
+            firstComponent->second == secondComponent->second ||
+            firstPoint->second->position.frame != secondPoint->second->position.frame)
+        {
+            continue;
+        }
+        const EntityId target = std::min(firstComponent->second, secondComponent->second);
+        const EntityId source = std::max(firstComponent->second, secondComponent->second);
+        const PointResult* targetPoint = firstComponent->second == target ? firstPoint->second : secondPoint->second;
+        const PointResult* sourcePoint = firstComponent->second == source ? firstPoint->second : secondPoint->second;
+        correspondences[{target, source}].push_back({tie.id,
+                                                      {sourcePoint->position.position[0],
+                                                       sourcePoint->position.position[1],
+                                                       sourcePoint->position.position[2]},
+                                                      {targetPoint->position.position[0],
+                                                       targetPoint->position.position[1],
+                                                       targetPoint->position.position[2]}});
+    }
+
+    std::vector<ComponentMergeEdge> edges;
+    for (const auto& [pair, values] : correspondences)
+    {
+        if (values.size() < 3)
+        {
+            const Diagnostic diagnostic{DiagnosticSeverity::Warning,
+                                        "component_merge_insufficient_ties",
+                                        "component merge requires at least three point correspondences"};
+            aggregate.diagnostics.push_back(diagnostic);
+            publishDiagnostic(diagnostic, callbacks);
+            continue;
+        }
+        const auto fit = components::fitSimilarity(values);
+        if (!fit.succeeded)
+        {
+            const Diagnostic diagnostic{DiagnosticSeverity::Warning,
+                                        "component_merge_failed",
+                                        fit.message.empty() ? "component Sim(3) fitting failed" : fit.message};
+            aggregate.diagnostics.push_back(diagnostic);
+            publishDiagnostic(diagnostic, callbacks);
+            continue;
+        }
+        edges.push_back({pair.first, pair.second, fit.transform});
+    }
+    if (edges.empty())
+    {
+        return false;
+    }
+
+    std::vector<EntityId> componentIds;
+    componentIds.reserve(aggregate.components.size());
+    for (const ComponentResult& component : aggregate.components)
+    {
+        componentIds.push_back(component.id);
+    }
+    std::sort(componentIds.begin(), componentIds.end());
+    if (componentIds.empty())
+    {
+        return false;
+    }
+    std::unordered_map<EntityId, components::SimilarityTransform> toRoot;
+    toRoot.emplace(componentIds.front(), components::SimilarityTransform{});
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const ComponentMergeEdge& edge : edges)
+        {
+            const auto target = toRoot.find(edge.targetComponentId);
+            const auto source = toRoot.find(edge.sourceComponentId);
+            if (target != toRoot.end() && source == toRoot.end())
+            {
+                toRoot.emplace(edge.sourceComponentId,
+                               composeSimilarity(target->second, edge.sourceToTarget));
+                changed = true;
+            }
+            else if (source != toRoot.end() && target == toRoot.end())
+            {
+                toRoot.emplace(edge.targetComponentId,
+                               composeSimilarity(source->second, inverseSimilarity(edge.sourceToTarget)));
+                changed = true;
+            }
+        }
+    }
+
+    for (PointResult& point : aggregate.points)
+    {
+        const auto owner = graph.trackToComponent.find(point.id);
+        if (owner == graph.trackToComponent.end())
+        {
+            continue;
+        }
+        const auto transform = toRoot.find(owner->second);
+        if (transform == toRoot.end())
+        {
+            continue;
+        }
+        const std::array<double, 3> position{{point.position.position[0],
+                                              point.position.position[1],
+                                              point.position.position[2]}};
+        const auto transformed = transform->second.apply(position);
+        point.position.position = {transformed[0], transformed[1], transformed[2]};
+    }
+    for (CameraResult& camera : aggregate.cameras)
+    {
+        const auto owner = graph.imageToComponent.find(camera.imageId);
+        if (owner == graph.imageToComponent.end())
+        {
+            continue;
+        }
+        const auto transform = toRoot.find(owner->second);
+        if (transform != toRoot.end())
+        {
+            applySimilarityToCamera(camera, transform->second);
+        }
+    }
+
+    const bool mergedAll = toRoot.size() == componentIds.size();
+    if (mergedAll)
+    {
+        ComponentResult merged;
+        merged.id = componentIds.front();
+        for (const ComponentResult& component : aggregate.components)
+        {
+            merged.imageIds.insert(merged.imageIds.end(), component.imageIds.begin(), component.imageIds.end());
+            merged.pointIds.insert(merged.pointIds.end(), component.pointIds.begin(), component.pointIds.end());
+        }
+        std::sort(merged.imageIds.begin(), merged.imageIds.end());
+        merged.imageIds.erase(std::unique(merged.imageIds.begin(), merged.imageIds.end()), merged.imageIds.end());
+        std::sort(merged.pointIds.begin(), merged.pointIds.end());
+        merged.pointIds.erase(std::unique(merged.pointIds.begin(), merged.pointIds.end()), merged.pointIds.end());
+        aggregate.components = {std::move(merged)};
+        const Diagnostic diagnostic{DiagnosticSeverity::Info,
+                                    "component_merged",
+                                    "component Sim(3) transforms were applied deterministically"};
+        aggregate.diagnostics.push_back(diagnostic);
+        publishDiagnostic(diagnostic, callbacks);
+    }
+    return mergedAll;
+}
+
 Result runIndependentComponents(const Problem& problem,
                                 const std::vector<TrackInput>& tracks,
                                 const components::GraphResult& graph,
@@ -331,13 +605,26 @@ Result runIndependentComponents(const Problem& problem,
         }
     }
 
-    const Diagnostic pending{DiagnosticSeverity::Info,
-                             "component_merge_pending",
-                             problem.componentTies.empty()
-                                 ? "independent components were reconstructed but still use separate Sim(3) gauges"
-                                 : "component ties were accepted but Sim(3) component merge is not enabled yet"};
-    aggregate.diagnostics.push_back(pending);
-    publishDiagnostic(pending, callbacks);
+    const bool merged = !problem.componentTies.empty() &&
+                        mergeComponentResults(problem, tracks, graph, aggregate, callbacks);
+    if (merged)
+    {
+        const Diagnostic diagnostic{DiagnosticSeverity::Info,
+                                    "global_bundle_pending",
+                                    "components are merged, but global bundle adjustment is not enabled yet"};
+        aggregate.diagnostics.push_back(diagnostic);
+        publishDiagnostic(diagnostic, callbacks);
+    }
+    else
+    {
+        const Diagnostic pending{DiagnosticSeverity::Info,
+                                 "component_merge_pending",
+                                 problem.componentTies.empty()
+                                     ? "independent components were reconstructed but still use separate Sim(3) gauges"
+                                     : "component ties did not produce a complete Sim(3) merge"};
+        aggregate.diagnostics.push_back(pending);
+        publishDiagnostic(pending, callbacks);
+    }
     aggregate.status = allSucceeded ? Status::NotImplemented : Status::Failed;
     return aggregate;
 }
