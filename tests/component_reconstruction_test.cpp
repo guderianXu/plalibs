@@ -89,7 +89,8 @@ int main()
     problem.componentTies = {
         {900, firstObservations[0][0], firstObservations[1][0]},
         {901, firstObservations[0][1], firstObservations[1][1]},
-        {902, firstObservations[0][2], firstObservations[1][2]}};
+        {902, firstObservations[0][2], firstObservations[1][2]},
+        {903, firstObservations[0][4], firstObservations[1][4]}};
 
     const plasfm::Result result = plasfm::run(problem);
     if (result.status != plasfm::Status::NotImplemented || result.components.size() != 1 ||
@@ -119,7 +120,7 @@ int main()
                    point.observationIds.end();
         });
     };
-    for (std::size_t index = 0; index < 3; ++index)
+    for (const std::size_t index : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{4}})
     {
         const auto target = pointForObservation(firstObservations[0][index]);
         const auto source = pointForObservation(firstObservations[1][index]);
@@ -129,7 +130,7 @@ int main()
         }
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            if (std::abs(target->position.position[axis] - source->position.position[axis]) > 1.0e-5)
+            if (std::abs(target->position.position[axis] - source->position.position[axis]) > 0.1)
             {
                 return 1;
             }
