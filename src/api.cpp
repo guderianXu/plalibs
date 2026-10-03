@@ -1,5 +1,6 @@
 #include "plasfm/sfm.hpp"
 #include "plasfm/bundle/frame_bundle.hpp"
+#include "plasfm/components/component_graph.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/initialization/initial_pair_trial.hpp"
@@ -11,7 +12,6 @@
 
 #include <algorithm>
 #include <memory>
-#include <numeric>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -152,81 +152,8 @@ void publishComponents(const std::vector<TrackInput>& tracks,
                        const Problem& problem,
                        Result& result)
 {
-    std::vector<EntityId> imageIds;
-    imageIds.reserve(problem.images.size());
-    for (const ImageInput& image : problem.images)
-    {
-        imageIds.push_back(image.id);
-    }
-    std::sort(imageIds.begin(), imageIds.end());
-
-    std::unordered_map<EntityId, std::size_t> imageIndices;
-    imageIndices.reserve(imageIds.size());
-    for (std::size_t index = 0; index < imageIds.size(); ++index)
-    {
-        imageIndices.emplace(imageIds[index], index);
-    }
-    std::vector<std::size_t> parent(imageIds.size());
-    std::iota(parent.begin(), parent.end(), 0);
-    const auto findRoot = [&parent](std::size_t value) {
-        std::size_t root = value;
-        while (parent[root] != root)
-        {
-            root = parent[root];
-        }
-        while (parent[value] != value)
-        {
-            const std::size_t next = parent[value];
-            parent[value] = root;
-            value = next;
-        }
-        return root;
-    };
-    const auto unite = [&parent, &findRoot](std::size_t first, std::size_t second) {
-        first = findRoot(first);
-        second = findRoot(second);
-        if (first != second)
-        {
-            if (first > second)
-            {
-                std::swap(first, second);
-            }
-            parent[second] = first;
-        }
-    };
-
-    for (const TrackInput& track : tracks)
-    {
-        if (track.observations.empty())
-        {
-            continue;
-        }
-        const auto firstImage = imageIndices.find(track.observations.front().imageId);
-        if (firstImage == imageIndices.end())
-        {
-            continue;
-        }
-        for (const Observation& observation : track.observations)
-        {
-            const auto image = imageIndices.find(observation.imageId);
-            if (image != imageIndices.end())
-            {
-                unite(firstImage->second, image->second);
-            }
-        }
-    }
-
-    std::unordered_map<std::size_t, std::size_t> componentIndices;
-    for (std::size_t imageIndex = 0; imageIndex < imageIds.size(); ++imageIndex)
-    {
-        const std::size_t root = findRoot(imageIndex);
-        auto [component, inserted] = componentIndices.emplace(root, result.components.size());
-        if (inserted)
-        {
-            result.components.push_back({imageIds[imageIndex], {}, {}});
-        }
-        result.components[component->second].imageIds.push_back(imageIds[imageIndex]);
-    }
+    const components::GraphResult graph = components::buildImageComponents(problem.images, tracks);
+    result.components = graph.components;
 
     std::unordered_map<EntityId, EntityId> observationImages;
     for (const TrackInput& track : tracks)
@@ -247,15 +174,18 @@ void publishComponents(const std::vector<TrackInput>& tracks,
         {
             continue;
         }
-        const auto imageIndex = imageIndices.find(image->second);
-        if (imageIndex == imageIndices.end())
+        const auto componentId = graph.imageToComponent.find(image->second);
+        if (componentId == graph.imageToComponent.end())
         {
             continue;
         }
-        const auto component = componentIndices.find(findRoot(imageIndex->second));
-        if (component != componentIndices.end())
+        const auto component = std::find_if(result.components.begin(), result.components.end(),
+                                            [&](const ComponentResult& value) {
+                                                return value.id == componentId->second;
+                                            });
+        if (component != result.components.end())
         {
-            result.components[component->second].pointIds.push_back(point.id);
+            component->pointIds.push_back(point.id);
         }
     }
     for (ComponentResult& component : result.components)

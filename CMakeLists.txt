@@ -100,6 +100,8 @@ configure_file(
 add_library(plasfm STATIC
     src/api.cpp
     src/bundle/frame_bundle.cpp
+    src/components/component_graph.cpp
+    src/components/sim3_fit.cpp
     src/geometry/camera_geometry.cpp
     src/initialization/initial_pair.cpp
     src/initialization/initial_pair_trial.cpp
@@ -147,6 +149,14 @@ if(PLASFM_BUILD_TESTS)
     add_executable(plasfm_track_graph_test tests/track_graph_test.cpp)
     target_link_libraries(plasfm_track_graph_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_track_graph_test COMMAND plasfm_track_graph_test)
+
+    add_executable(plasfm_component_graph_test tests/component_graph_test.cpp)
+    target_link_libraries(plasfm_component_graph_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_component_graph_test COMMAND plasfm_component_graph_test)
+
+    add_executable(plasfm_sim3_fit_test tests/sim3_fit_test.cpp)
+    target_link_libraries(plasfm_sim3_fit_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_sim3_fit_test COMMAND plasfm_sim3_fit_test)
 
     add_executable(plasfm_camera_geometry_test tests/camera_geometry_test.cpp)
     target_link_libraries(plasfm_camera_geometry_test PRIVATE plasfm::plasfm)
