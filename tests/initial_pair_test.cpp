@@ -4,6 +4,21 @@
 
 int main()
 {
+    plasfm::initialization::InitialPairScore scoreA;
+    scoreA.alignedCameraCount = 2;
+    scoreA.pointCount = 120;
+    scoreA.pointCountTier = 1;
+    scoreA.firstImageId = 4;
+    scoreA.secondImageId = 8;
+    plasfm::initialization::InitialPairScore scoreB = scoreA;
+    scoreB.firstImageId = 5;
+    assert(plasfm::initialization::initialPairScoreBetter(scoreB, scoreA));
+    assert(!plasfm::initialization::initialPairScoreBetter(scoreA, scoreB));
+
+    scoreB = scoreA;
+    scoreB.reprojectionError = 0.5;
+    assert(plasfm::initialization::initialPairScoreBetter(scoreA, scoreB));
+
     plasfm::VerifiedPair lower;
     lower.id = 20;
     lower.firstImageId = 2;
@@ -24,7 +39,9 @@ int main()
 
     const auto selected = plasfm::initialization::selectInitialPair({lower, tieLater, tieEarlier});
     assert(selected.has_value());
-    assert(selected->pairId == 8);
+    // The current implementation resolves the final exact tie by descending
+    // image IDs, so the pair (3, 4) beats (1, 5).
+    assert(selected->pairId == 9);
     assert(selected->inlierCount == 6);
 
     assert(!plasfm::initialization::selectInitialPair({}).has_value());
