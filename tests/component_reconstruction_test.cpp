@@ -1,0 +1,96 @@
+#include "plasfm/sfm.hpp"
+
+#include <placamera/frame_camera.h>
+
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+namespace
+{
+
+std::shared_ptr<const placamera::FramePinholeModel> makeCamera(
+    const placamera::FrameId& frame, const char* instance, const char* image, double centerX)
+{
+    placamera::FrameIntrinsics intrinsics;
+    intrinsics.focalX = 700.0;
+    intrinsics.focalY = 700.0;
+    intrinsics.principalX = 400.0;
+    intrinsics.principalY = 300.0;
+    const auto definition = placamera::FramePinholeDefinition::create(
+        placamera::CameraDefinitionId{"component-reconstruction-definition"}, intrinsics,
+        placamera::BrownConradyDistortion{}, placamera::PixelConvention::PixelCenter, frame);
+    const placamera::RotationMatrix identity{{1.0, 0.0, 0.0,
+                                               0.0, 1.0, 0.0,
+                                               0.0, 0.0, 1.0}};
+    return std::make_shared<const placamera::FramePinholeModel>(
+        placamera::FramePinholeModel::create(
+            placamera::CameraInstanceId(instance), placamera::ImageId(image), definition,
+            placamera::ImageSize{800, 600}, placamera::Pose::create(frame, {centerX, 0.0, 0.0}, identity)));
+}
+
+} // namespace
+
+int main()
+{
+    const placamera::FrameId frame{"component-reconstruction-world"};
+    plasfm::Problem problem;
+    const auto first = makeCamera(frame, "component-a-first", "component-a-first", 0.0);
+    const auto second = makeCamera(frame, "component-a-second", "component-a-second", 1.0);
+    const auto third = makeCamera(frame, "component-b-first", "component-b-first", 0.0);
+    const auto fourth = makeCamera(frame, "component-b-second", "component-b-second", 1.0);
+    problem.images = {{1, first->imageId(), first}, {2, second->imageId(), second},
+                      {3, third->imageId(), third}, {4, fourth->imageId(), fourth}};
+
+    plasfm::EntityId observationId = 1000;
+    plasfm::EntityId matchId = 2000;
+    for (std::size_t component = 0; component < 2; ++component)
+    {
+        const plasfm::EntityId firstImageId = component == 0 ? 1 : 3;
+        const plasfm::EntityId secondImageId = component == 0 ? 2 : 4;
+        const auto& firstCamera = component == 0 ? first : third;
+        const auto& secondCamera = component == 0 ? second : fourth;
+        plasfm::VerifiedPair pair;
+        pair.id = 500 + component;
+        pair.firstImageId = firstImageId;
+        pair.secondImageId = secondImageId;
+        for (std::size_t index = 0; index < 8; ++index)
+        {
+            const placamera::GroundCoordinate point{
+                frame,
+                {-0.8 + static_cast<double>(index % 4) * 0.5,
+                 -0.5 + static_cast<double>(index / 4) * 0.6,
+                 4.0 + static_cast<double>(index % 3) * 0.5}};
+            const auto firstProjection = firstCamera->groundToImage(point);
+            const auto secondProjection = secondCamera->groundToImage(point);
+            if (!firstProjection || !secondProjection)
+            {
+                return 1;
+            }
+            const plasfm::Observation firstObservation{
+                observationId++, firstImageId, 0, firstProjection.value().image, 1.0, std::nullopt};
+            const plasfm::Observation secondObservation{
+                observationId++, secondImageId, 0, secondProjection.value().image, 1.0, std::nullopt};
+            problem.observations.push_back(firstObservation);
+            problem.observations.push_back(secondObservation);
+            pair.inliers.push_back({matchId++, firstObservation.id, secondObservation.id});
+        }
+        problem.verifiedPairs.push_back(std::move(pair));
+    }
+
+    const plasfm::Result result = plasfm::run(problem);
+    if (result.status != plasfm::Status::NotImplemented || result.components.size() != 2 ||
+        result.cameras.size() != 4 ||
+        std::count_if(result.cameras.begin(), result.cameras.end(), [](const plasfm::CameraResult& camera) {
+            return camera.registered;
+        }) != 4)
+    {
+        return 1;
+    }
+    const auto pending = std::find_if(
+        result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
+            return diagnostic.code == "component_merge_pending";
+        });
+    return pending == result.diagnostics.end() ? 1 : 0;
+}

@@ -33,6 +33,7 @@
 - `run` 已报告初始化、BA 和注册三个公开进度阶段；帧式 BA 显式固定锚点和尺度相机，并在结果点中保留原始观测 ID。两视图 bootstrap 仍沿用已有专用组装路径，以保持现有初始 pair 数值行为；多相机串行注册的真实基线 fixture 仍待补齐。
 - 组件图已抽成公开的确定性 `components::buildImageComponents`；Sim(3) 拟合已使用 `plamatrix` SVD 完成无鲁棒筛选的相似变换核心，组件间对应关系筛选和实际合并仍未启用。
 - `CameraResult.registered` 区分已进入当前 SfM 规范的相机和仅作为输入保留的相机状态；取消或注册停滞时，部分结果仍可被调用方安全识别。
+- 多个断开组件现在会分别执行局部 SfM 并聚合结果；`Problem.componentTies` 已完成引用校验，但没有对应的 Sim(3) 合并时顶层返回 `component_merge_pending`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
 - 组件 Sim(3) 合并、完整多轮 BA 和与旧实现的阶段级差分仍未完成。
 

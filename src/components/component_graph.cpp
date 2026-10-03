@@ -126,6 +126,18 @@ GraphResult buildImageComponents(const std::vector<ImageInput>& images,
         component->imageIds.push_back(imageIds[index]);
         result.imageToComponent.emplace(imageIds[index], componentId);
     }
+    for (const TrackInput& track : tracks)
+    {
+        for (const Observation& observation : track.observations)
+        {
+            const auto image = result.imageToComponent.find(observation.imageId);
+            if (image != result.imageToComponent.end())
+            {
+                result.trackToComponent.emplace(track.id, image->second);
+                break;
+            }
+        }
+    }
     return result;
 }
 

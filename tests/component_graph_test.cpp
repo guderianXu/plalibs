@@ -21,7 +21,8 @@ int main()
         result.components[0].imageIds != std::vector<plasfm::EntityId>{1, 3} ||
         result.components[1].imageIds != std::vector<plasfm::EntityId>{2, 4} ||
         result.imageToComponent.at(1) != 1 || result.imageToComponent.at(3) != 1 ||
-        result.imageToComponent.at(2) != 2 || result.imageToComponent.at(4) != 2)
+        result.imageToComponent.at(2) != 2 || result.imageToComponent.at(4) != 2 ||
+        result.trackToComponent.at(10) != 1 || result.trackToComponent.at(20) != 2)
     {
         return 1;
     }

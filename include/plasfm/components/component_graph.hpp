@@ -16,6 +16,8 @@ struct GraphResult
     std::vector<ComponentResult> components;
     /** Maps each input image ID to its component ID. */
     std::unordered_map<EntityId, EntityId> imageToComponent;
+    /** Maps each track ID to the component containing its observed images. */
+    std::unordered_map<EntityId, EntityId> trackToComponent;
 };
 
 GraphResult buildImageComponents(const std::vector<ImageInput>& images,

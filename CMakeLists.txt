@@ -154,6 +154,10 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_component_graph_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_component_graph_test COMMAND plasfm_component_graph_test)
 
+    add_executable(plasfm_component_reconstruction_test tests/component_reconstruction_test.cpp)
+    target_link_libraries(plasfm_component_reconstruction_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_component_reconstruction_test COMMAND plasfm_component_reconstruction_test)
+
     add_executable(plasfm_sim3_fit_test tests/sim3_fit_test.cpp)
     target_link_libraries(plasfm_sim3_fit_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_sim3_fit_test COMMAND plasfm_sim3_fit_test)

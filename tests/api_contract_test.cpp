@@ -127,5 +127,23 @@ int main()
     assert(tracked.tracks.size() == 1);
     assert(tracked.tracks.front().id == 10);
     assert((tracked.tracks.front().observationIds == std::vector<plasfm::EntityId>{10, 20}));
+
+    plasfm::Problem tieProblem;
+    tieProblem.images = trackProblem.images;
+    tieProblem.tracks = {
+        {10, {{10, 1, 10, {10.0, 20.0}, 1.0, std::nullopt}}},
+        {20, {{20, 2, 20, {11.0, 21.0}, 1.0, std::nullopt}}}};
+    tieProblem.componentTies.push_back({300, 10, 20});
+    std::vector<plasfm::Diagnostic> tieDiagnostics;
+    if (!plasfm::validate(tieProblem, &tieDiagnostics))
+    {
+        return 1;
+    }
+    tieProblem.componentTies.front().secondObservationId = 999;
+    tieDiagnostics.clear();
+    if (plasfm::validate(tieProblem, &tieDiagnostics))
+    {
+        return 1;
+    }
     return 0;
 }

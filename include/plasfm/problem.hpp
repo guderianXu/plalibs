@@ -50,12 +50,21 @@ struct VerifiedPair
     EntityId id = 0;
 };
 
+/** A verified observation correspondence between independently reconstructed components. */
+struct ComponentTie
+{
+    EntityId id = 0;
+    EntityId firstObservationId = 0;
+    EntityId secondObservationId = 0;
+};
+
 struct Problem
 {
     std::vector<ImageInput> images;
     std::vector<Observation> observations;
     std::vector<VerifiedPair> verifiedPairs;
     std::vector<TrackInput> tracks;
+    std::vector<ComponentTie> componentTies;
 };
 
 bool validate(const Problem& problem, std::vector<struct Diagnostic>* diagnostics = nullptr);

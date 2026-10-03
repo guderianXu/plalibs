@@ -253,6 +253,95 @@ void publishCameras(const Problem& problem,
     }
 }
 
+std::vector<Problem> partitionComponentProblems(const Problem& problem,
+                                                const std::vector<TrackInput>& tracks,
+                                                const components::GraphResult& graph)
+{
+    std::vector<Problem> partitions;
+    partitions.reserve(graph.components.size());
+    for (const ComponentResult& component : graph.components)
+    {
+        std::unordered_set<EntityId> componentImages(component.imageIds.begin(), component.imageIds.end());
+        Problem local;
+        for (const ImageInput& image : problem.images)
+        {
+            if (componentImages.contains(image.id))
+            {
+                local.images.push_back(image);
+            }
+        }
+        if (!problem.tracks.empty())
+        {
+            for (const TrackInput& track : tracks)
+            {
+                const auto owner = graph.trackToComponent.find(track.id);
+                if (owner != graph.trackToComponent.end() && owner->second == component.id)
+                {
+                    local.tracks.push_back(track);
+                }
+            }
+        }
+        else
+        {
+            for (const Observation& observation : problem.observations)
+            {
+                if (componentImages.contains(observation.imageId))
+                {
+                    local.observations.push_back(observation);
+                }
+            }
+            for (const VerifiedPair& pair : problem.verifiedPairs)
+            {
+                const auto first = graph.imageToComponent.find(pair.firstImageId);
+                const auto second = graph.imageToComponent.find(pair.secondImageId);
+                if (first != graph.imageToComponent.end() && second != graph.imageToComponent.end() &&
+                    first->second == component.id && second->second == component.id)
+                {
+                    local.verifiedPairs.push_back(pair);
+                }
+            }
+        }
+        partitions.push_back(std::move(local));
+    }
+    return partitions;
+}
+
+Result runIndependentComponents(const Problem& problem,
+                                const std::vector<TrackInput>& tracks,
+                                const components::GraphResult& graph,
+                                const Options& options,
+                                const Callbacks& callbacks)
+{
+    Result aggregate;
+    const std::vector<Problem> partitions = partitionComponentProblems(problem, tracks, graph);
+    bool allSucceeded = true;
+    for (const Problem& partition : partitions)
+    {
+        const Result local = run(partition, options, callbacks);
+        aggregate.cameras.insert(aggregate.cameras.end(), local.cameras.begin(), local.cameras.end());
+        aggregate.points.insert(aggregate.points.end(), local.points.begin(), local.points.end());
+        aggregate.tracks.insert(aggregate.tracks.end(), local.tracks.begin(), local.tracks.end());
+        aggregate.components.insert(aggregate.components.end(), local.components.begin(), local.components.end());
+        aggregate.diagnostics.insert(aggregate.diagnostics.end(), local.diagnostics.begin(), local.diagnostics.end());
+        allSucceeded = allSucceeded && local.status == Status::Success;
+        if (local.status == Status::Cancelled)
+        {
+            aggregate.status = Status::Cancelled;
+            return aggregate;
+        }
+    }
+
+    const Diagnostic pending{DiagnosticSeverity::Info,
+                             "component_merge_pending",
+                             problem.componentTies.empty()
+                                 ? "independent components were reconstructed but still use separate Sim(3) gauges"
+                                 : "component ties were accepted but Sim(3) component merge is not enabled yet"};
+    aggregate.diagnostics.push_back(pending);
+    publishDiagnostic(pending, callbacks);
+    aggregate.status = allSucceeded ? Status::NotImplemented : Status::Failed;
+    return aggregate;
+}
+
 void refineInitialPairWithBundle(const Problem& problem,
                                  const std::vector<TrackInput>& tracks,
                                  const Options& options,
@@ -569,7 +658,9 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
     }
 
     std::unordered_map<EntityId, const Observation*> observationsById;
+    std::unordered_map<EntityId, EntityId> observationImageIds;
     observationsById.reserve(problem.observations.size());
+    observationImageIds.reserve(problem.observations.size() + problem.tracks.size());
     for (const Observation& observation : problem.observations)
     {
         if (observation.id == 0 || !observationsById.emplace(observation.id, &observation).second ||
@@ -580,6 +671,7 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
                           "invalid_observation", "raw observations must have unique IDs, known images and positive scales");
             valid = false;
         }
+        observationImageIds.emplace(observation.id, observation.imageId);
     }
 
     if (!problem.verifiedPairs.empty() && problem.observations.empty())
@@ -648,6 +740,7 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
         }
         for (const Observation& observation : track.observations)
         {
+            observationImageIds.emplace(observation.id, observation.imageId);
             if (observation.id == 0 || !observationIds.insert(observation.id).second ||
                 observation.imageId == 0 || !imageIds.contains(observation.imageId) ||
                 observation.trackId != track.id || observation.scale <= 0.0)
@@ -656,6 +749,24 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
                               "invalid_observation", "observations must have unique IDs, known images, owning tracks and positive scales");
                 valid = false;
             }
+        }
+    }
+
+    std::unordered_set<EntityId> componentTieIds;
+    for (const ComponentTie& tie : problem.componentTies)
+    {
+        const auto first = observationImageIds.find(tie.firstObservationId);
+        const auto second = observationImageIds.find(tie.secondObservationId);
+        if (tie.id == 0 || !componentTieIds.insert(tie.id).second ||
+            tie.firstObservationId == 0 || tie.secondObservationId == 0 ||
+            tie.firstObservationId == tie.secondObservationId ||
+            first == observationImageIds.end() || second == observationImageIds.end() ||
+            first->second == second->second)
+        {
+            addDiagnostic(diagnostics, DiagnosticSeverity::Error,
+                          "invalid_component_tie",
+                          "component ties must reference two distinct observations from different images");
+            valid = false;
         }
     }
 
@@ -706,6 +817,13 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
             return result;
         }
         tracks = std::move(graph.tracks);
+    }
+
+    const components::GraphResult imageComponents =
+        components::buildImageComponents(problem.images, tracks);
+    if (imageComponents.components.size() > 1)
+    {
+        return runIndependentComponents(problem, tracks, imageComponents, options, callbacks);
     }
 
     std::optional<initialization::TwoViewResult> twoViewInitialization;
