@@ -6,6 +6,7 @@
 #include <cassert>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 int main()
 {
@@ -61,6 +62,9 @@ int main()
     assert(reconstruction.points.size() == 1);
     assert(reconstruction.points.front().id == 10);
     assert(reconstruction.points.front().observationIds.size() == 2);
+    assert(reconstruction.components.size() == 1);
+    assert((reconstruction.components.front().imageIds == std::vector<plasfm::EntityId>{1, 2}));
+    assert((reconstruction.components.front().pointIds == std::vector<plasfm::EntityId>{10}));
 
     const placamera::GroundCoordinate wrongFrame{placamera::FrameId{"other"}, {0.0, 0.0, 5.0}};
     const auto invalid = plasfm::geometry::project(*first, wrongFrame);
