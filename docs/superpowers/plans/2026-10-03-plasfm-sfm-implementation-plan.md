@@ -276,7 +276,7 @@
 
 **验证：** 组件数量、合并序列、Sim(3) 参数、点/相机变换和最终顺序与基线一致。
 
-**当前进展（2026-10-03）：** 已将确定性的图像组件构建抽成公开 `components::buildImageComponents`，并新增基于 `plamatrix` SVD 的无 RANSAC Sim(3) 拟合核心及独立退化测试。多个断开组件现在会分别执行局部 SfM；`Problem.componentTies` 已完成契约校验，顶层会按组件对拟合并应用 Sim(3)，沿稳定组件图传播到根组件，并在图连通时折叠结果。合并后的点作为初值进入 `plabundle` 全局 BA，并固定各组件的规范相机和 tie 点，以避免 BA 重新引入独立规范自由度；集成测试现在覆盖 `global_bundle_solved`。真实序列化输入的完整阶段级差分仍待补齐。
+**当前进展（2026-10-03）：** 已将确定性的图像组件构建抽成公开 `components::buildImageComponents`，并新增基于 `plamatrix` SVD 的无 RANSAC Sim(3) 拟合核心及独立退化测试。多个断开组件现在会分别执行局部 SfM；`Problem.componentTies` 已完成契约校验，顶层会按组件对拟合并应用 Sim(3)，沿稳定组件图传播到根组件，并在图连通时折叠结果。合并后的点作为初值进入 `plabundle` 全局 BA，固定各组件规范相机和 tie 点以避免 BA 重新引入独立规范自由度；集成测试现在覆盖 `global_bundle_solved`。真实序列化输入的完整阶段级差分仍待补齐。
 
 ## 阶段 4：让 Align Photos 调用库
 
