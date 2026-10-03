@@ -155,6 +155,7 @@ double scorePointAccuracy(const std::vector<ImageInput>& images,
         }
         plamatrix::Matrix3d information = plamatrix::Matrix3d::Zero();
         std::size_t observationCount = 0;
+        bool usable = true;
         for (const Observation& observation : track.observations)
         {
             std::size_t cameraIndex = 2;
@@ -201,20 +202,37 @@ double scorePointAccuracy(const std::vector<ImageInput>& images,
                         (projected.value().image.line - base.value().image.line) / epsilon;
                 }
             }
-            const double scale = observation.scale == 0.0 ? 1.0 : observation.scale;
+            double jacobianNormSquared = 0.0;
+            for (int row = 0; row < 3; ++row)
+            {
+                const double first = jacobian[0][static_cast<std::size_t>(row)];
+                const double second = jacobian[1][static_cast<std::size_t>(row)];
+                jacobianNormSquared += first * first + second * second;
+            }
             for (int row = 0; row < 3; ++row)
             {
                 for (int column = 0; column < 3; ++column)
                 {
                     information(row, column) +=
-                        (jacobian[0][static_cast<std::size_t>(row)] * jacobian[0][static_cast<std::size_t>(column)] +
-                         jacobian[1][static_cast<std::size_t>(row)] * jacobian[1][static_cast<std::size_t>(column)]) /
-                        (scale * scale);
+                        jacobian[0][static_cast<std::size_t>(row)] * jacobian[0][static_cast<std::size_t>(column)] +
+                        jacobian[1][static_cast<std::size_t>(row)] * jacobian[1][static_cast<std::size_t>(column)];
                 }
+            }
+            const double pointNorm = std::sqrt(
+                point->second->position.position[0] * point->second->position.position[0] +
+                point->second->position.position[1] * point->second->position.position[1] +
+                point->second->position.position[2] * point->second->position.position[2]);
+            const double roundingBound = std::sqrt(jacobianNormSquared) * pointNorm *
+                                         static_cast<double>(std::numeric_limits<float>::epsilon());
+            const double observationScale = observation.scale == 0.0 ? 1.0 : observation.scale;
+            if (!(roundingBound <= observationScale))
+            {
+                usable = false;
+                break;
             }
             ++observationCount;
         }
-        if (observationCount < 2)
+        if (!usable || observationCount < 2)
         {
             continue;
         }
