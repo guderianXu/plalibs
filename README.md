@@ -1,0 +1,266 @@
+# platest
+
+一个以 C99 为核心、为 C 和 C++ 项目提供测试接口的轻量测试框架库。
+C++ 接口要求 C++11 和异常支持。核心库仅依赖 C 标准库，纯 C 项目不需要 C++ 编译器。
+
+当前版本：0.3.0。已实现自动注册、断言、fixture、筛选、跳过、JUnit XML 和 CMake 安装包。
+
+## 快速开始
+
+将仓库作为子目录引入：
+
+```cmake
+add_subdirectory(third_party/platest)
+add_executable(my_tests test_math.c test_vector.cpp)
+target_compile_features(my_tests PRIVATE cxx_std_11)
+target_link_libraries(my_tests PRIVATE platest::main)
+enable_testing()
+add_test(NAME my_tests COMMAND my_tests)
+```
+
+纯 C 测试：
+
+```c
+#include <platest/platest.h>
+
+PT_TEST(math, addition) {
+    PT_EXPECT_EQ_INT(5, 2 + 3);
+}
+```
+
+C++ 测试：
+
+```cpp
+#include <platest/platest.hpp>
+#include <vector>
+
+PT_TEST(vector, append) {
+    std::vector<int> values;
+    values.push_back(42);
+    PT_ASSERT_EQ(std::size_t(1), values.size());
+    PT_EXPECT_EQ(42, values.front());
+}
+```
+
+`platest::main` 提供默认 `main()`。自定义入口时，链接 `platest::platest`：
+
+```c
+#include <platest/platest.h>
+int main(int argc, char **argv) {
+    /* 在这里初始化被测系统。 */
+    return pt_run_all(argc, argv);
+}
+```
+
+测试源文件应直接加入可执行文件或 OBJECT 库。放进静态库时，链接器可能不抽取只含注册代码的目标文件，需使用工具链对应的 whole-archive 设置。
+
+## 直接配置运行与读取结果
+
+需要程序内调用时，不必构造命令行参数：
+
+```c
+pt_run_options options = PT_RUN_OPTIONS_INIT;
+pt_run_result result;
+options.filter = "math.*";
+options.junit_path = "results.xml";
+int status = pt_run(&options, &result);
+/* result.selected / passed / failed / skipped / assertion_failures */
+```
+
+`pt_run(NULL, &result)` 使用默认选项；结果指针也可为 NULL。返回值与 `result.status` 一致，错误时结果也会初始化。
+`registered` 是全部注册用例数，`selected` 是筛选匹配数；失败用例数 `failed` 与失败断言数 `assertion_failures` 分开统计。
+`list_only=1` 只列出匹配项，执行统计均为 0。配置和结果不会创建独立运行器，当前仍只能串行调用。
+完整可执行示例见 [examples/custom_runner.c](examples/custom_runner.c)。
+
+## 手动注册
+
+宏会自动注册。需要显式定义时，使用没有内部链表字段的描述符：
+
+```c
+static void addition(void) { PT_EXPECT_EQ_INT(5, 2 + 3); }
+static const pt_test_spec test = {"math", "addition", addition, NULL, NULL};
+
+/* 在 main 中调用，然后执行 pt_run 或 pt_run_all。 */
+/* if (!pt_register_test(&test)) return 2; */
+```
+
+定义及其字符串应保持不变并存活到进程结束。同一个定义重复注册成功；不同定义使用相同套件与名字会报配置错误。
+核心自行管理注册节点。旧的 `pt_test` / `pt_register()` 入口仍可用，旧结构的 `next` 字段已忽略；新代码优先使用 `pt_test_spec`。
+
+## 断言
+
+| 接口 | 含义 |
+| --- | --- |
+| `PT_EXPECT_TRUE(x)` / `PT_ASSERT_TRUE(x)` | 条件为真 |
+| `PT_EXPECT_FALSE(x)` / `PT_ASSERT_FALSE(x)` | 条件为假 |
+| `PT_EXPECT_EQ_INT(e, a)` / `PT_ASSERT_EQ_INT(e, a)` | 有符号整数相等 |
+| `PT_EXPECT_EQ_UINT(e, a)` / `PT_ASSERT_EQ_UINT(e, a)` | 无符号整数相等 |
+| `PT_EXPECT_STREQ(e, a)` / `PT_ASSERT_STREQ(e, a)` | C 字符串内容相等，允许 NULL |
+| `PT_EXPECT_NEAR(e, a, tolerance)` / `PT_ASSERT_NEAR(e, a, tolerance)` | 浮点数绝对误差在容差内 |
+| `PT_EXPECT_EQ(e, a)` / `PT_ASSERT_EQ(e, a)` | C++ 类型比较，使用 `operator==` |
+| `PT_EXPECT_THROW(stmt, Exception)` / `PT_ASSERT_THROW(stmt, Exception)` | C++ 抛出指定类型或其派生类型 |
+| `PT_EXPECT_NO_THROW(stmt)` / `PT_ASSERT_NO_THROW(stmt)` | C++ 不抛出异常 |
+| `PT_EXPECT_THROW_CHECK(stmt, Exception, check)` / `PT_ASSERT_THROW_CHECK(stmt, Exception, check)` | C++ 检查异常类型，并调用检查回调 |
+| `PT_FAIL(message)` | 记录失败并终止当前执行路径 |
+| `PT_SKIP(reason)` | 跳过当前用例 |
+
+`EXPECT` 失败后继续；`ASSERT` 失败后终止。每个参数只求值一次，参数之间的求值顺序遵循 C/C++ 语言规则。
+C++ 的 `EQ/NE/LT/LE/GT/GE` 比较均处理整数有符号与无符号混用；不可输出的对象仍可比较，失败时显示 `<unprintable>`。
+除 EQ 保留 expected/actual 标签外，关系断言显示左右操作数及实际值。
+
+```cpp
+PT_EXPECT_NE(actual, unexpected);
+PT_ASSERT_LT(index, size);
+PT_EXPECT_LE(-1, 0u);
+PT_EXPECT_GT(size, 0u);
+PT_EXPECT_GE(value, minimum);
+```
+
+C 对应提供 `_INT` 和 `_UINT` 后缀，例如 `PT_EXPECT_LT_INT(left, right)`、`PT_ASSERT_GE_UINT(left, right)`。
+默认 C99 接口遵循 C 的参数转换规则，`_INT` 用于有符号整数、`_UINT` 用于无符号整数。
+可选 C11 严格模式在包含头文件前定义：
+
+```c
+#define PT_STRICT_C_INTEGERS 1
+#include <platest/platest.h>
+/* PT_EXPECT_EQ_INT(UINTMAX_MAX, -1); 会在编译时拒绝。 */
+```
+
+严格模式拒绝符号类别混用、浮点和指针；类型检查不重复求值。C++ 优先使用无后缀的通用比较接口。
+C 字符串内容比较请使用 `STREQ`，C++ 的 `EQ` 对指针使用指针比较。
+浮点容差必须有限且非负；NaN 总是失败，同号无穷与自身比较成功。
+
+**C 中的致命断言通过 `return` 退出所在的 void 函数。** 如果放进辅助函数，只退出辅助函数；调用方应检查 `pt_has_failure()` / `pt_is_skipped()` 并返回。
+C++ 中通过内部异常终止测试，正常展开对象栈；不要用 `catch (...)` 吞掉框架的控制异常。
+
+## 异常与失败上下文
+
+```cpp
+PT_TEST(errors, invalid_index) {
+    std::vector<int> values;
+    PT_EXPECT_THROW(values.at(1), std::out_of_range);
+    PT_ASSERT_NO_THROW(values.push_back(42));
+    PT_ASSERT_THROW_CHECK(values.at(2), std::out_of_range,
+        [](const std::out_of_range &error) {
+            PT_EXPECT_TRUE(error.what()[0] != '\0');
+        });
+}
+```
+
+检查回调接受 `const Exception&`，可使用普通断言验证错误码、类别等字段。
+被检查语句或回调产生新的断言失败，整项检查即为失败：`EXPECT_THROW_CHECK` 继续后续代码，`ASSERT_THROW_CHECK` 在回调结束后终止当前测试阶段。
+回调中的多个 EXPECT 可以收集多个字段错误；需要在回调内部立即退出时使用 ASSERT。先前已经记录的失败不会使一个正确的新检查提前终止。
+异常断言不会吞掉框架的致命断言或跳过信号；不会为回调中的失败再添加一条重复失败记录。
+`pt_failure_count()` 返回当前用例累计的失败断言数，测试执行范围之外返回 0。
+
+未捕获异常会报告测试定义的文件行号和执行阶段（测试体、SetUp、TearDown、构造）。该位置是定位入口，不是实际抛出异常的语句位置。
+
+```cpp
+PT_TEST(pixels, example) {
+    const int x = 3, y = 2;
+    PT_SCOPED_TRACE("pixel x=" << x << ", y=" << y);
+    PT_EXPECT_EQ(42, 42);
+}
+```
+
+`PT_SCOPED_TRACE` 支持嵌套；活动上下文同时进入终端和 JUnit 失败消息，离开作用域时自动清理，包括异常展开。若未捕获异常在测试边界报告，已展开退出的内层上下文不再活动。普通 C 代码可保存 `pt_context_depth()`，调用 `pt_push_context(file, line, message)`，再通过 `pt_restore_context(depth)` 显式恢复；字符串由核心复制，用例结束时会清理剩余上下文。
+
+值诊断优先使用类型的 `operator<<`（支持 ADL）。枚举在没有输出运算符时显示底层数值，字符/字节显示数值。自定义图像布局等类型可在测试辅助头中提供输出运算符，核心不依赖被测项目。
+
+## Fixture
+
+C 的初始化与清理使用 `void (*)(void)` 回调：
+
+```c
+static int value;
+static void setup(void) { value = 42; }
+static void teardown(void) { value = 0; }
+
+PT_TEST_WITH_FIXTURE(resource, value, setup, teardown) {
+    PT_ASSERT_EQ_INT(42, value);
+}
+```
+
+C++ fixture 继承 `platest::Test`，每个用例创建一个新对象：
+
+```cpp
+class Resource : public platest::Test {
+protected:
+    int value = 0;
+    void SetUp() override { value = 42; }
+    void TearDown() override { value = 0; }
+};
+
+PT_TEST_F(Resource, value) {
+    PT_ASSERT_EQ(42, value);
+}
+```
+
+初始化失败或跳过时不执行测试体，仍执行清理。C++ 初始化或测试体抛出异常时，清理也会执行；构造失败时不调用 `TearDown()`。析构函数不得抛出异常。
+fixture 名和测试名应为简单标识符；命名空间中的 fixture 可先通过别名使用。套件与测试名组合必须唯一。
+
+## 命令行与 CI
+
+```sh
+./my_tests
+./my_tests --pt_list_tests
+./my_tests '--pt_filter=math.*'
+./my_tests '--pt_filter=vector.app?nd' --pt_junit=results.xml
+```
+
+筛选匹配完整的 `suite.name`，支持 `*` 与 `?`，请使用 shell 引号。用例按套件名、用例名字典序运行；不要让测试依赖执行顺序。
+
+退出码：`0` 全部通过或跳过；`1` 存在失败；`2` 参数错误、重复注册、零匹配或报告写入失败等框架错误。
+JUnit 的失败数量按用例计数，每次断言失败单独记录一个 `<failure>`。已失败的用例随后调用 `PT_SKIP`，仍按失败处理。
+报告路径的父目录必须已经存在，文件会被覆盖；失败信息中的文本应为 UTF-8。
+
+## 按用例接入 CTest
+
+```cmake
+enable_testing()
+platest_discover_tests(my_tests
+    TEST_PREFIX my_tests.
+    XML_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/test-results"
+    PROPERTIES TIMEOUT 30)
+```
+
+安装包和 `add_subdirectory` 都提供此函数。CTest 在运行/列出测试时调用 `--pt_list_tests`，每个用例单独启动进程，并把筛选参数传给运行器。可通过 `ctest -R` 筛选、`--rerun-failed` 重跑；`TIMEOUT` 由 CTest 执行，崩溃不会阻止其他用例运行。每个用例需独立，不能依赖另一用例留下的全局状态。
+
+`EXTRA_ARGS` 传递自定义入口参数；`PROPERTIES` 传递 CTest 属性，例如 `RESOURCE_LOCK` 防止文件夹具并发冲突。`XML_OUTPUT_DIR` 为每个用例生成独立 XML，避免覆盖。跳过用例映射为 CTest 的 Skipped 状态。
+
+支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。筛选、JUnit 和列表参数由发现器管理，不应放入 `EXTRA_ARGS`。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
+
+## 构建、验证与安装
+
+```sh
+cmake -S . -B build -DPLATEST_BUILD_TESTS=ON -DPLATEST_BUILD_EXAMPLES=ON
+cmake --build build --parallel 1
+ctest --test-dir build --parallel 1 --output-on-failure
+cmake --install build --prefix /path/to/platest
+```
+
+默认只构建 C 库。开启自测需要 C++11 编译器和 Python 3；用户项目使用库时无需 Python。
+安装后可用：
+
+```cmake
+find_package(platest 0.3 REQUIRED CONFIG)
+target_link_libraries(my_tests PRIVATE platest::main)
+```
+
+独立验证：
+
+```sh
+cc -std=c99 -Iinclude src/platest.c src/main.c examples/basic.c -o example_c
+./example_c
+```
+
+## 当前边界
+
+- 单进程、串行执行；注册、执行和断言不支持并发调用。工作线程应将结果交回测试线程再断言。
+- 尚无崩溃隔离和超时控制，段错误、`abort()`、`exit()` 会影响整个测试进程。
+- C++ 异常在 C++ 包装层内捕获，禁止让异常穿过 C 核心回调边界；禁用异常的 C++ 构建暂不支持。
+- GCC/Clang 的 C 用例使用 constructor 属性自动注册；MSVC 提供 CRT 启动段实现，但尚未在 Windows 上验证。其他 C 编译器需在入口调用 `PT_REGISTER(suite, name)`。
+- C++ 使用静态对象自动注册，跨翻译单元注册顺序不会影响执行顺序。
+- 0.x 阶段 API/ABI 可能调整，暂不承诺二进制兼容。
+
+设计与后续扩展见 [docs/architecture.md](docs/architecture.md)。
