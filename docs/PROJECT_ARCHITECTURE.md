@@ -123,10 +123,12 @@ GpuContext作为所有GPU传输/算子的末尾参数，以可选deviceIndex选�
 ## 验证边界
 
 测试统一使用 PlaTest 0.3 的注册、断言、fixture、筛选和 JUnit XML 报告，通过 `platest_discover_tests` 逐用例接入 CTest。
-原有 21 组的检查全部保留，其中 Image 拆为八种类型和参数验证；加上 15 个细粒度用例及 7 个编解码健壮性用例，共 51 项，不再维护独立的旧运行器。
+原有 21 组的检查全部保留，其中 Image 拆为八种类型和参数验证；加上 15 个细粒度用例、7 个编解码健壮性用例及 6 个缩放/滤波精度及掩码用例，共 57 项，不再维护独立的旧运行器。
 `test_support.h` 中的 `require`、`throws` 和 `readError` 委托 PlaTest，失败上下文保留原始调用位置。
 PlaTest 仅链接测试目标；`PLACV_BUILD_TESTS=OFF` 时不查找它，PlaCV 安装包也不依赖它。
 `test_codec_robustness.cpp` 通过公开 IO 接口执行固定截断与字节变异，覆盖 PNG/JPEG、大小端 TIFF/BigTIFF、头信息/整图/窗口和四类预算；PNG CRC 修复使部分变异进入像素解码路径。
+`test_processing_precision.cpp` 固定 Float32 半尺寸/通用线性缩放和 5 点高斯的数值规则，覆盖指数范围边界、次正规数、极值、NaN/Inf、符号零、非连续 ROI 与目标哨兵；有限结果逐位比较，NaN 检查其分类，不放宽已有数值断言；额外覆盖长行的异常块、尾块和密集异常回退。
+`test_mask_fast.cpp` 验证六种整数的无 NoData 常量掩码路径、逐波段/显式 NoData、浮点非有限值，以及 ROI、元数据、别名和输出复用规则。
 `cmake/Validate.cmake` 提供可供本地或 CI 调用的串行构建、测试和安装验证入口；`tests/package` 独立验证已安装的聚合头、ROI、输出复用和 Float32 TIFF 读写，不链接 PlaTest。
 `PLACV_WITH_SANITIZERS` 默认关闭，开启时为 GCC/Clang CPU 库和调用方传播 ASan/UBSan 编译及链接选项；不更改公开 API 或普通发布配置。
 

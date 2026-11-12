@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <cmath>
 #include <span>
+#include <type_traits>
 
 #include "mask_detail.h"
 #include "output.h"
@@ -30,6 +32,26 @@ namespace placv
             detail::dispatch(source.pixelType(),
                              [&]<typename T>()
                              {
+                                 if constexpr (std::is_integral_v<T>)
+                                 {
+                                     bool has_no_data = no_data.has_value();
+                                     if (!has_no_data)
+                                     {
+                                         for (const BandMetadata& band : bands)
+                                         {
+                                             has_no_data = has_no_data || band.noData.has_value();
+                                         }
+                                     }
+                                     if (!has_no_data)
+                                     {
+                                         for (std::size_t y = 0; y < destination.height(); ++y)
+                                         {
+                                             const std::span<std::uint8_t> row = destination.row<std::uint8_t>(y);
+                                             std::fill(row.begin(), row.end(), std::uint8_t{255});
+                                         }
+                                         return;
+                                     }
+                                 }
                                  for (std::size_t y = 0; y < source.height(); ++y)
                                  {
                                      const std::span<const T> input = source.row<T>(y);

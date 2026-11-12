@@ -142,7 +142,7 @@ namespace test
                 {
                     const auto index = [&](int p, int size)
                     { return border == BorderMode::Replicate ? std::clamp(p, 0, size - 1) : reflected(p, size); };
-                    for (const int kernel_size : {1, 3, 7, 23})
+                    for (const int kernel_size : {1, 3, 5, 7, 23})
                     {
                         const int radius = kernel_size / 2;
                         std::vector<double> kernel(kernel_size);

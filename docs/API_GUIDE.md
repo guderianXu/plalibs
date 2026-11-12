@@ -267,6 +267,8 @@ buildGaussianPyramid 的 levels 包含独立拷贝的原图，必须大于0，�
 
 数值计算使用 double 中间值；整数输出饱和并按半值远离零舍入，NaN 转整数为0，±Inf 转为整数上下限。
 Float32 超范围输出为有符号 Inf，浮点结果保留 NaN/Inf；不能假定与其他库的整数定点路径逐字节一致。
+当前 CPU 线性 resize 对 Float32 每轴恰好减半的输入提供内部专用路径，不创建通用坐标表，支持非连续输入和目标 ROI。
+它仍使用 double 中间值；先检查行数据的有限性和指数跨度，仅在中间平均值可精确表示时简化计算；异常行再以小块判断，含负零等不满足条件的块沿用原插值规则，前两个块均需回退时不再细分剩余部分，不解释 NoData。
 RGB 顺序为 RGB，不是 BGR；灰度采用 .299R+.587G+.114B，不进行 gamma 校正或 alpha 合成。
 普通数值参数要求有限；inRange 上下界允许 ±Inf、禁止 NaN，且下界不得大于上界。
 threshold 按严格 sample>threshold 判定，等于阈值时走否定分支，浮点 NaN 在所有模式中保留；inRange 中 NaN 不通过。
@@ -275,6 +277,7 @@ countNonZero 要求单波段，NaN/Inf 也计为非零。
 ## 有效性、统计和归一化
 
 掩码统一为同尺寸、单波段UInt8，0表示无效/未选中，任意非零表示有效/选中；颜色模型不参与输入掩码校验。
+当前 CPU `validMask` 对没有显式或逐波段 NoData 设置的整数影像，在完成原有校验后直接生成全 255 掩码，不读取像素；浮点与存在 NoData 设置的输入仍逐像素判断。
 `thresholdMask`、`validMask`和`inRange`新生成的掩码均为Gray、0/255，支持返回Image、Image&复用和ImageView输出，拒绝输入输出重叠；返回值支持临时Image。
 threshold/Otsu/自适应阈值仍是保留原像素类型的数值影像接口，不能将其UInt16结果直接传入mask字段。
 单波段Otsu掩码可写为`thresholdMask(image, otsuThreshold(image))`；自适应二值影像可再用`thresholdMask(binary, 0)`转为规范掩码。

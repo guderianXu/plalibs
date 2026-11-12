@@ -210,7 +210,7 @@ ctest --test-dir build/platest --parallel 1 --output-on-failure
 ```
 
 `placv_tests` 是唯一测试运行器，通过 `platest_discover_tests` 逐用例注册到 CTest。
-原有 Image 组拆为 8 种像素类型和 1 项参数验证，其余 20 组保持既有检查；加上 15 个细粒度用例和 7 个编解码健壮性用例，共 51 项。
+原有 Image 组拆为 8 种像素类型和 1 项参数验证，其余 20 组保持既有检查；加上 15 个细粒度用例、7 个编解码健壮性用例和 6 个缩放/滤波精度及掩码用例，共 57 项。
 原生用例覆盖 Image/ROI、统计、转换、输出复用和 PNM 读写，使用比较断言、异常检查回调及带坐标、布局的失败上下文。
 ASSERT_THROW_CHECK 的字段检查产生新失败时，在回调结束后终止当前测试；EXPECT_THROW_CHECK 则继续。
 测试依赖不传递到 `placv` 库及其安装包。关闭 `PLACV_BUILD_TESTS` 后，不查找或链接 PlaTest。
@@ -222,7 +222,7 @@ ASSERT_THROW_CHECK 的字段检查产生新失败时，在回调结束后终止�
 ```
 
 `--placv_data` 是生成夹具的目录，CTest 自动传入并在构建树的 `tests/platest-results/` 下为每个用例输出独立 XML。
-每项在独立进程运行，设有 60 秒超时；共享文件夹具使用资源锁。当前共 51 个 CTest 项，不再重复注册旧的 21 组入口。
+每项在独立进程运行，设有 60 秒超时；共享文件夹具使用资源锁。当前共 57 个 CTest 项，不再重复注册旧的 21 组入口。
 可用 `ctest --test-dir build/platest -R '^placv.LegacyImage.UInt16$' --parallel 1 --output-on-failure` 单独运行。
 手动运行且未指定数据目录时，文件相关用例会明确跳过；列表和纯内存测试无需此参数。
 既有用例的 `require` / `throws` / `readError` 辅助函数委托 PlaTest 断言，使用 C++20 `source_location` 将原始调用位置带入失败上下文；
