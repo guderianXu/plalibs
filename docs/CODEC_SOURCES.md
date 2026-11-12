@@ -1,6 +1,6 @@
 # 编解码源码来源与实现范围
 
-PlaCV 的 CPU 与编解码实现没有第三方库依赖，也不编译 `3rdparty/opencv/`。可选 GPU 后端单独依赖 CUDA/PlaMatrix，与编解码源码无关；测试驱动使用标准库。
+PlaCV 的 CPU 与编解码实现没有第三方库依赖，也不编译 `3rdparty/opencv/`。可选 GPU 后端单独依赖 CUDA/PlaMatrix，与编解码源码无关；测试驱动单独使用 PlaTest，不传递到核心库。
 
 PNG 的解析骨架、JPEG Huffman/DCT 实现、Deflate 解压和 TIFF LZW/PackBits 解压，适配自同一 PlaScan 工作区中已有的 PlaMatch 独立实现：
 

@@ -70,7 +70,7 @@ src/
   gpu/filters.cu         类型转换、阈值及可分离滤波 CUDA 内核
   gpu/geometry.cu        缩放、remap 和变换 CUDA 内核
   gpu/unavailable.cpp    CPU-only 构建的明确不可用错误
-tests/                    标准库测试驱动及确定性最小夹具
+tests/                    PlaTest 测试运行器、断言及确定性最小夹具
 examples/image_info.cpp   只读影像信息命令行示例
 cmake/                    安装后 CMake package 配置；MSVCDependencies.cmake 修复本地化 Ninja 头依赖探测
 3rdparty/opencv/          本地参考源码，未参与构建
@@ -109,7 +109,7 @@ IO 无GPU隐式传输；ImageMetadata可携带GeoTiffMetadata的原始坐标/CRS
 文件窗口使用forWindow调整tiepoint、4×4矩阵和RPC栅格偏移，不进行重投影。GDAL_METADATA作为原文保留，NoData作为公共波段值写回。
 普通像素算子/GPU仍不自动传播元数据，通用几何变换也不自动推导新空间描述。写入异常带路径，文件原子替换由调用方负责。
 
-GpuImage 是 move-only pimpl，公开头不包含 PlaMatrix/CUDA。CPU 构建只编译不可用实现，不查找外部依赖。
+GpuImage 是 move-only pimpl，公开头不包含 PlaMatrix/CUDA。CPU 库只编译不可用实现，不查找 GPU 依赖；启用测试时单独查找 PlaTest 安装包。
 CUDA 构建中 Tensor 管理设备存储和传输，PlaCV 的图像内核只拿公开 data_ptr；不依赖 PlaMatrix 内部实现，也不修改相邻源码。
 源图显式上传一次后连续处理，输出可复用；Int8/Int16/UInt32 在设备内提升为后端可表示的精确整数类型。
 GPU参数及别名校验在写入前完成，内核同步并传播错误，恢复调用前设备；滤波使用整图Float64中间缓冲。上传/下载提供输出复用，原生类型直接CUDA复制；三种提升整数类型使用CPU转换工作缓冲，保持目标显存/CPU像素复用。
@@ -121,6 +121,14 @@ GpuContext作为所有GPU传输/算子的末尾参数，以可选deviceIndex选�
 公开histogram支持单波段八类型范围/掩码及独立诊断计数；UInt8/UInt16默认逐值桶。预计算Otsu只扫描桶，thresholdOtsu输出重载返回double阈值并复用Image。
 
 ## 验证边界
+
+测试统一使用 PlaTest 0.3 的注册、断言、fixture、筛选和 JUnit XML 报告，通过 `platest_discover_tests` 逐用例接入 CTest。
+原有 21 组的检查全部保留，其中 Image 拆为八种类型和参数验证；加上 15 个细粒度用例及 7 个编解码健壮性用例，共 51 项，不再维护独立的旧运行器。
+`test_support.h` 中的 `require`、`throws` 和 `readError` 委托 PlaTest，失败上下文保留原始调用位置。
+PlaTest 仅链接测试目标；`PLACV_BUILD_TESTS=OFF` 时不查找它，PlaCV 安装包也不依赖它。
+`test_codec_robustness.cpp` 通过公开 IO 接口执行固定截断与字节变异，覆盖 PNG/JPEG、大小端 TIFF/BigTIFF、头信息/整图/窗口和四类预算；PNG CRC 修复使部分变异进入像素解码路径。
+`cmake/Validate.cmake` 提供可供本地或 CI 调用的串行构建、测试和安装验证入口；`tests/package` 独立验证已安装的聚合头、ROI、输出复用和 Float32 TIFF 读写，不链接 PlaTest。
+`PLACV_WITH_SANITIZERS` 默认关闭，开启时为 GCC/Clang CPU 库和调用方传播 ASan/UBSan 编译及链接选项；不更改公开 API 或普通发布配置。
 
 `test_histogram.cpp`覆盖八类型范围、ROI/掩码、边界/非有限值、逐值16位、预计算Otsu及同时取得阈值和输出；`test_error_color_context.cpp`固定Error分类、共享IO代码、宽松颜色匹配、CPU不可用与真实GPU上下文行为。
 CTest 包含影像生命周期、ROI、类型、整数溢出、RAW 三种布局、字节序、精度、PNM/PFM/BMP、PNG/JPEG/TIFF、损坏数据和内存预算检查。
@@ -138,5 +146,5 @@ CTest 包含影像生命周期、ROI、类型、整数溢出、RAW 三种布局�
 `test_writers.cpp` 验证各编码器读回、大小端、经典/BigTIFF、RAW布局、位深/浮点位模式及写出失败路径。
 `test_geotiff.cpp` 使用独立构造的TIFF夹具，验证核心地理标签、RPC、PixelIsPoint、GDAL元数据、NoData、窗口偏移、大小端/BigTIFF互换和失败前不截断目标。
 `test_gpu.cpp` 在 CPU 构建验证不可用契约，在 CUDA 构建要求真实 GPU，对照八类型 CPU 结果和显式传输、几何/金字塔及参数错误行为。
-测试夹具生成在实际构建树，agent 的验证构建树和额外实验均放在 `D:/tmp/placv/`。
+测试夹具生成在实际构建树，agent 的验证构建树和额外实验均放在项目根目录的 `tmp/` 下。
 文件格式支持范围以根目录 README 为准，不以文件扩展名或单个成功样例推断完整格式覆盖。

@@ -1,6 +1,6 @@
 # PlaCV
 
-面向行星影像的轻量 C++20 影像读写和基础处理库。默认 CPU 构建仅依赖 C++ 标准库；可选 CUDA 后端使用 PlaMatrix 公开 Tensor。OpenCV、GDAL、libpng、libjpeg、libtiff、zlib 不参与构建，测试不依赖第三方测试框架。
+面向行星影像的轻量 C++20 影像读写和基础处理库。默认 CPU 库仅依赖 C++ 标准库；可选 CUDA 后端使用 PlaMatrix 公开 Tensor。OpenCV、GDAL、libpng、libjpeg、libtiff、zlib 不参与构建。测试统一使用 PlaTest 0.3，仅作为测试依赖，不传递到核心库及其安装包。
 
 当前提供同步读写、元数据、像素存储、基础处理、几何变换和高斯金字塔，以及部分算子的 GPU 实现。
 读取、容器、ROI、处理和统计的统一调用方式见 [API 使用指南](docs/API_GUIDE.md)。
@@ -165,12 +165,12 @@ PNG/JPEG 当前先解整图再裁剪，整图也必须满足解码预算；不�
 
 ## 构建与验证
 
-要求 C++20 编译器、CMake 3.25+、Ninja。Windows 在已初始化 MSVC x64 的终端中运行。
-日常开发使用以下正式 preset；agent 的实验与一次性验证按 `AGENTS.md` 用 `-B` 指定 `D:/tmp/placv/` 下的独立构建树。
+要求 C++20 编译器、CMake 3.25+、Ninja。默认启用测试，需要先安装 PlaTest 0.3，并通过 `CMAKE_PREFIX_PATH` 指定安装前缀；只构建库可指定 `-DPLACV_BUILD_TESTS=OFF`，无需 PlaTest。Windows 在已初始化 MSVC x64 的终端中运行。
+日常开发使用以下正式 preset；agent 的实验与一次性验证按 `AGENTS.md` 用 `-B` 指定项目根目录 `tmp/` 下的独立构建树。
 
 ```powershell
-cmake --preset windows-msvc-release
-cmake --build --preset windows-msvc-release --parallel 4
+cmake --preset windows-msvc-release -DCMAKE_PREFIX_PATH="<PlaTest安装前缀>"
+cmake --build --preset windows-msvc-release --parallel 1
 ctest --preset windows-msvc-release
 ```
 
@@ -178,8 +178,8 @@ ctest --preset windows-msvc-release
 可选 GPU 构建要求 CUDA Toolkit 和启用 CUDA 的 PlaMatrix 安装包，在同一终端中运行：
 
 ```powershell
-cmake --preset windows-msvc-cuda -DCMAKE_PREFIX_PATH="<PlaMatrix安装前缀>"
-cmake --build --preset windows-msvc-cuda --parallel 4
+cmake --preset windows-msvc-cuda -DCMAKE_PREFIX_PATH="<PlaMatrix安装前缀>;<PlaTest安装前缀>"
+cmake --build --preset windows-msvc-cuda --parallel 1
 ctest --preset windows-msvc-cuda
 ```
 
@@ -187,10 +187,72 @@ ctest --preset windows-msvc-cuda
 CUDA preset 默认按本机 GPU 编译，交叉编译或分发时显式指定 CMAKE_CUDA_ARCHITECTURES。GPU 测试要求实际可用设备，没有设备时明确失败，不伪装为 CPU 通过。
 preset 的默认正式构建树为 `build/<preset>/`。CTest 生成的夹具位于实际构建树的 `tests/data/`。
 
-构建产生 `placv` 库、`placv_image_info <image-path>` 示例，以及16个 CTest 测试组（默认 CPU 无第三方依赖）：
-`image`、`readers`、`codecs`、`processing`、`spatial`、`statistics`、`destination`、`resample_destination`、
-`simple_api`、`api_workflow`、`extended_processing`、`geometry`、`writers`、`gpu`、`geotiff`、`temporary_input`。
+构建产生 `placv` 库、`placv_image_info <image-path>` 示例，以及基于 PlaTest 的 `placv_tests` 测试程序。
 安装后可用 `find_package(PlaCV CONFIG REQUIRED)` 和 `target_link_libraries(app PRIVATE placv::placv)`。
+
+### PlaTest 测试
+
+测试通过 `find_package(platest 0.3 CONFIG REQUIRED)` 使用安装包。可先安装相邻的 PlaTest 项目（编译前检查资源，保持单任务运行）：
+
+```sh
+cmake -S ../platest -B tmp/tasks/platest/build -DCMAKE_BUILD_TYPE=Release -DPLATEST_BUILD_TESTS=OFF -DPLATEST_BUILD_EXAMPLES=OFF
+cmake --build tmp/tasks/platest/build --parallel 1
+cmake --install tmp/tasks/platest/build --prefix "$PWD/tmp/tasks/platest/install"
+```
+
+以下命令中的安装前缀可替换为上面的 `tmp/tasks/platest/install` 绝对路径。
+以下为 Linux 示例，编译前检查资源，资源有限时保持单任务运行：
+
+```sh
+cmake -S . -B build/platest -DPLACV_BUILD_TESTS=ON -DCMAKE_PREFIX_PATH="<platest安装前缀>"
+cmake --build build/platest --parallel 1
+ctest --test-dir build/platest --parallel 1 --output-on-failure
+```
+
+`placv_tests` 是唯一测试运行器，通过 `platest_discover_tests` 逐用例注册到 CTest。
+原有 Image 组拆为 8 种像素类型和 1 项参数验证，其余 20 组保持既有检查；加上 15 个细粒度用例和 7 个编解码健壮性用例，共 51 项。
+原生用例覆盖 Image/ROI、统计、转换、输出复用和 PNM 读写，使用比较断言、异常检查回调及带坐标、布局的失败上下文。
+ASSERT_THROW_CHECK 的字段检查产生新失败时，在回调结束后终止当前测试；EXPECT_THROW_CHECK 则继续。
+测试依赖不传递到 `placv` 库及其安装包。关闭 `PLACV_BUILD_TESTS` 后，不查找或链接 PlaTest。
+
+```sh
+./build/platest/tests/placv_tests --pt_list_tests
+./build/platest/tests/placv_tests '--pt_filter=Image.*'
+./build/platest/tests/placv_tests --placv_data=build/platest/tests/data/manual --pt_junit=build/platest/tests/manual-results.xml
+```
+
+`--placv_data` 是生成夹具的目录，CTest 自动传入并在构建树的 `tests/platest-results/` 下为每个用例输出独立 XML。
+每项在独立进程运行，设有 60 秒超时；共享文件夹具使用资源锁。当前共 51 个 CTest 项，不再重复注册旧的 21 组入口。
+可用 `ctest --test-dir build/platest -R '^placv.LegacyImage.UInt16$' --parallel 1 --output-on-failure` 单独运行。
+手动运行且未指定数据目录时，文件相关用例会明确跳过；列表和纯内存测试无需此参数。
+既有用例的 `require` / `throws` / `readError` 辅助函数委托 PlaTest 断言，使用 C++20 `source_location` 将原始调用位置带入失败上下文；
+未捕获异常同时报告测试定义位置及执行阶段，原生断言报告断言语句位置。
+CPU 构建中的 GPU 测试只验证不可用后端的行为，不代表 CUDA 验证。
+
+### 完整验证与 Sanitizer
+
+`cmake/Validate.cmake` 顺序执行配置、单任务构建、CTest、安装，以及只依赖已安装 PlaCV 的独立项目构建与测试。
+Windows 在已初始化 MSVC 的终端使用，默认选择 `windows-msvc-release`；Linux 默认选择 `linux-gcc-release`。
+先按 `AGENTS.md` 检查可用内存、Swap、CPU 配额和负载；脚本固定单任务，但不代替资源监测。以下命令从项目根目录运行，验证目录中只放此次验证产物：
+
+```sh
+cmake -DPLACV_VALIDATION_DIR=tmp/tasks/cpu-validation -DPLACV_PLATEST_PREFIX="<PlaTest安装前缀>" -P cmake/Validate.cmake
+```
+
+Linux/GCC 另提供 `linux-gcc-sanitize` preset，以 `-O1 -g1` 启用 AddressSanitizer 和 UndefinedBehaviorSanitizer；任一诊断使程序失败。
+可以通过同一脚本验证库、测试及安装后的消费者：
+
+```sh
+cmake -DPLACV_VALIDATION_DIR=tmp/tasks/sanitizer-validation -DPLACV_PLATEST_PREFIX="<PlaTest安装前缀>" -DPLACV_VALIDATION_PRESET=linux-gcc-sanitize -P cmake/Validate.cmake
+```
+
+独立配置时使用 `-DPLACV_WITH_SANITIZERS=ON`，仅支持启用相应运行时的 GCC/Clang CPU 工具链；与 CUDA 组合或 MSVC 构建会明确报错。
+该选项默认关闭。启用时编译和链接选项传递给测试与安装后的消费者，以覆盖公开头中的内联代码；此类安装包用于诊断，消费者须使用兼容的 Sanitizer 工具链。
+
+`CodecRobustness.*` 使用合成 PNG/JPEG/TIFF 种子，覆盖所有截断前缀、每个字节的三种固定 XOR 变异，以及输出、头信息、输入和工作缓冲预算。
+TIFF 包括经典/BigTIFF 与大小端；部分 PNG 变异重算 CRC，以进入 IHDR、过滤器及压缩流检查。
+变异输入分别经过头信息、整图和单像素窗口读取；仍合法的输入可以成功，其余必须产生带路径的 IO 错误，其他异常和 Sanitizer 诊断不被吞掉。
+这些用例是有界、可复现的变异检查，不代表格式穷举、独立编解码器交叉验证或覆盖引导模糊测试；预算也不是进程 RSS 硬上限。
 
 ## 文档
 

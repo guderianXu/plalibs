@@ -4,9 +4,15 @@ include(cmake/MSVCDependencies.cmake)
 placvConfigureMsvcDependencies()
 include(GNUInstallDirs)
 
-option(PLACV_BUILD_TESTS "Build standard-library-only correctness tests" ON)
+option(PLACV_BUILD_TESTS "Build correctness tests using an installed platest package" ON)
 option(PLACV_BUILD_EXAMPLES "Build image inspection example" ON)
 option(PLACV_WITH_CUDA "Enable CUDA image kernels using the public PlaMatrix Tensor backend" OFF)
+option(PLACV_WITH_SANITIZERS "Instrument CPU builds with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(PLACV_WITH_SANITIZERS)
+    if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$" OR MSVC OR PLACV_WITH_CUDA)
+        message(FATAL_ERROR "PLACV_WITH_SANITIZERS requires a GCC/Clang CPU build")
+    endif()
+endif()
 
 add_library(placv
     src/core/image.cpp src/core/georeference.cpp src/gpu/image.cpp
@@ -30,6 +36,11 @@ target_include_directories(placv PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 set_target_properties(placv PROPERTIES CXX_EXTENSIONS OFF WINDOWS_EXPORT_ALL_SYMBOLS ON)
+if(PLACV_WITH_SANITIZERS)
+    # Propagate instrumentation to inline APIs, tests, and installed consumers.
+    target_compile_options(placv PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all)
+    target_link_options(placv PUBLIC -fsanitize=address,undefined -fno-sanitize-recover=all)
+endif()
 if(PLACV_WITH_CUDA)
     enable_language(CUDA)
     find_package(CUDAToolkit REQUIRED)

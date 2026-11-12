@@ -5,50 +5,49 @@
 #include <functional>
 #include <iostream>
 #include <span>
+#include <source_location>
+#include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "placv/placv.h"
+#include <platest/platest.hpp>
 
 namespace test
 {
-    inline void require(bool condition, const char* message)
+    inline void require(bool condition, const char* message,
+                        const std::source_location& location = std::source_location::current())
     {
         if (!condition)
         {
-            throw std::runtime_error(message);
+            const platest::ScopedTrace trace(location.file_name(), static_cast<int>(location.line()), message);
+            PT_FAIL(message);
         }
     }
-    template <typename Exception, typename Function> void throws(Function&& function)
+    template <typename Exception, typename Function>
+    void throws(Function&& function, const std::source_location& location = std::source_location::current())
     {
-        try
-        {
-            function();
-        }
-        catch (const Exception&)
-        {
-            return;
-        }
-        throw std::runtime_error("Expected exception was not thrown");
+        const platest::ScopedTrace trace(location.file_name(), static_cast<int>(location.line()),
+                                         "Expected exception check");
+        PT_ASSERT_THROW(function(), Exception);
     }
     inline void
-    readError(const std::filesystem::path& path, placv::IoErrorCode code, placv::ImageReadOptions options = {})
+    readError(const std::filesystem::path& path, placv::IoErrorCode code, placv::ImageReadOptions options = {},
+              const std::source_location& location = std::source_location::current())
     {
-        try
-        {
-            static_cast<void>(placv::readImage(path, options));
-        }
-        catch (const placv::ImageReadError& error)
-        {
-            require(error.code() == code, error.what());
-            require(error.path() == path, "Image error lost its source path");
-            return;
-        }
-        throw std::runtime_error("Expected ImageReadError was not thrown");
+        const platest::ScopedTrace trace(location.file_name(), static_cast<int>(location.line()),
+                                         "Image read error check");
+        PT_ASSERT_THROW_CHECK(static_cast<void>(placv::readImage(path, options)), placv::ImageReadError,
+            ([&path, code](const placv::ImageReadError& error)
+            {
+                PT_ASSERT_EQ(code, error.code());
+                PT_ASSERT_EQ(path, error.path());
+            }));
     }
     inline std::filesystem::path
     save(const std::filesystem::path& root, const std::string& name, std::span<const std::uint8_t> bytes)
     {
-        const auto path = root / name;
+        const std::filesystem::path path = root / name;
         std::ofstream stream(path, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
         if (!stream)
@@ -71,6 +70,8 @@ namespace test
     void publicHistogramTests();
     void errorColorContextTests(const std::filesystem::path& root);
     void imageTests();
+    void imageScalarTests(placv::PixelType type);
+    void imageValidationTests();
     void processingTests();
     void spatialTests();
     void destinationTests();
