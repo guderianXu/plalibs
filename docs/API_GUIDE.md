@@ -236,6 +236,10 @@ PerspectiveTransform保存完整3×3行优先矩阵，乘列向量[x,y,1]后除�
 | 高斯金字塔 | `pyrDown(source)` / `pyrUp(source, Size{width, height})` / `buildGaussianPyramid(source, levels, border)` |
 
 均值默认 Reflect101，中值默认 Replicate；中值与形态学任一选中样本为 NaN 时传播 NaN。
+CPU meanBlur 在默认舍入模式下，对整数15–31及满足有限值、指数跨度条件的Float32 25–31奇数核使用滑动和。
+Float32 先扫描输入范围，再按误差界逐样本确认与原加权可分离卷积的舍入位模式一致；临界样本按原累加顺序重算，
+一行中临界样本过多时，其余行复用工作缓冲切回原卷积。Float64、其他核大小、非有限值、Float32最大幅值、过宽指数跨度和非默认舍入模式保留原路径。
+这不改变整数舍入/饱和、Float32精度、ROI独立边界或NaN/Inf规则，也不隐式解释NoData。
 形态学形状为 Rectangle、Cross、Ellipse；操作为 Erode、Dilate、Open、Close、Gradient、TopHat、BlackHat。
 iterations 对每个腐蚀/膨胀阶段生效，零次为恒等阶段；差值输出遵循类型饱和规则。
 
@@ -351,6 +355,8 @@ Sobel 不隐式除以8，需要单位像素梯度时显式指定 scale=1/8。
 
 Gaussian 使用有限行 Float64 缓存。设 W=宽、H=高、B=波段、K=核大小、R=min(K,H)，
 逻辑工作缓冲为 `8*W*B*(R+1) + 8*K + sizeof(size_t)*R` 字节，不含输出和容器开销；Sobel 仅需固定大小的局部变量。
+meanBlur 的滑动和路径工作缓冲为 `8*W*B*(R+1) + sizeof(size_t)*R` 字节，不含输出和容器开销；
+原卷积路径与Gaussian相同。输入/输出均可为非连续ROI，Float32范围扫描不分配整图缓冲。
 CLAHE 的主要查找表为 `8*tilesX*tilesY*bins` 字节，UInt16 默认8×8 tiles约32MiB，另有一个直方图缓冲；中值工作区为核面积大小。
 Constant 边界仅用于 remap/warp，邻域滤波仍只接受 Replicate/Reflect101；pyrUp 固定 Reflect101。
 读取预算不约束处理算子的分配；大图窗口与块间重叠仍由调用者安排，没有文件流式处理调度器。

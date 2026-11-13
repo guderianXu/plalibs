@@ -21,6 +21,10 @@ namespace placv
         detail::validateBorder(border);
         detail::validateDestination(destination, source.info());
         detail::disjoint(source, destination);
+        if (detail::meanRunningFilter(source, destination, kernel_size, border))
+        {
+            return;
+        }
         const std::vector<double> kernel(kernel_size, 1.0 / static_cast<double>(kernel_size));
         detail::separableFilter(source, destination, kernel, border);
     }

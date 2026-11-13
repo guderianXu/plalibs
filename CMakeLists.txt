@@ -19,7 +19,7 @@ add_library(placv
     src/imgproc/point.cpp src/imgproc/channels.cpp src/imgproc/statistics.cpp src/imgproc/mask.cpp
     src/imgproc/resample.cpp src/imgproc/filters.cpp
     src/imgproc/output.cpp
-    src/imgproc/neighborhood.cpp src/imgproc/morphology.cpp src/imgproc/bitwise.cpp
+    src/imgproc/neighborhood.cpp src/imgproc/mean.cpp src/imgproc/morphology.cpp src/imgproc/bitwise.cpp
     src/imgproc/histogram.cpp src/imgproc/histogram_data.cpp src/imgproc/clahe.cpp
     src/imgproc/geometry.cpp src/imgproc/pyramid.cpp src/imgproc/transform.cpp
     src/io/image_reader.cpp src/io/raw_reader.cpp src/io/pnm_reader.cpp src/io/bmp_reader.cpp

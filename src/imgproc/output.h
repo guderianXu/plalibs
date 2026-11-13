@@ -31,6 +31,8 @@ namespace placv::detail
     void validateKernel(std::size_t size);
     void
     separableFilter(ConstImageView source, ImageView destination, std::span<const double> kernel, BorderMode border);
+    // Attempts a numerically equivalent, bounded-kernel running mean; false requests convolution.
+    bool meanRunningFilter(ConstImageView source, ImageView destination, std::size_t kernel_size, BorderMode border);
     void validateHistogram(ConstImageView source);
     void validateBinaryMode(ThresholdMode mode);
 } // namespace placv::detail

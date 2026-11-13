@@ -99,7 +99,7 @@ Image本身的右值view/span获取和右值到ConstImageView的转换继续禁�
 所有掩码使用同尺寸单波段UInt8，输入0/非零，生成0/255。validMask(Image)显式读取逐波段NoData并要求整像素有效，视图须显式传NoData；thresholdMask与保留类型的threshold独立。普通CPU/GPU邻域与重采样不解释NoData，不存在隐式掩码或无效权重归一化；调用方在进入这些算子前处理无效数据。
 split提供span<Image>输出，先验证所有别名并准备不匹配目标，全匹配路径不分配像素或工作数组；merge借用Image或视图集合，经同一内核合并，不额外组装或复制输入像素。
 高斯滤波使用两次一维卷积和有限行 Float64 缓存，避免整数中间舍入和整幅中间影像；Sobel 按行读取并展开非零核项，输出 Float32/64。
-CPU 算子同步执行，没有线程池。均值复用可分离有限行缓存；矩形形态学拆成水平/垂直阶段，其他形状直接扫描结构元素。
+CPU 算子同步执行，没有线程池。均值使用有限行缓存，整数15–31及符合数值范围条件的Float32 25–31奇数核采用滑动和，其他情况使用可分离卷积；矩形形态学拆成水平/垂直阶段，其他形状直接扫描结构元素。
 中值使用单窗口工作区；CLAHE 使用完整 UInt8/UInt16 bins 和逐 tile 查找表，不隐式压缩位深。
 金字塔用有限行 Float64 缓存；warp 逐像素生成坐标，不分配整幅映射图。
 
@@ -123,7 +123,7 @@ GpuContext作为所有GPU传输/算子的末尾参数，以可选deviceIndex选�
 ## 验证边界
 
 测试统一使用 PlaTest 0.3 的注册、断言、fixture、筛选和 JUnit XML 报告，通过 `platest_discover_tests` 逐用例接入 CTest。
-原有 21 组的检查全部保留，其中 Image 拆为八种类型和参数验证；加上 15 个细粒度用例、7 个编解码健壮性用例及 6 个缩放/滤波精度及掩码用例，共 57 项，不再维护独立的旧运行器。
+原有 21 组的检查全部保留，其中 Image 拆为八种类型和参数验证；加上 15 个细粒度用例、7 个编解码健壮性用例及 11 个缩放/滤波精度及掩码用例，共 62 项，不再维护独立的旧运行器。
 `test_support.h` 中的 `require`、`throws` 和 `readError` 委托 PlaTest，失败上下文保留原始调用位置。
 PlaTest 仅链接测试目标；`PLACV_BUILD_TESTS=OFF` 时不查找它，PlaCV 安装包也不依赖它。
 `test_codec_robustness.cpp` 通过公开 IO 接口执行固定截断与字节变异，覆盖 PNG/JPEG、大小端 TIFF/BigTIFF、头信息/整图/窗口和四类预算；PNG CRC 修复使部分变异进入像素解码路径。
