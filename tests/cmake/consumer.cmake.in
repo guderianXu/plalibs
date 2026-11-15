@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(consumer LANGUAGES @language@)
+find_package(platest 0.3 REQUIRED CONFIG)
+add_executable(consumer test.@extension@)
+target_link_libraries(consumer PRIVATE platest::main)
+enable_testing()
+platest_discover_tests(consumer TEST_PREFIX consumer.
+    XML_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/xml" PROPERTIES TIMEOUT 10)

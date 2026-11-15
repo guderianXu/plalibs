@@ -241,7 +241,9 @@ ctest --test-dir build --parallel 1 --output-on-failure
 cmake --install build --prefix /path/to/platest
 ```
 
-默认只构建 C 库。开启自测需要 C++11 编译器和 Python 3；用户项目使用库时无需 Python。
+默认只构建 C 库。开启自测需要 C99/C11、C++11 编译器和 CMake/CTest；构建、示例、完整自测及安装包验证均不依赖 Python 或第三方测试库。
+
+自测由 C/C++ 用例及 CMake 脚本组成：命令行行为、退出码、安装接入和编译期类型拒绝由 CMake 驱动，JUnit 结构、实体转义与统计由 C++ 校验器检查。XML 校验器仅支持本项目输出的 JUnit 子集，不作为通用 XML 库。子构建显式使用单任务运行。
 安装后可用：
 
 ```cmake

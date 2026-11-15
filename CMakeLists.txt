@@ -4,7 +4,7 @@ project(platest VERSION 0.3.0 LANGUAGES C)
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(cmake/platestDiscoverTests.cmake)
-option(PLATEST_BUILD_TESTS "Build platest's own tests (requires C++11 and Python 3)" OFF)
+option(PLATEST_BUILD_TESTS "Build platest's own tests (requires C++11)" OFF)
 option(PLATEST_BUILD_EXAMPLES "Build C and C++ examples" OFF)
 
 add_library(platest STATIC src/platest.c)
@@ -34,7 +34,9 @@ if(PLATEST_BUILD_EXAMPLES)
 endif()
 if(PLATEST_BUILD_TESTS)
     enable_testing()
-    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_executable(platest_check_xml tests/check_xml.cpp)
+    target_compile_features(platest_check_xml PRIVATE cxx_std_11)
+    add_test(NAME platest.xml_validator COMMAND platest_check_xml --self-test)
     add_executable(platest_test_c tests/test_c.c)
     target_link_libraries(platest_test_c PRIVATE platest::main)
     add_executable(platest_test_c11 tests/test_c.c)
@@ -52,19 +54,34 @@ if(PLATEST_BUILD_TESTS)
     add_test(NAME platest.c COMMAND platest_test_c)
     add_test(NAME platest.c11 COMMAND platest_test_c11)
     if(CMAKE_C_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
-        add_test(NAME platest.c_types COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_c_types.py
-            --cc ${CMAKE_C_COMPILER} --include ${CMAKE_CURRENT_SOURCE_DIR}/include)
+        add_test(NAME platest.c_types COMMAND ${CMAKE_COMMAND}
+            "-Dcc=${CMAKE_C_COMPILER}"
+            "-Dinclude_dir=${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/type-check"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_c_types.cmake)
     endif()
     add_test(NAME platest.cpp COMMAND platest_test_cpp)
     add_test(NAME platest.runtime COMMAND platest_runtime "${CMAKE_CURRENT_BINARY_DIR}/runtime-results.xml")
-    add_test(NAME platest.behavior COMMAND ${Python3_EXECUTABLE}
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_behavior.py
-        $<TARGET_FILE:platest_test_c> $<TARGET_FILE:platest_test_cpp> $<TARGET_FILE:platest_probes>)
+    add_test(NAME platest.behavior COMMAND ${CMAKE_COMMAND}
+        "-Dc_binary=$<TARGET_FILE:platest_test_c>"
+        "-Dcpp_binary=$<TARGET_FILE:platest_test_cpp>"
+        "-Dprobes=$<TARGET_FILE:platest_probes>"
+        "-Dxml_checker=$<TARGET_FILE:platest_check_xml>"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/behavior-check"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_behavior.cmake)
     if(NOT CMAKE_CONFIGURATION_TYPES)
-        add_test(NAME platest.package COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_package.py
-            ${CMAKE_COMMAND} ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
+        add_test(NAME platest.package COMMAND ${CMAKE_COMMAND}
+            "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}"
+            "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/package check"
+            "-Dctest=${CMAKE_CTEST_COMMAND}"
+            "-Dcc=${CMAKE_C_COMPILER}"
+            "-Dcxx=${CMAKE_CXX_COMPILER}"
+            "-Dgenerator=${CMAKE_GENERATOR}"
+            "-Dmake_program=${CMAKE_MAKE_PROGRAM}"
+            "-Dexe_suffix=${CMAKE_EXECUTABLE_SUFFIX}"
+            "-Dxml_checker=$<TARGET_FILE:platest_check_xml>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_package.cmake)
     endif()
 endif()
 
