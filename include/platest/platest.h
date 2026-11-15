@@ -54,6 +54,8 @@ typedef struct pt_run_result {
  * options/result may be NULL. A supplied result is initialized on every call.
  * In list_only mode selected is populated and execution counters remain zero. */
 int pt_run(const pt_run_options *options, pt_run_result *result);
+/* CLI wrapper: --pt_ctest additionally returns 77 for one successfully skipped
+ * test, after all report I/O succeeds. pt_run() always uses statuses 0/1/2. */
 int pt_run_all(int argc, char **argv);
 void pt_fail(const char *file, int line, const char *message);
 void pt_skip(const char *file, int line, const char *reason);

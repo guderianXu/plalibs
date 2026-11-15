@@ -366,7 +366,8 @@ int pt_run(const pt_run_options *options, pt_run_result *result) {
 
 int pt_run_all(int argc, char **argv) {
     pt_run_options options = PT_RUN_OPTIONS_INIT;
-    int i;
+    int i, ctest_mode = 0, status;
+    pt_run_result result;
     if (running) {
         pt_fail("<runner>", 0, "Recursive test execution is unsupported");
         return 2;
@@ -380,14 +381,21 @@ int pt_run_all(int argc, char **argv) {
         if (!strncmp(argv[i], "--pt_filter=", 12)) options.filter = argv[i] + 12;
         else if (!strncmp(argv[i], "--pt_junit=", 11) && argv[i][11]) options.junit_path = argv[i] + 11;
         else if (!strcmp(argv[i], "--pt_list_tests")) options.list_only = 1;
+        else if (!strcmp(argv[i], "--pt_ctest")) ctest_mode = 1;
         else if (!strcmp(argv[i], "--help")) {
             puts("platest " PT_VERSION "\n  --pt_filter=GLOB  Match suite.name (* and ?)\n"
-                 "  --pt_list_tests   List matching tests\n  --pt_junit=PATH   Write JUnit XML");
+                 "  --pt_list_tests   List matching tests\n  --pt_junit=PATH   Write JUnit XML\n"
+                 "  --pt_ctest        Return 77 for one successfully skipped test");
             return 0;
         } else {
             fprintf(stderr, "platest: unknown or invalid argument: %s\n", argv[i]);
             return 2;
         }
     }
-    return pt_run(&options, NULL);
+    status = pt_run(&options, &result);
+    /* Only the final successful result may become a CTest skip. In particular,
+     * report failures must retain status 2 even when the body called PT_SKIP. */
+    if (ctest_mode && status == 0 && !options.list_only &&
+        result.selected == 1 && result.skipped == 1) return 77;
+    return status;
 }

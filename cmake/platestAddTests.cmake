@@ -23,13 +23,13 @@ foreach(test IN LISTS discovered_tests)
     if(NOT test MATCHES "^[A-Za-z_][A-Za-z0-9_]*[.][A-Za-z_][A-Za-z0-9_]*$")
         message(FATAL_ERROR "platest discovery requires identifier-based suite.name: ${test}")
     endif()
-    set(arguments "--pt_filter=${test}" ${pt_extra_args})
+    set(arguments "--pt_filter=${test}" --pt_ctest ${pt_extra_args})
     if(pt_xml_dir)
         list(APPEND arguments "--pt_junit=${pt_xml_dir}/${test}.xml")
     endif()
     add_test("${pt_prefix}${test}" ${pt_emulator} "${pt_executable}" ${arguments})
     set_tests_properties("${pt_prefix}${test}" PROPERTIES
         WORKING_DIRECTORY "${pt_working_dir}"
-        SKIP_REGULAR_EXPRESSION "1 tests, 0 passed, 0 failed, 1 skipped"
+        SKIP_RETURN_CODE 77
         ${pt_properties})
 endforeach()

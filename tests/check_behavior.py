@@ -51,6 +51,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert suite.attrib['skipped'] == '1'
     assert suite.find('testcase/skipped').attrib['message'] == 'later <&"\'>'
 
+    run(probes, '--pt_filter=skip.*', '--pt_ctest', code=77)
+    run(probes, '--pt_filter=skip.*', '--pt_ctest', f'--pt_junit={report}', code=77)
+    run(probes, '--pt_filter=skip.*', '--pt_ctest',
+        f'--pt_junit={directory}/missing/output.xml', code=2)
+    run(probes, '--pt_filter=expect.*', '--pt_ctest', code=1)
+    run(probes, '--pt_filter=absent.*', '--pt_ctest', code=2)
+    run(probes, '--pt_filter=skip.*', '--pt_ctest', '--pt_list_tests')
+    run(c_binary, '--pt_filter=c.strings', '--pt_ctest')
+
     run(probes, '--pt_filter=escape.*', f'--pt_junit={report}', code=1)
     failure = ET.parse(report).getroot().find('testsuite/testcase/failure')
     assert 'bad <&"\'>?' in failure.text

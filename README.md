@@ -226,7 +226,9 @@ platest_discover_tests(my_tests
 
 安装包和 `add_subdirectory` 都提供此函数。CTest 在运行/列出测试时调用 `--pt_list_tests`，每个用例单独启动进程，并把筛选参数传给运行器。可通过 `ctest -R` 筛选、`--rerun-failed` 重跑；`TIMEOUT` 由 CTest 执行，崩溃不会阻止其他用例运行。每个用例需独立，不能依赖另一用例留下的全局状态。
 
-`EXTRA_ARGS` 传递自定义入口参数；`PROPERTIES` 传递 CTest 属性，例如 `RESOURCE_LOCK` 防止文件夹具并发冲突。`XML_OUTPUT_DIR` 为每个用例生成独立 XML，避免覆盖。跳过用例映射为 CTest 的 Skipped 状态。
+`EXTRA_ARGS` 传递自定义入口参数；`PROPERTIES` 传递 CTest 属性，例如 `RESOURCE_LOCK` 防止文件夹具并发冲突。`XML_OUTPUT_DIR` 为每个用例生成独立 XML，避免覆盖。适配器自动传入 `--pt_ctest`，使用专用退出码 `77` 映射 CTest 的 Skipped 状态，不解析终端摘要。
+只有单个匹配用例正常跳过且报告写入成功时才返回 `77`；JUnit 写入失败仍返回 `2`，CTest 将其视为失败。
+直接运行且未指定 `--pt_ctest` 时，跳过仍返回 `0`；`pt_run()` 的状态约定不变。
 
 支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。筛选、JUnit 和列表参数由发现器管理，不应放入 `EXTRA_ARGS`。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
 

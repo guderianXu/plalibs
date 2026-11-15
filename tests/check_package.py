@@ -4,6 +4,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ET
 
 cmake, build, source = sys.argv[1:]
 source = pathlib.Path(source)
@@ -53,4 +54,28 @@ platest_discover_tests(consumer TEST_PREFIX consumer.
         if language == 'C':
             assert 'Skipped' in result.stdout
         assert len(list((project / 'build/xml').glob('*.xml'))) == len(tests)
+        if language == 'C':
+            skip_test = next(test for test in tests if test['name'] == 'consumer.discovery.skip')
+            properties = {prop['name']: prop['value'] for prop in skip_test['properties']}
+            assert properties['SKIP_RETURN_CODE'] == 77
+            assert 'SKIP_REGULAR_EXPRESSION' not in properties
+            skip_report = project / 'build/xml/discovery.skip.xml'
+            skip_report.unlink()
+            # An existing directory cannot be opened as a report file, including
+            # when tests run with privileges that bypass ordinary permission bits.
+            skip_report.mkdir()
+            direct = subprocess.run([str(executable), '--pt_filter=discovery.skip', '--pt_ctest',
+                                     f'--pt_junit={skip_report}'], capture_output=True, text=True)
+            assert direct.returncode == 2, direct
+            regression = subprocess.run([ctest, '--test-dir', str(project / 'build'), '--parallel', '1',
+                                         '-R', '^consumer.discovery.skip$', '--output-on-failure',
+                                         '--output-junit', str(project / 'regression.xml')],
+                                        capture_output=True, text=True)
+            assert regression.returncode != 0, regression.stdout + regression.stderr
+            cases = ET.parse(project / 'regression.xml').getroot().findall('.//testcase')
+            assert len(cases) == 1
+            assert cases[0].find('failure') is not None
+            assert cases[0].find('skipped') is None
+            assert 'cannot write report' in regression.stdout + regression.stderr
+            print('Skip followed by report I/O failure remains a CTest failure')
 print('Installed package checks passed')
