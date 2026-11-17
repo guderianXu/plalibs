@@ -174,7 +174,7 @@ cmake --build --preset windows-msvc-release --parallel 1
 ctest --preset windows-msvc-release
 ```
 
-另提供 `linux-gcc-release` preset，目前已验证的平台为 Windows/MSVC。
+另提供 `linux-gcc-release` preset；Linux/GCC 的 CPU 回归、Sanitizer 和安装包验证入口见下文。
 可选 GPU 构建要求 CUDA Toolkit 和启用 CUDA 的 PlaMatrix 安装包，在同一终端中运行：
 
 ```powershell
@@ -210,7 +210,7 @@ ctest --test-dir build/platest --parallel 1 --output-on-failure
 ```
 
 `placv_tests` 是唯一测试运行器，通过 `platest_discover_tests` 逐用例注册到 CTest。
-原有 Image 组拆为 8 种像素类型和 1 项参数验证，其余 20 组保持既有检查；加上 15 个细粒度用例、7 个编解码健壮性用例和 11 个缩放/滤波精度及掩码用例，共 62 项。
+原有 Image 组拆为 8 种像素类型和 1 项参数验证，其余 20 组保持既有检查；加上 15 个细粒度用例、7 个编解码健壮性用例和 11 个缩放/滤波精度及掩码用例，以及 3 个磁盘窗口分块流程用例和 5 个算子优化回归用例，共 70 项。
 原生用例覆盖 Image/ROI、统计、转换、输出复用和 PNM 读写，使用比较断言、异常检查回调及带坐标、布局的失败上下文。
 ASSERT_THROW_CHECK 的字段检查产生新失败时，在回调结束后终止当前测试；EXPECT_THROW_CHECK 则继续。
 测试依赖不传递到 `placv` 库及其安装包。关闭 `PLACV_BUILD_TESTS` 后，不查找或链接 PlaTest。
@@ -222,7 +222,7 @@ ASSERT_THROW_CHECK 的字段检查产生新失败时，在回调结束后终止�
 ```
 
 `--placv_data` 是生成夹具的目录，CTest 自动传入并在构建树的 `tests/platest-results/` 下为每个用例输出独立 XML。
-每项在独立进程运行，设有 60 秒超时；共享文件夹具使用资源锁。当前共 62 个 CTest 项，不再重复注册旧的 21 组入口。
+每项在独立进程运行，设有 60 秒超时；共享文件夹具使用资源锁。默认共 70 个 PlaTest/CTest 项，不再重复注册旧的 21 组入口；同时开启基准工具时另注册1项CLI检查，共71项。
 可用 `ctest --test-dir build/platest -R '^placv.LegacyImage.UInt16$' --parallel 1 --output-on-failure` 单独运行。
 手动运行且未指定数据目录时，文件相关用例会明确跳过；列表和纯内存测试无需此参数。
 既有用例的 `require` / `throws` / `readError` 辅助函数委托 PlaTest 断言，使用 C++20 `source_location` 将原始调用位置带入失败上下文；
@@ -253,6 +253,49 @@ cmake -DPLACV_VALIDATION_DIR=tmp/tasks/sanitizer-validation -DPLACV_PLATEST_PREF
 TIFF 包括经典/BigTIFF 与大小端；部分 PNG 变异重算 CRC，以进入 IHDR、过滤器及压缩流检查。
 变异输入分别经过头信息、整图和单像素窗口读取；仍合法的输入可以成功，其余必须产生带路径的 IO 错误，其他异常和 Sanitizer 诊断不被吞掉。
 这些用例是有界、可复现的变异检查，不代表格式穷举、独立编解码器交叉验证或覆盖引导模糊测试；预算也不是进程 RSS 硬上限。
+
+### 真实文件 CPU 基准
+
+可选的 `placv_benchmark` 使用现有公开 API，接受TIFF/BigTIFF、PNM/PFM、PNG、JPEG、BMP等自描述影像格式的实际 DEM/DOM 文件，核心库与测试均不新增依赖。
+`PLACV_BUILD_BENCHMARKS` 默认 OFF，关闭测试时无需 PlaTest。以下为 Linux 示例；构建前检查资源，保持单任务：
+
+```sh
+cmake -S . -B build/benchmark -G Ninja -DCMAKE_BUILD_TYPE=Release -DPLACV_BUILD_TESTS=OFF -DPLACV_BUILD_EXAMPLES=OFF -DPLACV_BUILD_BENCHMARKS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build/benchmark --parallel 1
+mkdir -p tmp/tasks/dem-benchmark/output
+./build/benchmark/benchmarks/placv_benchmark --input /path/to/dem.tif --window 0 0 2048 2048 --repeats 7 > tmp/tasks/dem-benchmark/output/results.csv
+```
+
+Windows 可在已初始化 MSVC 的终端采用同样的 CMake/Ninja 选项，运行 `build/benchmark/benchmarks/placv_benchmark.exe`。
+输入只读，不写处理影像。省略窗口时取左上角至多1024×1024；`--full` 显式测整图，与 `--window X Y W H` 互斥。
+`--kernel` 默认5（允许1–255奇数）、`--sigma` 默认1.2；所有计算固定单线程、Float32、Reflect101，线性缩放到宽高各减半并向下取整（最小为1）。
+原始读取精度保留，转换到Float32是单独计时的明确步骤。工具不应用scale/offset，不进行地理重投影或颜色转换。
+
+CSV分开记录预打开reader的原生类型读取、转Float32、高斯滤波、原Float32输入的线性缩放，以及“打开文件→读取→转换→高斯→缩放”的流程。
+整图用 `read/readImage`，窗口用 `readWindow/readImageWindow`；读取阶段不含打开/头解析，流程包含，写出均不在计时内。
+每次分配输出，2次预热后记录 `--repeats` 次的min/median/max及输入MPix/s。输出销毁与校验哈希不计入单算子时间；流程内部临时影像销毁计入流程时间。
+输入有效性检查不在计时内。各次结果须有一致的全字节FNV64哈希，流程还须与分阶段求值结果相同，否则失败且不输出CSV。
+哈希用于同构建/同输入的确定性核对，不作为不同库数值误差的判断依据。
+
+默认 `--max-mib 256` 限制预估的像素/滤波工作缓冲总量，超限在读取像素前报错；PNG/JPEG窗口的整图解码也纳入估算。
+`--io-mib 64` 分别限制编码输入与解码工作缓冲，压缩TIFF的大strip可能需要显式调整。两项预算彼此独立，不是进程RSS硬上限，元数据、容器、运行时及codec内存仍须监测。
+较大的窗口/整图应先核对内存再显式增加预算。NoData/NaN/Inf及转Float32后产生的非有限值默认拒绝；
+只有 `--allow-invalid` 才按普通像素语义运行，含无效值的邻域仍会参与计算，不会忽略或重归一化。
+
+CSV带源码版本（配置时的git描述，工作区改动标为dirty）、编译器、平台、配置、CMake C++ flags、Sanitizer/CUDA开关、窗口、类型、参数和预算。
+改动源码或切换提交后重新配置以更新版本记录；完整编译命令可查 `compile_commands.json`。
+比较时另存CPU型号、内存和系统信息，并用外部工具记录峰值RSS，例如Linux的 `/usr/bin/time -v`；Windows可记录进程峰值工作集。
+这是预热后的文件/像素流程基准，不清理操作系统文件缓存，不代表冷盘读取；比较OpenCV时须匹配线程、精度、边界、插值、输出分配和计时范围。
+
+同时启用 `PLACV_BUILD_TESTS=ON` 时，基准工具注册 `placv.benchmark_cli` 检查CSV阶段、参数错误和预算拒绝，使用CMake脚本，不新增Python依赖。
+完整验证脚本可加 `-DPLACV_VALIDATION_BENCHMARKS=ON`，在Linux/GCC或已初始化MSVC终端中一起验证基准工具、70项PlaTest回归及安装消费者：
+
+```sh
+cmake -DPLACV_VALIDATION_DIR=tmp/tasks/operator-validation -DPLACV_PLATEST_PREFIX="<PlaTest安装前缀>" -DPLACV_VALIDATION_BENCHMARKS=ON -P cmake/Validate.cmake
+```
+
+`OperatorOptimization.*` 包含整数/浮点形态学、UInt8滑动中值、自适应阈值临界比较、多波段remap及TIFF大小端/BigTIFF/复用的参照回归。
+`TiledWorkflow.*` 另以小型合成GeoTIFF验证带halo的窗口滤波、ROI、复用、NoData/NaN/Inf、内存预算拒绝与写回；它不依赖真实数据或基准工具，默认测试构建即可运行。
 
 ## 文档
 

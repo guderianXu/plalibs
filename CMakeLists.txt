@@ -6,6 +6,7 @@ include(GNUInstallDirs)
 
 option(PLACV_BUILD_TESTS "Build correctness tests using an installed platest package" ON)
 option(PLACV_BUILD_EXAMPLES "Build image inspection example" ON)
+option(PLACV_BUILD_BENCHMARKS "Build the CPU real-file pipeline benchmark" OFF)
 option(PLACV_WITH_CUDA "Enable CUDA image kernels using the public PlaMatrix Tensor backend" OFF)
 option(PLACV_WITH_SANITIZERS "Instrument CPU builds with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 if(PLACV_WITH_SANITIZERS)
@@ -20,7 +21,7 @@ add_library(placv
     src/imgproc/resample.cpp src/imgproc/filters.cpp
     src/imgproc/output.cpp
     src/imgproc/neighborhood.cpp src/imgproc/mean.cpp src/imgproc/morphology.cpp src/imgproc/bitwise.cpp
-    src/imgproc/histogram.cpp src/imgproc/histogram_data.cpp src/imgproc/clahe.cpp
+    src/imgproc/histogram.cpp src/imgproc/adaptive.cpp src/imgproc/histogram_data.cpp src/imgproc/clahe.cpp
     src/imgproc/geometry.cpp src/imgproc/pyramid.cpp src/imgproc/transform.cpp
     src/io/image_reader.cpp src/io/raw_reader.cpp src/io/pnm_reader.cpp src/io/bmp_reader.cpp
     src/io/compressed_reader.cpp src/io/tiff_reader.cpp
@@ -71,6 +72,10 @@ endif()
 if(PLACV_BUILD_EXAMPLES)
     add_executable(placv_image_info examples/image_info.cpp)
     target_link_libraries(placv_image_info PRIVATE placv::placv)
+endif()
+
+if(PLACV_BUILD_BENCHMARKS)
+    add_subdirectory(benchmarks)
 endif()
 
 include(CMakePackageConfigHelpers)

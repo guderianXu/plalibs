@@ -40,53 +40,65 @@ namespace placv
             }
             return std::isfinite(a) && std::isfinite(b) ? std::lerp(a, b, weight) : (1 - weight) * a + weight * b;
         }
-        template <typename T>
-        double pixel(ConstImageView source, double x, double y, std::size_t band, double background)
+        template <typename T> const T* pixelAddress(ConstImageView source, double x, double y)
         {
             if (x < 0 || y < 0 || x >= static_cast<double>(source.width()) || y >= static_cast<double>(source.height()))
             {
-                return background;
+                return nullptr;
             }
             const std::size_t sx = static_cast<std::size_t>(x);
             const std::size_t sy = static_cast<std::size_t>(y);
             if (sx >= source.width() || sy >= source.height())
             {
-                return background;
+                return nullptr;
             }
-            return source.row<T>(sy)[sx * source.bands() + band];
+            return source.row<T>(sy).data() + sx * source.bands();
         }
+
         template <typename T>
-        T sample(ConstImageView source,
-                 double x,
-                 double y,
-                 std::size_t band,
-                 Interpolation interpolation,
-                 BorderMode border,
-                 double background)
+        void samplePixel(ConstImageView source, double x, double y, std::span<T> output,
+                         Interpolation interpolation, BorderMode border, double background)
         {
             if (!std::isfinite(x) || !std::isfinite(y))
             {
-                return detail::cast<T>(background);
+                std::fill(output.begin(), output.end(), detail::cast<T>(background));
+                return;
             }
             x = fold(x, source.width(), border);
             y = fold(y, source.height(), border);
             if (interpolation == Interpolation::Nearest)
             {
-                return detail::cast<T>(pixel<T>(source, std::floor(x + .5), std::floor(y + .5), band, background));
+                const T* address = pixelAddress<T>(source, std::floor(x + .5), std::floor(y + .5));
+                for (std::size_t c = 0; c < output.size(); ++c)
+                {
+                    // Retain conversion semantics, including Float32's nonfinite handling.
+                    output[c] = detail::cast<T>(address ? static_cast<double>(address[c]) : background);
+                }
+                return;
             }
             if (x < -1 || y < -1 || x >= static_cast<double>(source.width()) ||
                 y >= static_cast<double>(source.height()))
             {
-                return detail::cast<T>(background);
+                std::fill(output.begin(), output.end(), detail::cast<T>(background));
+                return;
             }
             const double x0 = std::floor(x), y0 = std::floor(y);
             const double x1 = border == BorderMode::Constant ? x0 + 1 : fold(x0 + 1, source.width(), border);
             const double y1 = border == BorderMode::Constant ? y0 + 1 : fold(y0 + 1, source.height(), border);
-            const double top =
-                mix(pixel<T>(source, x0, y0, band, background), pixel<T>(source, x1, y0, band, background), x - x0);
-            const double bottom =
-                mix(pixel<T>(source, x0, y1, band, background), pixel<T>(source, x1, y1, band, background), x - x0);
-            return detail::cast<T>(mix(top, bottom, y - y0));
+            const T* top_left = pixelAddress<T>(source, x0, y0);
+            const T* top_right = pixelAddress<T>(source, x1, y0);
+            const T* bottom_left = pixelAddress<T>(source, x0, y1);
+            const T* bottom_right = pixelAddress<T>(source, x1, y1);
+            const double fx = x - x0;
+            const double fy = y - y0;
+            for (std::size_t c = 0; c < output.size(); ++c)
+            {
+                const double top = mix(top_left ? static_cast<double>(top_left[c]) : background,
+                                       top_right ? static_cast<double>(top_right[c]) : background, fx);
+                const double bottom = mix(bottom_left ? static_cast<double>(bottom_left[c]) : background,
+                                          bottom_right ? static_cast<double>(bottom_right[c]) : background, fx);
+                output[c] = detail::cast<T>(mix(top, bottom, fy));
+            }
         }
         template <typename Coordinates>
         void warpRows(ConstImageView source,
@@ -113,11 +125,9 @@ namespace placv
                         for (std::size_t x = 0; x < destination.width(); ++x)
                         {
                             const std::pair<double, double> position = coordinates(x, y);
-                            for (std::size_t c = 0; c < source.bands(); ++c)
-                            {
-                                output[x * source.bands() + c] = sample<T>(
-                                    source, position.first, position.second, c, interpolation, border, background);
-                            }
+                            samplePixel<T>(source, position.first, position.second,
+                                           output.subspan(x * source.bands(), source.bands()),
+                                           interpolation, border, background);
                         }
                     }
                 });

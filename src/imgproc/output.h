@@ -33,6 +33,9 @@ namespace placv::detail
     separableFilter(ConstImageView source, ImageView destination, std::span<const double> kernel, BorderMode border);
     // Attempts a numerically equivalent, bounded-kernel running mean; false requests convolution.
     bool meanRunningFilter(ConstImageView source, ImageView destination, std::size_t kernel_size, BorderMode border);
+    // Caller validates UInt8/UInt16 single-band layouts, disjoint storage and options.
+    void adaptiveFilter(ConstImageView source, ImageView destination, std::size_t block_size,
+                        double offset, AdaptiveMethod method, double maximum, ThresholdMode mode);
     void validateHistogram(ConstImageView source);
     void validateBinaryMode(ThresholdMode mode);
 } // namespace placv::detail

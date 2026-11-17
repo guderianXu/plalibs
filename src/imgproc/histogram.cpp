@@ -65,26 +65,7 @@ namespace placv
         }
         detail::validateDestination(destination, source.info());
         detail::disjoint(source, destination);
-        Image floating = convertTo(source, PixelType::Float64);
-        const double sigma = .3 * ((static_cast<double>(block_size) - 1) * .5 - 1) + .8;
-        Image local = method == AdaptiveMethod::Mean ? meanBlur(floating, block_size, BorderMode::Replicate)
-                                                     : gaussianBlur(floating, block_size, sigma, BorderMode::Replicate);
-        detail::dispatch(source.pixelType(),
-                         [&]<typename T>() -> void
-                         {
-                             const T high = detail::cast<T>(maximum);
-                             for (std::size_t y = 0; y < source.height(); ++y)
-                             {
-                                 const std::span<const T> input = source.row<T>(y);
-                                 const std::span<const double> mean = local.row<double>(y);
-                                 std::span<T> output = destination.row<T>(y);
-                                 for (std::size_t x = 0; x < source.width(); ++x)
-                                 {
-                                     const bool greater = static_cast<double>(input[x]) > mean[x] - offset;
-                                     output[x] = (greater == (mode == ThresholdMode::Binary)) ? high : T{};
-                                 }
-                             }
-                         });
+        detail::adaptiveFilter(source, destination, block_size, offset, method, maximum, mode);
     }
     void adaptiveThreshold(ConstImageView source,
                            Image& destination,

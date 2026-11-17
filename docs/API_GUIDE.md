@@ -146,7 +146,9 @@ for (const std::filesystem::path& path : paths)
 | upload(source, GpuImage&, context={}) | 不传输元数据 | 始终按显式/default设备0选择；不从目标推导设备。参数/准备失败保留目标，CUDA写入失败可能部分更新复用显存 |
 | download(source, Image&) | 清空元数据 | 参数/准备失败保留目标；传输已写入后失败可能部分更新并清空元数据，新布局失败保留旧目标 |
 
-读取仍会分配文件、行、strip/tile及编解码工作缓冲；PNG/JPEG整图输出直接复用目标，窗口读取仍需要完整解码影像，预算包含窗口输出与整图工作区。
+无压缩、无预测器、非调色板、8bit及以上的交错TIFF支持按连续范围/行直接读取到输出并转换字节序，不为该块申请编码/解码副本。
+其他交错TIFF解码后按行复制，平面、调色板和位打包保留原路径；现有按完整块计的输入/工作预算限制不变，即使直读时的实际工作缓冲更小。
+读取仍可能分配文件、行、strip/tile及编解码工作缓冲；PNG/JPEG整图输出直接复用目标，窗口读取仍需要完整解码影像，预算包含窗口输出与整图工作区。
 传输同步完成并恢复原CUDA设备。UInt8/UInt16/Int32/Float32/Float64直接复制，上传支持非连续ROI；Int8/Int16/UInt32使用CPU提升/收窄工作缓冲，同样复用目标显存/CPU像素。没有隐式CPU回退。
 读取与split的输入/输出所有者须为具名对象或显式视图；原有返回值形式仍支持临时Image，不能保存临时借用。
 
@@ -357,9 +359,54 @@ Gaussian 使用有限行 Float64 缓存。设 W=宽、H=高、B=波段、K=核�
 逻辑工作缓冲为 `8*W*B*(R+1) + 8*K + sizeof(size_t)*R` 字节，不含输出和容器开销；Sobel 仅需固定大小的局部变量。
 meanBlur 的滑动和路径工作缓冲为 `8*W*B*(R+1) + sizeof(size_t)*R` 字节，不含输出和容器开销；
 原卷积路径与Gaussian相同。输入/输出均可为非连续ROI，Float32范围扫描不分配整图缓冲。
-CLAHE 的主要查找表为 `8*tilesX*tilesY*bins` 字节，UInt16 默认8×8 tiles约32MiB，另有一个直方图缓冲；中值工作区为核面积大小。
+CLAHE 的主要查找表为 `8*tilesX*tilesY*bins` 字节，UInt16 默认8×8 tiles约32MiB，另有一个直方图缓冲；UInt8中值在7–255奇数核下使用256个size_t桶的栈上滑动直方图，不申请核面积工作区，其余类型/核仍使用核面积工作区。
+矩形形态学整数7–255奇数核使用单调队列，工作区含一幅同类型水平中间影像及至多 `sizeof(size_t)*(max(W,H)+K-1)` 字节索引。
+浮点矩形形态学保留中心样本优先的原始比较次序与整幅水平中间影像；NaN与正负零规则不变。
+单次erode/dilate直接写入目标；多次及复合形态学仍可能保留多幅阶段影像，不宣称全流程零分配。
+自适应阈值使用有限行Float64缓存，主要工作缓冲为 `8*W*(min(K,H)+1) + 8*K + sizeof(size_t)*min(K,H)` 字节，
+不含输出和容器开销；沿用两遍加权卷积的累加次序与最后的阈值比较，不用整数近似局部均值。
 Constant 边界仅用于 remap/warp，邻域滤波仍只接受 Replicate/Reflect101；pyrUp 固定 Reflect101。
 读取预算不约束处理算子的分配；大图窗口与块间重叠仍由调用者安排，没有文件流式处理调度器。
+
+### 按窗口执行邻域滤波
+
+一次高斯或均值滤波需要 `kernel_size/2` 像素halo，先扩展读取范围，处理后只消费块的核心区域。
+以下示例要求输入已按业务规则处理NoData/非有限值；普通滤波不会自动忽略无效样本。
+
+```cpp
+placv::ImageReader reader("dem.tif");
+const placv::ImageInfo info = reader.info();
+const std::size_t kernel_size = 5;
+const std::size_t radius = kernel_size / 2;
+const std::size_t block_size = 512;
+placv::Image tile;
+placv::Image smooth;
+for (std::size_t y = 0; y < info.height; )
+{
+    const std::size_t height = std::min(block_size, info.height - y);
+    for (std::size_t x = 0; x < info.width; )
+    {
+        const std::size_t width = std::min(block_size, info.width - x);
+        const std::size_t left = x - std::min(x, radius);
+        const std::size_t top = y - std::min(y, radius);
+        const std::size_t right = x + width + std::min(radius, info.width - x - width);
+        const std::size_t bottom = y + height + std::min(radius, info.height - y - height);
+        reader.readWindow(tile, {left, top, right - left, bottom - top});
+        placv::gaussianBlur(tile, smooth, kernel_size, 1.2);
+        const placv::ConstImageView core = smooth.view({x - left, y - top, width, height});
+        // 在此消费core，例如逐行复制到目标。下一轮可能复用/替换smooth，不能保存借用。
+        static_cast<void>(core);
+        x += width;
+    }
+    y += height;
+}
+```
+
+示例使用 `placv/placv.h`，另需 `<algorithm>`；匹配尺寸时tile和smooth复用像素，尾块布局变化时允许重新分配。
+裁剪在影像外边界截断，滤波再按整图真实边界执行Reflect101；只消费核心区域可避免把块边缘当成影像边缘。
+读取的窗口元数据有原点偏移，滤波输出仍按既有契约清空元数据；保存输出空间描述时须明确提供与实际输出网格匹配的描述。
+多次邻域处理的halo需累计依赖范围；缩放/warp还需保持全局像素中心与坐标，不能把每块独立缩放直接视为等价流程。
+这是调用范式，不提供全流程调度、写出拼接或RSS硬预算；真实文件基准入口和预算说明见README。
 
 ## 少量高级选项与统一错误行为
 

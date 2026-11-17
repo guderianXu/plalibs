@@ -1,5 +1,11 @@
 #include "output.h"
 
+#include <algorithm>
+#include <cstddef>
+#include <span>
+#include <type_traits>
+#include <vector>
+
 namespace placv
 {
     namespace
@@ -46,6 +52,78 @@ namespace placv
             return dilating ? std::max(left, right) : std::min(left, right);
         }
 
+        std::size_t extendedIndex(std::size_t index, std::size_t length,
+                                  std::size_t radius, BorderMode border)
+        {
+            if (index < radius)
+            {
+                return detail::borderIndex(0, -static_cast<std::ptrdiff_t>(radius - index), length, border);
+            }
+            const std::size_t position = index - radius;
+            return position < length ? position : detail::borderIndex(
+                length - 1, static_cast<std::ptrdiff_t>(position - (length - 1)), length, border);
+        }
+
+        template <typename T, typename Load, typename Store>
+        void extremeLine(std::size_t length, std::size_t kernel_size, bool dilating,
+                         std::span<std::size_t> queue, Load load, Store store)
+        {
+            std::size_t head = 0;
+            std::size_t tail = 0;
+            const std::size_t count = length + (kernel_size - 1);
+            for (std::size_t index = 0; index < count; ++index)
+            {
+                if (head != tail && index >= kernel_size && queue[head] <= index - kernel_size)
+                {
+                    ++head;
+                }
+                const T value = load(index);
+                while (head != tail)
+                {
+                    const T previous = load(queue[tail - 1]);
+                    if (!(dilating ? value > previous : value < previous))
+                    {
+                        break;
+                    }
+                    --tail;
+                }
+                queue[tail++] = index;
+                if (index >= kernel_size - 1)
+                {
+                    store(index - (kernel_size - 1), load(queue[head]));
+                }
+            }
+        }
+
+        template <typename T>
+        void integerRectangle(ConstImageView source, ImageView destination, Image& horizontal,
+                              std::size_t kernel_size, bool dilating, BorderMode border)
+        {
+            const ImageInfo& info = source.info();
+            const std::size_t radius = kernel_size / 2;
+            // The caller bounds the addition. Allocate before touching the output.
+            std::vector<std::size_t> queue(std::max(info.width, info.height) + (kernel_size - 1));
+            for (std::size_t y = 0; y < info.height; ++y)
+            {
+                const std::span<const T> input = source.row<T>(y);
+                const std::span<T> output = horizontal.row<T>(y);
+                for (std::size_t c = 0; c < info.bands; ++c)
+                {
+                    extremeLine<T>(info.width, kernel_size, dilating, queue,
+                        [&](std::size_t index) -> T
+                        { return input[extendedIndex(index, info.width, radius, border) * info.bands + c]; },
+                        [&](std::size_t x, T value) -> void { output[x * info.bands + c] = value; });
+                }
+            }
+            for (std::size_t i = 0; i < info.width * info.bands; ++i)
+            {
+                extremeLine<T>(info.height, kernel_size, dilating, queue,
+                    [&](std::size_t index) -> T
+                    { return horizontal.row<T>(extendedIndex(index, info.height, radius, border))[i]; },
+                    [&](std::size_t y, T value) -> void { destination.row<T>(y)[i] = value; });
+            }
+        }
+
         void primitive(ConstImageView source,
                        ImageView destination,
                        bool dilating,
@@ -61,6 +139,15 @@ namespace placv
                 detail::dispatch(info.pixelType,
                                  [&]<typename T>() -> void
                                  {
+                                     if constexpr (std::is_integral_v<T>)
+                                     {
+                                         if (kernel_size >= 7 && kernel_size <= 255 &&
+                                             std::max(info.width, info.height) <= SIZE_MAX - (kernel_size - 1))
+                                         {
+                                             integerRectangle<T>(source, destination, horizontal, kernel_size, dilating, border);
+                                             return;
+                                         }
+                                     }
                                      for (std::size_t y = 0; y < info.height; ++y)
                                      {
                                          const std::span<const T> input = source.row<T>(y);
@@ -187,6 +274,18 @@ namespace placv
         }
         const bool first_dilates = operation == MorphOperation::Dilate || operation == MorphOperation::Close ||
                                    operation == MorphOperation::BlackHat || operation == MorphOperation::Gradient;
+        if ((operation == MorphOperation::Erode || operation == MorphOperation::Dilate) && iterations <= 1)
+        {
+            if (iterations == 0)
+            {
+                copyPixels(source, destination);
+            }
+            else
+            {
+                primitive(source, destination, first_dilates, kernel_size, shape, border);
+            }
+            return;
+        }
         Image first = repeated(source, first_dilates, iterations, kernel_size, shape, border);
         if (operation == MorphOperation::Erode || operation == MorphOperation::Dilate)
         {

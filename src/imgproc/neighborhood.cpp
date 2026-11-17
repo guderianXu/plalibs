@@ -1,7 +1,75 @@
 #include "output.h"
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
 namespace placv
 {
+    namespace
+    {
+        void medianByteRows(ConstImageView source, ImageView destination, std::size_t kernel_size, BorderMode border)
+        {
+            const std::ptrdiff_t radius = static_cast<std::ptrdiff_t>(kernel_size / 2);
+            const std::size_t rank = kernel_size * kernel_size / 2;
+            std::array<std::size_t, 256> counts{};
+            for (std::size_t y = 0; y < source.height(); ++y)
+            {
+                const std::span<std::uint8_t> output = destination.row<std::uint8_t>(y);
+                for (std::size_t c = 0; c < source.bands(); ++c)
+                {
+                    counts.fill(0);
+                    for (std::size_t ky = 0; ky < kernel_size; ++ky)
+                    {
+                        const std::size_t sy = detail::borderIndex(
+                            y, static_cast<std::ptrdiff_t>(ky) - radius, source.height(), border);
+                        const std::span<const std::uint8_t> row = source.row<std::uint8_t>(sy);
+                        for (std::size_t kx = 0; kx < kernel_size; ++kx)
+                        {
+                            const std::size_t sx = detail::borderIndex(
+                                0, static_cast<std::ptrdiff_t>(kx) - radius, source.width(), border);
+                            ++counts[row[sx * source.bands() + c]];
+                        }
+                    }
+                    std::size_t below = 0;
+                    std::size_t median = 0;
+                    while (below + counts[median] <= rank)
+                    {
+                        below += counts[median++];
+                    }
+                    output[c] = static_cast<std::uint8_t>(median);
+                    for (std::size_t x = 1; x < source.width(); ++x)
+                    {
+                        const std::size_t left = detail::borderIndex(x - 1, -radius, source.width(), border);
+                        const std::size_t right = detail::borderIndex(x - 1, radius + 1, source.width(), border);
+                        for (std::size_t ky = 0; ky < kernel_size; ++ky)
+                        {
+                            const std::size_t sy = detail::borderIndex(
+                                y, static_cast<std::ptrdiff_t>(ky) - radius, source.height(), border);
+                            const std::span<const std::uint8_t> row = source.row<std::uint8_t>(sy);
+                            const std::uint8_t removed = row[left * source.bands() + c];
+                            const std::uint8_t added = row[right * source.bands() + c];
+                            --counts[removed];
+                            ++counts[added];
+                            below -= removed < median;
+                            below += added < median;
+                        }
+                        while (below > rank)
+                        {
+                            below -= counts[--median];
+                        }
+                        while (below + counts[median] <= rank)
+                        {
+                            below += counts[median++];
+                        }
+                        output[x * source.bands() + c] = static_cast<std::uint8_t>(median);
+                    }
+                }
+            }
+        }
+    } // namespace
+
     void detail::validateKernel(std::size_t size)
     {
         if (size == 0 || size % 2 == 0)
@@ -52,6 +120,11 @@ namespace placv
         if (kernel_size > SIZE_MAX / kernel_size)
         {
             throw ResourceError("Median kernel sample count overflows");
+        }
+        if (source.pixelType() == PixelType::UInt8 && kernel_size >= 7 && kernel_size <= 255)
+        {
+            medianByteRows(source, destination, kernel_size, border);
+            return;
         }
         const ImageInfo info = source.info();
         const std::ptrdiff_t radius = static_cast<std::ptrdiff_t>(kernel_size / 2);

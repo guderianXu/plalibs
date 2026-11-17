@@ -265,6 +265,49 @@ namespace placv::detail
                         file.fail(IoErrorCode::ResourceLimit,
                                   "TIFF compressed/decoded block exceeds working/input budget");
                     }
+                    // Keep the existing block/input budget checks and malformed-count validation.
+                    // Uncompressed interleaved samples need neither encoded nor decoded copies.
+                    if (plan.compression == 1 && !plan.planar && !plan.palette && plan.bits >= 8 &&
+                        plan.predictor == 1)
+                    {
+                        if (plan.counts[block] != expected)
+                        {
+                            file.fail(IoErrorCode::InvalidData, "Uncompressed TIFF strip/tile size mismatch");
+                        }
+                        const std::size_t begin_x = std::max(x0, region.x);
+                        const std::size_t end_x =
+                            std::min(x0 + std::min(plan.blockWidth, raster.info.width - x0), region.x + region.width);
+                        const std::size_t end_y =
+                            std::min(y0 + std::min(block_height, raster.info.height - y0), region.y + region.height);
+                        const std::size_t sample_bytes = plan.bits / 8;
+                        const std::size_t pixel_bytes = checkedProduct(source_bands, sample_bytes);
+                        const std::size_t copy_bytes = checkedProduct(end_x - begin_x, pixel_bytes);
+                        const std::size_t begin_y = std::max(y0, region.y);
+                        if (copy_bytes == row_bytes && copy_bytes == info.rowBytes())
+                        {
+                            // Full-width strips form contiguous ranges in both file and output.
+                            const std::size_t source_offset = checkedProduct(begin_y - y0, row_bytes);
+                            const std::size_t target_offset = checkedProduct(begin_y - region.y, info.rowBytes());
+                            const std::size_t byte_count = checkedProduct(end_y - begin_y, row_bytes);
+                            const std::span<std::byte> rows = result.bytes().subspan(target_offset, byte_count);
+                            file.read(addOffset(plan.offsets[block], source_offset), rows);
+                            nativeEndian(rows, sample_bytes,
+                                         plan.little ? ByteOrder::LittleEndian : ByteOrder::BigEndian);
+                            continue;
+                        }
+                        for (std::size_t y = std::max(y0, region.y); y < end_y; ++y)
+                        {
+                            const std::size_t source_offset = checkedProduct(y - y0, row_bytes) +
+                                                              checkedProduct(begin_x - x0, pixel_bytes);
+                            const std::size_t target_offset = checkedProduct(y - region.y, info.rowBytes()) +
+                                                              checkedProduct(begin_x - region.x, pixel_bytes);
+                            const std::span<std::byte> row = result.bytes().subspan(target_offset, copy_bytes);
+                            file.read(addOffset(plan.offsets[block], source_offset), row);
+                            nativeEndian(row, sample_bytes,
+                                         plan.little ? ByteOrder::LittleEndian : ByteOrder::BigEndian);
+                        }
+                        continue;
+                    }
                     const auto encoded = file.read(plan.offsets[block], static_cast<std::size_t>(plan.counts[block]));
                     auto decoded = codec::tiff::decompress(encoded, plan.compression, expected);
                     if (plan.predictor == 2)
@@ -284,6 +327,17 @@ namespace placv::detail
                         std::min(x0 + std::min(plan.blockWidth, raster.info.width - x0), region.x + region.width);
                     for (std::size_t y = std::max(y0, region.y); y < end_y; ++y)
                     {
+                        if (!plan.planar && !plan.palette && plan.bits >= 8)
+                        {
+                            const std::size_t begin_x = std::max(x0, region.x);
+                            const std::size_t pixel_bytes = checkedProduct(source_bands, plan.bits / 8);
+                            const std::size_t source_offset = (y - y0) * row_bytes + (begin_x - x0) * pixel_bytes;
+                            const std::size_t target_offset = (y - region.y) * info.rowBytes() +
+                                                              (begin_x - region.x) * pixel_bytes;
+                            std::memcpy(result.bytes().data() + target_offset, decoded.data() + source_offset,
+                                        (end_x - begin_x) * pixel_bytes);
+                            continue;
+                        }
                         for (std::size_t x = std::max(x0, region.x); x < end_x; ++x)
                         {
                             for (std::size_t c = 0; c < source_bands; ++c)
