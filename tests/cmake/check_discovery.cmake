@@ -16,11 +16,30 @@ contains("${output}" "platest executable has not been built")
 contains("${output}" "Build target 'backend_b'")
 
 run(0 "${CMAKE_COMMAND}" --build "${nested}" --config Release --target backend_b --parallel 1)
-run(0 "${ctest}" --test-dir "${nested}" -C Release --parallel 1 --output-on-failure)
+run(0 "${CMAKE_COMMAND}" -E env --unset=PLATEST_DISCOVERY_BACKEND_B_READY
+    "${ctest}" --test-dir "${nested}" -C Release --parallel 1 -R "^a[.]" --output-on-failure)
+contains("${output}" "a.shared.sanity")
+excludes("${output}" "b.backend_b.discovery_failed")
+run(8 "${CMAKE_COMMAND}" -E env --unset=PLATEST_DISCOVERY_BACKEND_B_READY
+    "${ctest}" --test-dir "${nested}" -C Release --parallel 1 -R "^b[.]" --output-on-failure)
+contains("${output}" "b.backend_b.discovery_failed")
+contains("${output}" "PLATEST_DISCOVERY_BACKEND_B_READY is missing")
+contains("${output}" "set it before running backend B")
+
+run(8 "${CMAKE_COMMAND}" -E env PLATEST_DISCOVERY_BACKEND_B_READY=invalid-list
+    "${ctest}" --test-dir "${nested}" -C Release --parallel 1 --output-on-failure)
+contains("${output}" "a.shared.sanity")
+contains("${output}" "b.backend_b.discovery_failed")
+contains("${output}" "identifier-based suite.name")
+excludes("${output}" "b.shared.sanity")
+
+run(0 "${CMAKE_COMMAND}" -E env PLATEST_DISCOVERY_BACKEND_B_READY=1
+    "${ctest}" --test-dir "${nested}" -C Release --parallel 1 --output-on-failure)
 contains("${output}" "a.shared.sanity")
 contains("${output}" "b.shared.sanity")
 contains("${output}" "Skipped")
 excludes("${output}" "not_built")
+excludes("${output}" "discovery_failed")
 file(GLOB reports "${nested}/junit/shared.sanity-*.xml")
 list(LENGTH reports count)
 if(NOT count EQUAL 2)

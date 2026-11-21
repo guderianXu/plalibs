@@ -232,7 +232,7 @@ C++ 可用 `platest::TestWithParam<T>`、`PT_TEST_P` 和 `PT_INSTANTIATE_TEST`
   '--pt_report_title=My project' "--pt_source_root=$PWD"
 ```
 
-报告可以离线打开。失败摘要排在前面，完整诊断和其余套件可按需展开。`--pt_source_root` 将该目录下的诊断位置显示为相对路径。C API 可调用 `pt_run_with_html(&options, "report.html", &result)`。HTML 和 JUnit 指向同一文件时返回 `2`，保留已有报告。Windows 默认入口支持 Unicode 路径，自定义入口可用 `pt_run_all_w`。窄字符 C API 使用 UTF-8 路径。
+报告可以离线打开。JUnit 写入失败等运行错误会在页首显示为 `Run error`，已执行用例保留各自的结果与计数。失败摘要排在前面，可直接展开完整诊断。套件在折叠时显示总数及各状态计数，展开后可从失败用例跳转到对应摘要。`--pt_source_root` 将该目录下的诊断位置显示为相对路径。C API 可调用 `pt_run_with_html(&options, "report.html", &result)`。HTML 和 JUnit 指向同一文件时返回 `2`，保留已有报告。Windows 默认入口支持 Unicode 路径，自定义入口可用 `pt_run_all_w`。窄字符 C API 使用 UTF-8 路径。
 
 使用 CMake 3.21+ 并开启 `PLATEST_BUILD_TESTS` 后，可以运行完整自测并生成 `build/ctest-results.html`。
 
@@ -265,7 +265,7 @@ platest_discover_tests(my_tests
 只有单个匹配用例正常跳过且报告写入成功时才返回 `77`；JUnit 写入失败仍返回 `2`，CTest 将其视为失败。
 直接运行且未指定 `--pt_ctest` 时，跳过仍返回 `0`；`pt_run()` 的状态约定不变。
 
-未构建的目标登记为 `<前缀><目标>.not_built`。选择该项时会提示构建哪个目标，例如用 `ctest -R '^b[.]'` 选中 B。只选择已构建目标的前缀即可直接运行其已发现的用例。
+未构建的目标登记为 `<前缀><目标>.not_built`。已构建但无法列出用例的目标登记为 `<前缀><目标>.discovery_failed`，选中该项时会报告列表命令失败的原因。CTest 在筛选前仍会尝试发现各目标。用 `ctest -R '^b[.]'` 选中 B 的前缀，能覆盖 B 的用例和这两类故障项。筛选单个用例时可加 `--no-tests=error`，避免发现失败后选中零项却得到成功退出码。
 
 支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。请在 `EXTRA_ARGS` 中只传入自定义入口参数。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
 

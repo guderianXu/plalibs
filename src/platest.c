@@ -202,7 +202,9 @@ void pt_fail(const char *file, int line, const char *message) {
         fputs("</failure>\n", xml);
     }
     if (html_case) {
-        if (failures == 1) pt_html_failure_begin(&html, html_case->suite, html_case->name, message, 1);
+        if (failures == 1) {
+            pt_html_failure_begin(&html, html_case->suite, html_case->name, "Assertion failure", message, 1);
+        }
         fputs("<pre>", html.failures);
         write_diagnostic(html.failures, file, line, message, html_source_root);
         fputs("</pre>", html.failures);
@@ -495,8 +497,9 @@ static int run_tests(const pt_run_options *options, const char *html_path,
         }
         if (html_case) {
             if (failures) pt_html_failure_end(&html, case_duration);
-            else pt_html_case(&html, test->suite, test->name, skipped ? "Skipped" : "Passed",
-                              skipped ? skip_reason : NULL, case_duration);
+            pt_html_case(&html, test->suite, test->name,
+                         failures ? PT_HTML_FAILED : skipped ? PT_HTML_SKIPPED : PT_HTML_PASSED,
+                         skipped && !failures ? skip_reason : NULL, case_duration);
             html_case = NULL;
         }
         stats.assertion_failures += failures;
@@ -546,8 +549,13 @@ static int run_tests(const pt_run_options *options, const char *html_path,
         summary.passed = stats.passed;
         summary.failed = stats.failed;
         summary.skipped = stats.skipped;
-        if (!summary.error && registration_error) summary.error = "Invalid registration during execution";
-        if (!summary.error && infrastructure_error) summary.error = "Could not record test results";
+        /* The run result takes precedence over the per-case counts. Preserve
+         * a specific report error when one was already captured. */
+        if (stats.status == 2 && !summary.error) {
+            if (registration_error) summary.error = "Invalid registration during execution";
+            else if (infrastructure_error) summary.error = "Could not record test results";
+            else summary.error = "No tests matched";
+        }
         written = pt_html_write(&html, html_path, &summary);
         if (!pt_html_close(&html) || !written) {
             fprintf(stderr, "platest: cannot write report: %s\n", html_path);

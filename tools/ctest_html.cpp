@@ -28,11 +28,10 @@ double duration(const Node &node) {
     return seconds * 1000;
 }
 
-enum class Status { Passed, Failed, Skipped, NotRun };
-
 struct Case {
     std::string name, suite, reason, output;
-    Status status = Status::Passed;
+    const char *failure_kind = nullptr;
+    pt_html_status status = PT_HTML_PASSED;
     double ms = -1;
 };
 
@@ -42,6 +41,30 @@ std::string diagnostic_line(const std::string &output, const std::string &marker
     const auto first = start + marker.size();
     const auto end = output.find_first_of("\r\n", first);
     return output.substr(first, end - first);
+}
+
+void describe_failure(Case &test, const std::string &status) {
+    test.status = PT_HTML_FAILED;
+    test.failure_kind = "Failed";
+    if (status == "notrun") {
+        test.failure_kind = "Could not run";
+    } else if (test.reason == "Timeout") {
+        test.failure_kind = "Timeout";
+        test.reason.clear();
+    } else if (test.reason == "SEGFAULT" || test.reason == "ILLEGAL" ||
+               test.reason == "INTERRUPT" || test.reason == "NUMERICAL" ||
+               test.reason == "OTHER_FAULT" || test.reason == "Child aborted") {
+        test.failure_kind = "Crash";
+    } else if (test.reason.empty() || test.reason == "Failed" || test.reason == "assertion failed") {
+        const auto diagnostic = diagnostic_line(test.output, ": failure: ");
+        if (!diagnostic.empty() || test.reason == "assertion failed") test.failure_kind = "Assertion failure";
+        test.reason = diagnostic;
+    }
+    if (test.reason.empty()) {
+        const auto first = test.output.find_first_not_of(" \t\r\n");
+        const auto end = test.output.find_first_of("\r\n", first);
+        if (first != std::string::npos) test.reason = test.output.substr(first, end - first);
+    }
 }
 
 Case read_case(const Node &node, const std::string &suite_name) {
@@ -56,11 +79,10 @@ Case read_case(const Node &node, const std::string &suite_name) {
     if (test.suite.empty() || test.suite == "(empty)") test.suite = "CTest";
     test.ms = duration(node);
     const auto status = attribute(node, "status");
-    if (status == "fail") test.status = Status::Failed;
-    else if (status == "notrun" || status == "disabled") test.status = Status::NotRun;
+    if (status == "notrun" || status == "disabled") test.status = PT_HTML_NOT_RUN;
     if (status == "disabled") test.reason = "Disabled";
 
-    bool failure = test.status == Status::Failed, skipped = false;
+    bool failure = status == "fail", skipped = false;
     std::string skip_reason;
     for (const Node &child : node.children) {
         if (child.name == "failure" || child.name == "error") {
@@ -82,16 +104,9 @@ Case read_case(const Node &node, const std::string &suite_name) {
     }
     if (status == "disabled" || (status == "notrun" && failure)) test.ms = -1;
     if (failure) {
-        test.status = Status::Failed;
-        if (test.reason.empty()) test.reason = "Failed";
-        // CTest labels ordinary assertion failures as "Failed". Use the first
-        // runner diagnostic when available, retaining specific CTest errors.
-        if (test.reason == "Failed") {
-            const auto reason = diagnostic_line(test.output, ": failure: ");
-            if (!reason.empty()) test.reason = reason;
-        }
+        describe_failure(test, status);
     } else if (skipped && status != "disabled") {
-        test.status = Status::Skipped;
+        test.status = PT_HTML_SKIPPED;
         const auto reason = diagnostic_line(test.output, ": skip: ");
         test.reason = reason.empty() ? skip_reason : reason;
     } else {
@@ -135,22 +150,21 @@ void render(const Node &root, const char *path, const char *title) {
     pt_html_report report{};
     require(pt_html_open(&report) != 0, "Could not open report temporary files");
     for (const Case &test : cases) {
-        if (test.status == Status::Failed) {
+        if (test.status == PT_HTML_FAILED) {
             ++summary.failed;
-            pt_html_failure_begin(&report, nullptr, test.name.c_str(), test.reason.c_str(), !test.output.empty());
+            pt_html_failure_begin(&report, nullptr, test.name.c_str(), test.failure_kind,
+                                  test.reason.c_str(), !test.output.empty());
             if (!test.output.empty()) {
                 fputs("<pre>", report.failures);
                 escape_markup(report.failures, test.output.c_str());
                 fputs("</pre>", report.failures);
             }
             pt_html_failure_end(&report, test.ms);
-        } else {
-            const char *label;
-            if (test.status == Status::Passed) { ++summary.passed; label = "Passed"; }
-            else if (test.status == Status::Skipped) { ++summary.skipped; label = "Skipped"; }
-            else { ++summary.not_run; label = "Not run"; }
-            pt_html_case(&report, test.suite.c_str(), test.name.c_str(), label, test.reason.c_str(), test.ms);
-        }
+        } else if (test.status == PT_HTML_PASSED) ++summary.passed;
+        else if (test.status == PT_HTML_SKIPPED) ++summary.skipped;
+        else ++summary.not_run;
+        pt_html_case(&report, test.suite.c_str(), test.name.c_str(), test.status,
+                     test.status == PT_HTML_FAILED ? nullptr : test.reason.c_str(), test.ms);
     }
     const bool written = pt_html_write(&report, path, &summary) != 0;
     require(pt_html_close(&report) && written, "Could not write HTML report");

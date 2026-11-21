@@ -31,6 +31,23 @@ function(count_text value fragment expected)
     endif()
 endfunction()
 
+function(check_metric page label value)
+    contains("${page}" "<dt>${label}</dt><dd>${value}</dd>")
+endfunction()
+
+function(check_suite_counts page name total passed failed skipped)
+    contains("${page}" "<summary><span class=\"suite-name\">${name}</span><span class=\"suite-counts\">${total} total &middot; ${passed} passed &middot; ${failed} failed &middot; ${skipped} skipped")
+endfunction()
+
+function(check_failure_kind page name kind)
+    contains("${page}" "<h3>${name}</h3><div class=\"failure-summary\"><span class=\"failure-kind negative\">${kind}</span>")
+endfunction()
+
+function(check_failure_link page card_name row_name number)
+    contains("${page}" "id=\"failure-${number}\" tabindex=\"-1\"><h3>${card_name}</h3>")
+    contains("${page}" "<a href=\"#failure-${number}\">${row_name}</a></span><span class=\"case-status\">Failed</span>")
+endfunction()
+
 function(find_case_report directory name out)
     file(GLOB reports "${directory}/${name}-*.xml")
     list(LENGTH reports count)
