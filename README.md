@@ -249,6 +249,70 @@ platest_ctest_html ctest-results.xml report.html "My project"
 
 汇总包含安装检查、超时、崩溃及其他 CTest 条目。转换工具的退出码表示报告是否生成成功，请使用 CTest 的退出码判断测试结果。
 
+## 原生 Benchmark（C++11）
+
+启用 `PLATEST_BUILD_BENCHMARK` 后，C++ 可执行文件可链接 `platest::benchmark` 和
+`platest::main`，并包含 `<platest/benchmark.hpp>`。自定义入口继续调用
+`pt_run_all`。普通 `PT_TEST` 和 CTest 列表保持原有行为。Benchmark 需要显式
+传入 `--pt_benchmark`，可同时传入 `--pt_list_tests` 和 `--pt_filter=GLOB`。
+
+```cpp
+#include <platest/benchmark.hpp>
+
+PT_BENCHMARK(Example, process_items) {
+    auto input = make_input(10000);
+    state.parameter("backend", "cpu");
+    state.items_per_iteration(10000);
+    state.measure([&] {
+        auto result = process_items(input);
+        state.consume(result);
+    });
+}
+```
+
+用 `PT_BENCHMARK_INSTANCE(Example, process_items, large)` 声明独立的
+`Example.process_items.large`。各实例可共享被测函数，通过 `state.parameter`
+记录规模、后端和线程数。测试由运行器在调用线程串行执行。被测操作可以启动自己的
+线程。每个用例调用一个测量方法：
+
+- `state.measure(operation)` 以 `steady_clock` 计量整批墙钟时间。批次以外的
+  输入构造、最终校验和作用域清理在计时之外。长任务可选每批一次。
+- `state.measure_each(prepare, operation, verify)` 在每次操作前准备或重置，
+  计时结束后校验或清理。每次操作都有独立读钟开销，短操作优先整批计时。
+- `state.measure(operation, complete)` 每批执行 `complete` 后再停止墙钟。
+  异步调用方在该回调等待整批完成。需要设备时间时，用
+  `state.measure_device(batch)`，由回调接收批次迭代数，等待完成并返回该批的
+  设备耗时（纳秒）。PlaTest 不推测设备是否同步。
+
+`--pt_bench_warmup`、`--pt_bench_iterations`、`--pt_bench_samples` 分别设置
+预热批数、每批操作数和测量批数，默认是 2、100、9。预热执行相同的回调，
+耗时不进入结果。测量原始批次耗时按采集顺序保留。统计按每次操作计算中位数、
+最小值和最大值，单位为 `ns/op`。配置每次操作的处理量后报告中位吞吐量
+`items/s`。`state.skip("原因")` 跳过当前实例，异常或无效样本标为失败，
+保留此前有效的原始样本。退出码 `0` 表示全部有效或跳过，`1` 表示存在
+测量失败，`2` 表示参数、选择或报告错误。
+
+开启 `PLATEST_BUILD_EXAMPLES` 后，下面的目标串行运行示例，并在
+`build/benchmark-examples/Release/` 生成两个原生 HTML 和对应 JSON：
+
+```sh
+cmake -S . -B build -DPLATEST_BUILD_EXAMPLES=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release --target platest_benchmark_example_reports --parallel 1
+```
+
+示例可分别按 `Example.sum_items.small` 和 `Example.sort_reset` 运行。
+单配置生成器下也可直接调用：
+
+```sh
+build/platest_example_benchmark --pt_benchmark --pt_filter=Example.sort_reset \
+  --pt_bench_warmup=2 --pt_bench_iterations=32 --pt_bench_samples=9 \
+  --pt_html=sort-reset.html --pt_bench_json=sort-reset.json
+```
+
+JSON 的 `schema_version` 为 1，包含运行配置、实例参数、状态、原始
+`batch_ns`、统计和吞吐量。HTML 的独立 `Benchmarks` 区可展开每个实例的
+原始批次值。需做可比较测量时，使用相同输入、构建配置和采样参数。
+
 ## 按用例接入 CTest
 
 ```cmake

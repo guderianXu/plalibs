@@ -4,22 +4,7 @@
 #include "report_path.h"
 #include <string.h>
 
-/* Both writers receive plain text, including diagnostics and runner output. */
-static void escape_markup(FILE *out, const char *value) {
-    const unsigned char *p = (const unsigned char *)(value ? value : "(null)");
-    for (; *p; ++p) {
-        switch (*p) {
-        case '&': fputs("&amp;", out); break;
-        case '<': fputs("&lt;", out); break;
-        case '>': fputs("&gt;", out); break;
-        case '"': fputs("&quot;", out); break;
-        case '\'': fputs("&apos;", out); break;
-        default:
-            if (*p < 32 && *p != '\n' && *p != '\r' && *p != '\t') fputc('?', out);
-            else fputc(*p, out);
-        }
-    }
-}
+#include "report_markup.h"
 
 static int copy_spool(FILE *output, FILE *spool) {
     char buffer[4096];

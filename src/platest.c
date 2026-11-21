@@ -3,6 +3,7 @@
 #endif
 #include <platest/platest.h>
 #include "report_html.h"
+#include "benchmark_bridge.h"
 #include "windows_args.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +27,8 @@ static pt_registry_entry *registry;
 static size_t registered_count;
 static int registration_error;
 static int running;
+static int benchmark_running;
+static int (*benchmark_runner)(int, char **);
 static size_t failures;
 static int skipped;
 static char skip_reason[1024];
@@ -342,7 +345,7 @@ int pt_check_double(double expected, double actual, const char *expr, const char
 }
 
 /* Iterative glob matching, with bounded stack usage even for adversarial patterns. */
-static int matches(const char *pattern, const char *value) {
+int pt_match_name(const char *pattern, const char *value) {
     const char *star = NULL, *retry = NULL;
     while (*value) {
         if (*pattern == '?' || (*pattern && *pattern == *value)) { ++pattern; ++value; }
@@ -359,7 +362,7 @@ static int selected(const pt_test_spec *test, const char *filter) {
     int result;
     if (!name) { infrastructure_error = 1; return 0; }
     snprintf(name, size, "%s.%s", test->suite, test->name);
-    result = matches(filter, name);
+    result = pt_match_name(filter, name);
     free(name);
     return result;
 }
@@ -428,6 +431,10 @@ static int run_tests(const pt_run_options *options, const char *html_path,
     int junit_written = 0;
     stats.registered = registered_count;
     if (result) *result = stats;
+    if (benchmark_running) {
+        fputs("platest: tests cannot run inside a benchmark\n", stderr);
+        return 2;
+    }
     if (running) {
         pt_fail("<runner>", 0, "Recursive test execution is unsupported");
         return 2;
@@ -575,10 +582,14 @@ int pt_run(const pt_run_options *options, pt_run_result *result) {
     return run_tests(options, NULL, NULL, NULL, result);
 }
 
+void pt_bind_benchmark_runner(int (*runner)(int, char **)) {
+    benchmark_runner = runner;
+}
+
 int pt_run_all(int argc, char **argv) {
     pt_run_options options = PT_RUN_OPTIONS_INIT;
     const char *html_path = NULL, *title = NULL, *source_root = NULL;
-    int i, ctest_mode = 0, status;
+    int i, ctest_mode = 0, benchmark_mode = 0, status;
     pt_run_result result;
     if (running) {
         pt_fail("<runner>", 0, "Recursive test execution is unsupported");
@@ -590,6 +601,23 @@ int pt_run_all(int argc, char **argv) {
     }
     for (i = 1; i < argc; ++i) {
         if (!argv[i]) { fprintf(stderr, "platest: null command-line argument\n"); return 2; }
+        if (!strcmp(argv[i], "--pt_benchmark")) benchmark_mode = 1;
+    }
+    if (benchmark_running) {
+        fputs("platest: recursive execution inside a benchmark is unsupported\n", stderr);
+        return 2;
+    }
+    if (benchmark_mode) {
+        if (!benchmark_runner) {
+            fputs("platest: no benchmark cases registered in this executable\n", stderr);
+            return 2;
+        }
+        benchmark_running = 1;
+        status = benchmark_runner(argc, argv);
+        benchmark_running = 0;
+        return status;
+    }
+    for (i = 1; i < argc; ++i) {
         if (!strncmp(argv[i], "--pt_filter=", 12)) options.filter = argv[i] + 12;
         else if (!strncmp(argv[i], "--pt_junit=", 11) && argv[i][11]) options.junit_path = argv[i] + 11;
         else if (!strncmp(argv[i], "--pt_html=", 10) && argv[i][10]) html_path = argv[i] + 10;
@@ -603,7 +631,8 @@ int pt_run_all(int argc, char **argv) {
                  "  --pt_html=PATH    Write an HTML test report\n"
                  "  --pt_report_title=NAME  Set the HTML heading\n"
                  "  --pt_source_root=PATH   Shorten HTML diagnostic paths under PATH\n"
-                 "  --pt_ctest        Return 77 for one successfully skipped test");
+                 "  --pt_ctest        Return 77 for one successfully skipped test\n"
+                 "  --pt_benchmark    Run registered C++ benchmarks (use with --help for options)");
             return 0;
         } else {
             fprintf(stderr, "platest: unknown or invalid argument: %s\n", argv[i]);

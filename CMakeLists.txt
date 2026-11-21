@@ -7,6 +7,7 @@ include(cmake/platestDiscoverTests.cmake)
 option(PLATEST_BUILD_TESTS "Build platest's own tests (requires C++11)" OFF)
 option(PLATEST_BUILD_CTEST_REPORT "Build and install the CTest HTML report tool (requires C++11)" OFF)
 option(PLATEST_BUILD_EXAMPLES "Build C and C++ examples" OFF)
+option(PLATEST_BUILD_BENCHMARK "Build the optional C++11 benchmark runner" OFF)
 
 add_library(platest STATIC src/platest.c)
 add_library(platest::platest ALIAS platest)
@@ -24,8 +25,32 @@ if(WIN32)
     target_link_libraries(platest_main PRIVATE shell32)
 endif()
 
-if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES OR PLATEST_BUILD_CTEST_REPORT)
+if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES OR PLATEST_BUILD_CTEST_REPORT OR PLATEST_BUILD_BENCHMARK)
     enable_language(CXX)
+endif()
+if(PLATEST_BUILD_BENCHMARK OR PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES)
+    add_library(platest_benchmark STATIC src/benchmark.cpp)
+    add_library(platest::benchmark ALIAS platest_benchmark)
+    target_link_libraries(platest_benchmark PUBLIC platest::platest)
+    target_compile_features(platest_benchmark PUBLIC cxx_std_11)
+    set_target_properties(platest_benchmark PROPERTIES EXPORT_NAME benchmark CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+    install(TARGETS platest_benchmark EXPORT platestTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
+if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES)
+    add_executable(platest_example_benchmark examples/benchmark_cpu.cpp examples/benchmark_reset.cpp)
+    target_link_libraries(platest_example_benchmark PRIVATE platest::benchmark platest::main)
+    set(benchmark_report_dir "${CMAKE_CURRENT_BINARY_DIR}/benchmark-examples/$<CONFIG>")
+    add_custom_target(platest_benchmark_example_reports
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${benchmark_report_dir}"
+        COMMAND $<TARGET_FILE:platest_example_benchmark> --pt_benchmark --pt_filter=Example.sum_items.small
+            --pt_bench_warmup=2 --pt_bench_iterations=32 --pt_bench_samples=9
+            "--pt_html=${benchmark_report_dir}/sum-items.html"
+            "--pt_bench_json=${benchmark_report_dir}/sum-items.json"
+        COMMAND $<TARGET_FILE:platest_example_benchmark> --pt_benchmark --pt_filter=Example.sort_reset
+            --pt_bench_warmup=2 --pt_bench_iterations=32 --pt_bench_samples=9
+            "--pt_html=${benchmark_report_dir}/sort-reset.html"
+            "--pt_bench_json=${benchmark_report_dir}/sort-reset.json"
+        DEPENDS platest_example_benchmark USES_TERMINAL VERBATIM)
 endif()
 if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_CTEST_REPORT)
     add_executable(platest_ctest_html tools/ctest_html.cpp)
@@ -48,6 +73,16 @@ if(PLATEST_BUILD_EXAMPLES)
 endif()
 if(PLATEST_BUILD_TESTS)
     enable_testing()
+    add_executable(platest_benchmark_probe tests/benchmark_probe.cpp)
+    target_link_libraries(platest_benchmark_probe PRIVATE platest::benchmark platest::main)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
+        add_test(NAME platest.benchmark COMMAND ${CMAKE_COMMAND}
+            "-Dexample=$<TARGET_FILE:platest_example_benchmark>"
+            "-Dprobe=$<TARGET_FILE:platest_benchmark_probe>"
+            "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/benchmark-check"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_benchmark.cmake)
+        set_tests_properties(platest.benchmark PROPERTIES RUN_SERIAL TRUE TIMEOUT 60)
+    endif()
     add_executable(platest_check_xml tests/check_xml.cpp)
     target_compile_features(platest_check_xml PRIVATE cxx_std_11)
     add_test(NAME platest.xml_validator COMMAND platest_check_xml --self-test)
@@ -142,7 +177,8 @@ if(PLATEST_BUILD_TESTS)
                 "-Dtitle=platest self-tests"
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/platestRunCTestReport.cmake
             DEPENDS platest_ctest_html platest_check_xml platest_test_c platest_test_c11
-                    platest_test_cpp platest_probes platest_runtime platest_report_api_probe ${migration_probes}
+                    platest_test_cpp platest_probes platest_runtime platest_report_api_probe
+                    platest_benchmark_probe platest_example_benchmark ${migration_probes}
             USES_TERMINAL VERBATIM)
     endif()
     if(NOT CMAKE_CONFIGURATION_TYPES)
