@@ -1,3 +1,5 @@
+#include <cmath>
+#include <limits>
 #include <platest/platest.hpp>
 #include <string>
 #include <vector>
@@ -77,4 +79,32 @@ PT_TEST(cpp, comparisons) {
     PT_EXPECT_GE(2u, 2);
     PT_ASSERT_LT(OrderedOnly{1}, OrderedOnly{2});
     PT_EXPECT_LT(std::string("a"), std::string("b"));
+}
+
+template<class T> static T advance_ulps(T value, T toward, unsigned steps) {
+    for (unsigned i = 0; i < steps; ++i) value = std::nextafter(value, toward);
+    return value;
+}
+
+PT_TEST(cpp, float_ulps) {
+    const float fi = std::numeric_limits<float>::infinity();
+    const double di = std::numeric_limits<double>::infinity();
+    const float fs = std::numeric_limits<float>::denorm_min();
+    const double ds = std::numeric_limits<double>::denorm_min();
+    PT_EXPECT_FLOAT_EQ(1.0f, advance_ulps(1.0f, fi, 4));
+    PT_ASSERT_DOUBLE_EQ(1e200, advance_ulps(1e200, di, 4));
+    PT_ASSERT_FLOAT_EQ(-1.0f, advance_ulps(-1.0f, -fi, 4));
+    PT_EXPECT_DOUBLE_EQ(-1.0, advance_ulps(-1.0, -di, 4));
+    PT_EXPECT_FLOAT_EQ(-0.0f, 0.0f);
+    PT_EXPECT_DOUBLE_EQ(0.0, -0.0);
+    PT_EXPECT_FLOAT_EQ(-2 * fs, 2 * fs);
+    PT_EXPECT_DOUBLE_EQ(-2 * ds, 2 * ds);
+    PT_EXPECT_FLOAT_EQ(fi, advance_ulps(fi, 0.0f, 4));
+    PT_EXPECT_DOUBLE_EQ(-di, advance_ulps(-di, 0.0, 4));
+    PT_EXPECT_FLOAT_EQ(fi, fi);
+    PT_EXPECT_DOUBLE_EQ(-di, -di);
+    int calls = 0;
+    const auto actual = [&] { ++calls; return 1.0; };
+    PT_EXPECT_DOUBLE_EQ(1.0, actual());
+    PT_EXPECT_EQ_INT(1, calls);
 }

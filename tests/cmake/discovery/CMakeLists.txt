@@ -1,0 +1,13 @@
+cmake_minimum_required(VERSION 3.16)
+project(platest_discovery_probe LANGUAGES C)
+enable_testing()
+set(PLATEST_BUILD_TESTS OFF CACHE BOOL "")
+add_subdirectory("${platest_source}" platest EXCLUDE_FROM_ALL)
+
+add_executable(backend_a case.c)
+add_executable(backend_b case.c)
+target_compile_definitions(backend_b PRIVATE SHOULD_SKIP)
+target_link_libraries(backend_a PRIVATE platest::main)
+target_link_libraries(backend_b PRIVATE platest::main)
+platest_discover_tests(backend_a TEST_PREFIX "a." XML_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/junit")
+platest_discover_tests(backend_b TEST_PREFIX "b." XML_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/junit")

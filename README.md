@@ -5,6 +5,8 @@ C++ 接口要求 C++11 和异常支持。核心库仅依赖 C 标准库，纯 C 
 
 当前版本：0.3.0。已实现自动注册、断言、fixture、筛选、跳过、JUnit XML 和 CMake 安装包。
 
+迁移 GoogleTest 用例时，可参考[迁移指南](docs/migrating-from-googletest.md)。
+
 ## 快速开始
 
 将仓库作为子目录引入：
@@ -214,16 +216,38 @@ fixture 名和测试名应为简单标识符；命名空间中的 fixture 可先
 JUnit 的失败数量按用例计数，每次断言失败单独记录一个 `<failure>`。已失败的用例随后调用 `PT_SKIP`，仍按失败处理。
 报告路径的父目录必须已经存在，文件会被覆盖；失败信息中的文本应为 UTF-8。
 
+## 浮点和参数化测试
+
+`PT_EXPECT_FLOAT_EQ`、`PT_EXPECT_DOUBLE_EQ` 及其 `ASSERT` 变体按 4 ULP 比较，
+适合替换 GoogleTest 对应断言。绝对容差仍可使用 `PT_EXPECT_NEAR`。
+
+C++ 可用 `platest::TestWithParam<T>`、`PT_TEST_P` 和 `PT_INSTANTIATE_TEST`
+定义具名实例。实例会被 `platest_discover_tests` 注册为可单独运行的 CTest 项。
+
 ## HTML 报告
 
 ```sh
 ./my_tests --pt_html=report.html
-./my_tests '--pt_filter=math.*' --pt_html=report.html --pt_junit=results.xml
+./my_tests --pt_html=report.html --pt_junit=results.xml \
+  '--pt_report_title=My project' "--pt_source_root=$PWD"
 ```
 
-在浏览器打开 `report.html` 即可查看本次运行的统计、用例耗时、跳过原因和可展开的失败详情。报告是可离线打开的单文件。C API 可调用 `pt_run_with_html(&options, "report.html", &result)`。同时输出两种格式时，请指定不同的文件。
+报告可以离线打开。失败摘要排在前面，完整诊断和其余套件可按需展开。`--pt_source_root` 将该目录下的诊断位置显示为相对路径。C API 可调用 `pt_run_with_html(&options, "report.html", &result)`。HTML 和 JUnit 指向同一文件时返回 `2`，保留已有报告。Windows 默认入口支持 Unicode 路径，自定义入口可用 `pt_run_all_w`。窄字符 C API 使用 UTF-8 路径。
 
-HTML 汇总当前测试进程的结果。使用 CTest 逐用例运行时，如需生成一份 HTML，请直接运行测试可执行文件并指定 `--pt_html`。
+使用 CMake 3.21+ 并开启 `PLATEST_BUILD_TESTS` 后，可以运行完整自测并生成 `build/ctest-results.html`。
+
+```sh
+cmake --build build --target platest_self_test_html --parallel 1
+```
+
+其他项目可以开启 `PLATEST_BUILD_CTEST_REPORT` 构建并安装转换工具。先让 CTest 导出本次结果，再生成 HTML。CTest 返回非零时也可以转换已生成的 XML。
+
+```sh
+ctest --test-dir build --parallel 1 --output-junit "$PWD/ctest-results.xml"
+platest_ctest_html ctest-results.xml report.html "My project"
+```
+
+汇总包含安装检查、超时、崩溃及其他 CTest 条目。转换工具的退出码表示报告是否生成成功，请使用 CTest 的退出码判断测试结果。
 
 ## 按用例接入 CTest
 
@@ -237,9 +261,11 @@ platest_discover_tests(my_tests
 
 安装包和 `add_subdirectory` 都提供此函数。CTest 在运行/列出测试时调用 `--pt_list_tests`，每个用例单独启动进程，并把筛选参数传给运行器。可通过 `ctest -R` 筛选、`--rerun-failed` 重跑；`TIMEOUT` 由 CTest 执行，崩溃不会阻止其他用例运行。每个用例需独立，不能依赖另一用例留下的全局状态。
 
-`EXTRA_ARGS` 传递自定义入口参数；`PROPERTIES` 传递 CTest 属性，例如 `RESOURCE_LOCK` 防止文件夹具并发冲突。`XML_OUTPUT_DIR` 为每个用例生成独立 XML，避免覆盖。适配器自动传入 `--pt_ctest`，使用专用退出码 `77` 映射 CTest 的 Skipped 状态，不解析终端摘要。
+`EXTRA_ARGS` 传递自定义入口参数；`PROPERTIES` 传递 CTest 属性，例如 `RESOURCE_LOCK` 防止文件夹具并发冲突。`XML_OUTPUT_DIR` 下的文件名形如 `suite.name-<id>.xml`，标识包含目标、配置和 CTest 前缀。多个目标可共用报告目录。适配器自动传入 `--pt_ctest`，使用专用退出码 `77` 映射 CTest 的 Skipped 状态，不解析终端摘要。
 只有单个匹配用例正常跳过且报告写入成功时才返回 `77`；JUnit 写入失败仍返回 `2`，CTest 将其视为失败。
 直接运行且未指定 `--pt_ctest` 时，跳过仍返回 `0`；`pt_run()` 的状态约定不变。
+
+未构建的目标登记为 `<前缀><目标>.not_built`。选择该项时会提示构建哪个目标，例如用 `ctest -R '^b[.]'` 选中 B。只选择已构建目标的前缀即可直接运行其已发现的用例。
 
 支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。请在 `EXTRA_ARGS` 中只传入自定义入口参数。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
 

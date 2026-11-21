@@ -1,3 +1,4 @@
+#include <cmath>
 #include <platest/platest.hpp>
 #include <cstdio>
 #include <limits>
@@ -134,3 +135,36 @@ PT_TEST(compare, le) { PT_EXPECT_LE(3, 2); }
 PT_TEST(compare, gt) { PT_EXPECT_GT(-1, UINTMAX_MAX); }
 PT_TEST(compare, ge) { PT_EXPECT_GE(2, 3); }
 PT_TEST(compare, fatal) { PT_ASSERT_LT(2, 1); std::puts("UNREACHABLE"); }
+
+PT_TEST(ulp, float_five) {
+    float actual = 1.0f;
+    for (int i = 0; i < 5; ++i) actual = std::nextafter(actual, 2.0f);
+    PT_EXPECT_FLOAT_EQ(1.0f, actual);
+    std::puts("CONTINUED");
+}
+PT_TEST(ulp, double_five) {
+    double actual = -1e200;
+    for (int i = 0; i < 5; ++i) actual = std::nextafter(actual, 0.0);
+    PT_ASSERT_DOUBLE_EQ(-1e200, actual);
+    std::puts("UNREACHABLE");
+}
+PT_TEST(ulp, boundaries) {
+    const float fs = std::numeric_limits<float>::denorm_min();
+    const double ds = std::numeric_limits<double>::denorm_min();
+    const float fi = std::numeric_limits<float>::infinity();
+    const double di = std::numeric_limits<double>::infinity();
+    float far_float = fi;
+    double far_double = -di;
+    for (int i = 0; i < 5; ++i) {
+        far_float = std::nextafter(far_float, 0.0f);
+        far_double = std::nextafter(far_double, 0.0);
+    }
+    PT_EXPECT_FLOAT_EQ(-2 * fs, 3 * fs);
+    PT_EXPECT_DOUBLE_EQ(-2 * ds, 3 * ds);
+    PT_EXPECT_FLOAT_EQ(fi, far_float);
+    PT_EXPECT_DOUBLE_EQ(-di, far_double);
+    PT_EXPECT_FLOAT_EQ(-fi, fi);
+    PT_EXPECT_DOUBLE_EQ(0.0, std::numeric_limits<double>::quiet_NaN());
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    PT_EXPECT_FLOAT_EQ(nan, nan);
+}

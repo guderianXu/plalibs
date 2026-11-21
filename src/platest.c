@@ -2,9 +2,12 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <platest/platest.h>
+#include "report_html.h"
+#include "windows_args.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <float.h>
 #include <inttypes.h>
 #include <time.h>
 #if defined(_WIN32)
@@ -28,7 +31,9 @@ static int skipped;
 static char skip_reason[1024];
 static int infrastructure_error;
 static FILE *xml;
-static FILE *html;
+static pt_html_report html;
+static const pt_test_spec *html_case;
+static const char *html_source_root;
 
 typedef struct pt_context_node {
     struct pt_context_node *previous;
@@ -140,30 +145,41 @@ void pt_register(pt_test *test) {
     (void)register_definition(test, &definition);
 }
 
-static void escape_markup(FILE *out, const char *value) {
-    const unsigned char *p = (const unsigned char *)(value ? value : "(null)");
-    for (; *p; ++p) {
-        switch (*p) {
-        case '&': fputs("&amp;", out); break;
-        case '<': fputs("&lt;", out); break;
-        case '>': fputs("&gt;", out); break;
-        case '"': fputs("&quot;", out); break;
-        case '\'': fputs("&apos;", out); break;
-        default:
-            if (*p < 32 && *p != '\n' && *p != '\r' && *p != '\t') fputc('?', out);
-            else fputc(*p, out);
-        }
-    }
+static int path_separator(char c) {
+#ifdef _WIN32
+    if (c == '\\') return 1;
+#endif
+    return c == '/';
 }
 
-static void write_diagnostic(FILE *out, const char *file, int line, const char *message) {
+static const char *report_path(const char *file, const char *root) {
+    size_t length, i;
+    if (!file || !root || !*root) return file;
+    length = strlen(root);
+    while (length > 0 && path_separator(root[length - 1])) --length;
+    for (i = 0; i < length && file[i]; ++i) {
+        char a = file[i], b = root[i];
+#ifdef _WIN32
+        if (path_separator(a) && path_separator(b)) continue;
+        if (i == 0 && file[1] == ':' && root[1] == ':') {
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+        }
+#endif
+        if (a != b) return file;
+    }
+    if (i == length && path_separator(file[length]) && file[length + 1]) return file + length + 1;
+    return file;
+}
+
+static void write_diagnostic(FILE *out, const char *file, int line, const char *message, const char *root) {
     const pt_context_node *context;
-    escape_markup(out, file);
+    escape_markup(out, report_path(file, root));
     fprintf(out, ":%d: ", line);
     escape_markup(out, message);
     for (context = contexts; context; context = context->previous) {
         fputs("\n  context ", out);
-        escape_markup(out, context->file);
+        escape_markup(out, report_path(context->file, root));
         fprintf(out, ":%d: ", context->line);
         escape_markup(out, context->message);
     }
@@ -182,14 +198,14 @@ void pt_fail(const char *file, int line, const char *message) {
         printf("  context %s:%d: %s\n", context->file, context->line, context->message);
     if (xml) {
         fputs("<failure message=\"assertion failed\">", xml);
-        write_diagnostic(xml, file, line, message);
+        write_diagnostic(xml, file, line, message, NULL);
         fputs("</failure>\n", xml);
     }
-    if (html) {
-        if (failures == 1) fputs("<details><summary>Failure details</summary>", html);
-        fputs("<pre>", html);
-        write_diagnostic(html, file, line, message);
-        fputs("</pre>", html);
+    if (html_case) {
+        if (failures == 1) pt_html_failure_begin(&html, html_case->suite, html_case->name, message, 1);
+        fputs("<pre>", html.failures);
+        write_diagnostic(html.failures, file, line, message, html_source_root);
+        fputs("</pre>", html.failures);
     }
 }
 
@@ -269,6 +285,60 @@ int pt_check_near(double expected, double actual, double tolerance,
     return 0;
 }
 
+/* IEEE-754 sign/magnitude encodings are consecutive within each sign.
+ * Collapse the two zeros before measuring across signs. */
+static int check_ulps(double expected, double actual, uint64_t left, uint64_t right,
+                      uint64_t sign_bit, uint64_t infinity, int precision,
+                      const char *expr, const char *file, int line) {
+    const uint64_t a = left & (sign_bit - 1), b = right & (sign_bit - 1);
+    const unsigned limit = 4;
+    char distance[32], message[1024];
+    if (a > infinity || b > infinity) {
+        strcpy(distance, "undefined (NaN)");
+    } else {
+        uint64_t difference = ((left ^ right) & sign_bit) ? a + b : a >= b ? a - b : b - a;
+        if (difference <= limit) return 1;
+        snprintf(distance, sizeof(distance), "%" PRIu64, difference);
+    }
+    snprintf(message, sizeof(message),
+             "%s\n  expected: %.*g\n    actual: %.*g\n  ULP distance: %s\n  allowed ULP distance: %u",
+             expr, precision, expected, precision, actual, distance, limit);
+    pt_fail(file, line, message);
+    return 0;
+}
+
+int pt_check_float(float expected, float actual, const char *expr, const char *file, int line) {
+    uint32_t a, b, layout;
+    const float one = 1.0f;
+    if (FLT_RADIX == 2 && FLT_MANT_DIG == 24 && FLT_MAX_EXP == 128 && sizeof(expected) == sizeof(a)) {
+        memcpy(&layout, &one, sizeof(layout));
+        if (layout == UINT32_C(0x3f800000)) {
+            memcpy(&a, &expected, sizeof(a));
+            memcpy(&b, &actual, sizeof(b));
+            return check_ulps(expected, actual, a, b, UINT32_C(0x80000000), UINT32_C(0x7f800000),
+                              9, expr, file, line);
+        }
+    }
+    pt_fail(file, line, "4-ULP float comparison requires IEEE-754 binary32");
+    return 0;
+}
+
+int pt_check_double(double expected, double actual, const char *expr, const char *file, int line) {
+    uint64_t a, b, layout;
+    const double one = 1.0;
+    if (FLT_RADIX == 2 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024 && sizeof(expected) == sizeof(a)) {
+        memcpy(&layout, &one, sizeof(layout));
+        if (layout == UINT64_C(0x3ff0000000000000)) {
+            memcpy(&a, &expected, sizeof(a));
+            memcpy(&b, &actual, sizeof(b));
+            return check_ulps(expected, actual, a, b, UINT64_C(0x8000000000000000),
+                              UINT64_C(0x7ff0000000000000), 17, expr, file, line);
+        }
+    }
+    pt_fail(file, line, "4-ULP double comparison requires IEEE-754 binary64");
+    return 0;
+}
+
 /* Iterative glob matching, with bounded stack usage even for adversarial patterns. */
 static int matches(const char *pattern, const char *value) {
     const char *star = NULL, *retry = NULL;
@@ -310,16 +380,6 @@ static double elapsed_ms(double start) {
     return elapsed > 0 ? elapsed * 1000 : 0;
 }
 
-static int copy_spool(FILE *output, FILE *spool) {
-    char buffer[4096];
-    size_t count;
-    if (fflush(spool) != 0 || fseek(spool, 0, SEEK_SET) != 0) return 0;
-    while ((count = fread(buffer, 1, sizeof(buffer), spool)) != 0) {
-        if (fwrite(buffer, 1, count, output) != count) return 0;
-    }
-    return !ferror(spool);
-}
-
 static void write_junit_header(FILE *out, const pt_run_result *stats) {
     fprintf(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
             "<testsuites tests=\"%zu\" failures=\"%zu\" skipped=\"%zu\">\n"
@@ -327,74 +387,43 @@ static void write_junit_header(FILE *out, const pt_run_result *stats) {
             stats->selected, stats->failed, stats->skipped, stats->selected, stats->failed, stats->skipped);
 }
 
-static void write_html_header(FILE *out, const pt_run_result *stats, const char *filter,
-                              time_t started_at, double duration) {
-    char timestamp[40] = "";
-    struct tm *utc = started_at == (time_t)-1 ? NULL : gmtime(&started_at);
-    fputs("<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-          "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-          "<title>platest test report</title>\n<style>\n"
-          ":root{color-scheme:light;font:16px/1.5 system-ui,sans-serif;color:#222b38;background:#fff}"
-          "main{max-width:64rem;margin:3rem auto;padding:0 1.25rem}"
-          "h1{margin:0;font-size:1.8rem;letter-spacing:-.025em}"
-          ".meta{color:#4f5d70;margin:.4rem 0 1.75rem;overflow-wrap:anywhere}"
-          "dl{display:flex;flex-wrap:wrap;gap:.75rem 2rem;margin:0 0 1.5rem}"
-          "dt{color:#4f5d70;font-size:.875rem}dd{margin:0;font-size:1.25rem;font-weight:600}"
-          "table{width:100%;border-collapse:collapse;text-align:left}"
-          "th,td{padding:.65rem .75rem;border-bottom:1px solid #dce2e9;vertical-align:top}"
-          "th{background:#f4f6f8;font-size:.875rem}td:first-child{width:100%;overflow-wrap:anywhere}"
-          ".number,td:last-child{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}"
-          ".status{white-space:nowrap;font-weight:600}.passed{color:#186743}"
-          ".failed{color:#a22838}.skipped{color:#69511a}"
-          "details,.reason{margin-top:.35rem;color:#4f5d70;font-size:.875rem}"
-          "summary{cursor:pointer;width:fit-content}"
-          "pre{margin:.5rem 0;white-space:pre-wrap;overflow-wrap:anywhere}"
-          "@media(max-width:38rem){main{margin:1.5rem auto}th,td{padding:.5rem .35rem}}"
-          "\n</style></head><body><main><h1>Test report</h1>\n"
-          "<p class=\"meta\">platest " PT_VERSION, out);
-    if (utc && strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S UTC", utc))
-        fprintf(out, " &middot; %s", timestamp);
-    if (strcmp(filter, "*") != 0) {
-        fputs(" &middot; Filter <code>", out);
-        escape_markup(out, filter);
-        fputs("</code>", out);
-    }
-    fprintf(out, "</p>\n<dl><div><dt>Tests</dt><dd>%zu</dd></div>"
-                 "<div><dt>Passed</dt><dd>%zu</dd></div><div><dt>Failed</dt><dd>%zu</dd></div>"
-                 "<div><dt>Skipped</dt><dd>%zu</dd></div><div><dt>Duration</dt><dd>%.3f ms</dd></div></dl>\n",
-            stats->selected, stats->passed, stats->failed, stats->skipped, duration);
-    if (stats->status == 2)
-        fputs(stats->selected ? "<p class=\"failed\">Run error</p>\n" : "<p>No tests matched</p>\n", out);
-    fputs("<table><thead><tr><th scope=\"col\">Test</th><th scope=\"col\">Status</th>"
-          "<th scope=\"col\" class=\"number\">Duration</th></tr></thead><tbody>\n", out);
-}
-
-static void finish_report(FILE *spool, const char *path, const pt_run_result *stats,
-                          const char *html_filter, time_t started_at, double duration) {
-    FILE *out = fopen(path, "wb");
+static int write_junit(const char *path, const pt_run_result *stats) {
+    FILE *out = pt_open_path(path, "wb");
     int ok = 0;
     if (out) {
-        if (html_filter) write_html_header(out, stats, html_filter, started_at, duration);
-        else write_junit_header(out, stats);
-        ok = copy_spool(out, spool);
-        fputs(html_filter ? "</tbody></table></main></body></html>\n" : "</testsuite>\n</testsuites>\n", out);
+        write_junit_header(out, stats);
+        ok = copy_spool(out, xml);
+        fputs("</testsuite>\n</testsuites>\n", out);
         if (ferror(out)) ok = 0;
         if (fclose(out) != 0) ok = 0;
     }
-    if (fclose(spool) != 0) ok = 0;
-    if (!ok) {
-        fprintf(stderr, "platest: cannot write report: %s\n", path);
-        infrastructure_error = 1;
-    }
+    if (fclose(xml) != 0) ok = 0;
+    xml = NULL;
+    return ok;
 }
 
-int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_run_result *result) {
+static int validate_report_paths(const char *junit_path, const char *html_path) {
+    pt_path_relation relation;
+    if (!junit_path || !html_path) return 1;
+    relation = pt_compare_paths(junit_path, html_path);
+    if (relation == PT_PATH_DISTINCT) return 1;
+    fprintf(stderr, "platest: %s (JUnit: %s, HTML: %s)\n",
+            relation == PT_PATH_SAME ? "HTML and JUnit must target different files"
+                                     : "cannot verify that HTML and JUnit target different files",
+            junit_path, html_path);
+    return 0;
+}
+
+static int run_tests(const pt_run_options *options, const char *html_path,
+                     const char *title, const char *source_root, pt_run_result *result) {
     const pt_run_options defaults = PT_RUN_OPTIONS_INIT;
     pt_run_result stats = {0, 0, 0, 0, 0, 0, 2};
     const char *filter;
     pt_registry_entry *entry;
-    time_t started_at = (time_t)-1;
-    double run_start = 0, duration = 0;
+    pt_html_summary summary = {0};
+    char timestamp[40] = "";
+    double run_start = 0;
+    int junit_written = 0;
     stats.registered = registered_count;
     if (result) *result = stats;
     if (running) {
@@ -404,12 +433,11 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
     if (!options) options = &defaults;
     if ((options->list_only != 0 && options->list_only != 1) ||
         (options->junit_path && !*options->junit_path) ||
-        (html_path && !*html_path) ||
-        (!options->list_only && options->junit_path && html_path &&
-         strcmp(options->junit_path, html_path) == 0)) {
+        (html_path && !*html_path)) {
         fprintf(stderr, "platest: invalid run options\n");
         return 2;
     }
+    if (!options->list_only && !validate_report_paths(options->junit_path, html_path)) return 2;
     filter = options->filter ? options->filter : "*";
     infrastructure_error = 0;
     if (registration_error) return 2;
@@ -418,20 +446,24 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
         if (!xml) { fprintf(stderr, "platest: cannot create report spool\n"); return 2; }
     }
     if (html_path && !options->list_only) {
-        html = tmpfile();
-        if (!html) {
+        time_t started_at;
+        struct tm *utc;
+        if (!pt_html_open(&html)) {
             if (xml) fclose(xml);
             xml = NULL;
             fprintf(stderr, "platest: cannot create HTML report spool\n");
             return 2;
         }
         started_at = time(NULL);
+        utc = started_at == (time_t)-1 ? NULL : gmtime(&started_at);
+        if (utc && !strftime(timestamp, sizeof(timestamp), "%Y-%m-%d %H:%M:%S UTC", utc))
+            timestamp[0] = '\0';
+        html_source_root = source_root;
         run_start = now_seconds();
     }
     for (entry = registry; entry; entry = entry->next) {
         const pt_test_spec *test = &entry->test;
         double case_start = 0, case_duration = 0;
-        const char *status;
         if (!selected(test, filter)) continue;
         ++stats.selected;
         if (options->list_only) { printf("%s.%s\n", test->suite, test->name); continue; }
@@ -442,18 +474,15 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
             fputs("<testcase classname=\"", xml); escape_markup(xml, test->suite);
             fputs("\" name=\"", xml); escape_markup(xml, test->name); fputs("\">\n", xml);
         }
-        if (html) {
-            fputs("<tr><td>", html);
-            escape_markup(html, test->suite);
-            fputc('.', html);
-            escape_markup(html, test->name);
+        if (html.failures) {
+            html_case = test;
             case_start = now_seconds();
         }
         running = 1;
         if (test->setup) test->setup();
         if (!failures && !skipped) test->run();
         if (test->teardown) test->teardown();
-        if (html) case_duration = elapsed_ms(case_start);
+        if (html_case) case_duration = elapsed_ms(case_start);
         pt_restore_context(0);
         running = 0;
         if (xml) {
@@ -464,16 +493,11 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
             }
             fputs("</testcase>\n", xml);
         }
-        status = failures ? "Failed" : skipped ? "Skipped" : "Passed";
-        if (html) {
-            if (failures) fputs("</details>", html);
-            else if (skipped) {
-                fputs("<div class=\"reason\">", html);
-                escape_markup(html, skip_reason);
-                fputs("</div>", html);
-            }
-            fprintf(html, "</td><td class=\"status %s\">%s</td><td>%.3f ms</td></tr>\n",
-                    failures ? "failed" : skipped ? "skipped" : "passed", status, case_duration);
+        if (html_case) {
+            if (failures) pt_html_failure_end(&html, case_duration);
+            else pt_html_case(&html, test->suite, test->name, skipped ? "Skipped" : "Passed",
+                              skipped ? skip_reason : NULL, case_duration);
+            html_case = NULL;
         }
         stats.assertion_failures += failures;
         if (failures) ++stats.failed;
@@ -482,31 +506,70 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
         printf("[ %s ] %s.%s\n", failures ? "  FAILED" : skipped ? " SKIPPED" : "      OK",
                test->suite, test->name);
     }
-    if (html) duration = elapsed_ms(run_start);
+    if (html.failures) summary.duration_ms = elapsed_ms(run_start);
     if (!options->list_only) printf("[ SUMMARY  ] %zu tests, %zu passed, %zu failed, %zu skipped\n",
                                    stats.selected, stats.passed, stats.failed, stats.skipped);
-    if (xml) {
-        finish_report(xml, options->junit_path, &stats, NULL, (time_t)-1, 0);
+    /* A fixture may have changed the current directory or filesystem. */
+    if (xml && html.failures && !validate_report_paths(options->junit_path, html_path)) {
+        fclose(xml);
         xml = NULL;
+        pt_html_close(&html);
+        html_source_root = NULL;
+        if (result) *result = stats;
+        return 2;
+    }
+    if (xml) {
+        junit_written = write_junit(options->junit_path, &stats);
+        if (!junit_written) {
+            fprintf(stderr, "platest: cannot write report: %s\n", options->junit_path);
+            infrastructure_error = 1;
+            summary.error = "Could not write JUnit report";
+            summary.error_path = options->junit_path;
+        }
+    }
+    /* On filesystems with case folding or aliases, creating the JUnit file
+     * can make a previously absent alias visible to the identity check. */
+    if (html.failures && junit_written &&
+        !validate_report_paths(options->junit_path, html_path)) {
+        pt_html_close(&html);
+        html_source_root = NULL;
+        infrastructure_error = 1;
     }
     if (!stats.selected) fprintf(stderr, "platest: no tests matched\n");
     stats.status = registration_error || infrastructure_error || !stats.selected ? 2 : stats.failed ? 1 : 0;
-    if (html) {
-        finish_report(html, html_path, &stats, filter, started_at, duration);
-        html = NULL;
-        if (infrastructure_error) stats.status = 2;
+    if (html.failures) {
+        int written;
+        summary.title = title;
+        summary.origin = "platest " PT_VERSION;
+        summary.timestamp = timestamp;
+        summary.filter = filter;
+        summary.passed = stats.passed;
+        summary.failed = stats.failed;
+        summary.skipped = stats.skipped;
+        if (!summary.error && registration_error) summary.error = "Invalid registration during execution";
+        if (!summary.error && infrastructure_error) summary.error = "Could not record test results";
+        written = pt_html_write(&html, html_path, &summary);
+        if (!pt_html_close(&html) || !written) {
+            fprintf(stderr, "platest: cannot write report: %s\n", html_path);
+            stats.status = 2;
+        }
+        html_source_root = NULL;
     }
     if (result) *result = stats;
     return stats.status;
 }
 
+int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_run_result *result) {
+    return run_tests(options, html_path, "Test report", NULL, result);
+}
+
 int pt_run(const pt_run_options *options, pt_run_result *result) {
-    return pt_run_with_html(options, NULL, result);
+    return run_tests(options, NULL, NULL, NULL, result);
 }
 
 int pt_run_all(int argc, char **argv) {
     pt_run_options options = PT_RUN_OPTIONS_INIT;
-    const char *html_path = NULL;
+    const char *html_path = NULL, *title = NULL, *source_root = NULL;
     int i, ctest_mode = 0, status;
     pt_run_result result;
     if (running) {
@@ -522,12 +585,16 @@ int pt_run_all(int argc, char **argv) {
         if (!strncmp(argv[i], "--pt_filter=", 12)) options.filter = argv[i] + 12;
         else if (!strncmp(argv[i], "--pt_junit=", 11) && argv[i][11]) options.junit_path = argv[i] + 11;
         else if (!strncmp(argv[i], "--pt_html=", 10) && argv[i][10]) html_path = argv[i] + 10;
+        else if (!strncmp(argv[i], "--pt_report_title=", 18) && argv[i][18]) title = argv[i] + 18;
+        else if (!strncmp(argv[i], "--pt_source_root=", 17) && argv[i][17]) source_root = argv[i] + 17;
         else if (!strcmp(argv[i], "--pt_list_tests")) options.list_only = 1;
         else if (!strcmp(argv[i], "--pt_ctest")) ctest_mode = 1;
         else if (!strcmp(argv[i], "--help")) {
             puts("platest " PT_VERSION "\n  --pt_filter=GLOB  Match suite.name (* and ?)\n"
                  "  --pt_list_tests   List matching tests\n  --pt_junit=PATH   Write JUnit XML\n"
                  "  --pt_html=PATH    Write an HTML test report\n"
+                 "  --pt_report_title=NAME  Set the HTML heading\n"
+                 "  --pt_source_root=PATH   Shorten HTML diagnostic paths under PATH\n"
                  "  --pt_ctest        Return 77 for one successfully skipped test");
             return 0;
         } else {
@@ -535,10 +602,22 @@ int pt_run_all(int argc, char **argv) {
             return 2;
         }
     }
-    status = pt_run_with_html(&options, html_path, &result);
+    if (!title) {
+        const char *p;
+        title = argv[0];
+        for (p = argv[0]; *p; ++p) if (*p == '/' || *p == '\\') title = p + 1;
+        if (!*title) title = "Test report";
+    }
+    status = run_tests(&options, html_path, title, source_root, &result);
     /* Only the final successful result may become a CTest skip. In particular,
      * report failures must retain status 2 even when the body called PT_SKIP. */
     if (ctest_mode && status == 0 && !options.list_only &&
         result.selected == 1 && result.skipped == 1) return 77;
     return status;
 }
+
+#ifdef _WIN32
+int pt_run_all_w(int argc, wchar_t **argv) {
+    return pt_with_utf8_args(argc, argv, pt_run_all);
+}
+#endif

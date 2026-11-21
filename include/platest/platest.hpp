@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -193,6 +194,26 @@ public:
     virtual void SetUp() {}
     virtual void TearDown() {}
 };
+
+template<class T> class TestWithParam : public Test {
+    const T *parameter_ = nullptr;
+protected:
+    void pt_bind_parameter(const T &parameter) { parameter_ = &parameter; }
+public:
+    using ParamType = T;
+    const T &GetParam() const {
+        if (!parameter_) throw std::logic_error("GetParam requires SetUp, test body, or TearDown");
+        return *parameter_;
+    }
+};
+
+namespace detail {
+template<class F> void run_fixture(Test &instance, F body, const char *file, int line) {
+    invoke([&] { instance.SetUp(); }, file, line, "SetUp");
+    if (!pt_has_failure() && !pt_is_skipped()) invoke(body, file, line, "test body");
+    invoke([&] { instance.TearDown(); }, file, line, "TearDown");
+}
+} // namespace detail
 } // namespace platest
 
 #define PT_DETAIL_ABORT() throw ::platest::detail::abort_test()
@@ -211,16 +232,37 @@ public:
     public: \
         static void Run() { ::platest::detail::invoke([] { \
             pt_fixture_##fixture##_##n instance; \
-            ::platest::detail::invoke([&] { static_cast<::platest::Test &>(instance).SetUp(); }, __FILE__, __LINE__, "SetUp"); \
-            if (!pt_has_failure() && !pt_is_skipped()) \
-                ::platest::detail::invoke([&] { instance.Body(); }, __FILE__, __LINE__, "test body"); \
-            ::platest::detail::invoke([&] { static_cast<::platest::Test &>(instance).TearDown(); }, __FILE__, __LINE__, "TearDown"); \
+            ::platest::detail::run_fixture(instance, [&] { instance.Body(); }, __FILE__, __LINE__); \
         }, __FILE__, __LINE__, "fixture construction"); } \
     }; \
     static const pt_test_spec PT_DETAIL_DESC(fixture, n) = {#fixture, #n, \
         &pt_fixture_##fixture##_##n::Run, NULL, NULL}; \
     PT_DETAIL_AUTO(fixture, n) \
     void pt_fixture_##fixture##_##n::Body()
+
+/* Define the body before declaring its named instances, in the same source file. */
+#define PT_TEST_P(fixture, n) \
+    class pt_param_##fixture##_##n : public fixture { \
+        void Body(); \
+    public: \
+        static void Run(const ParamType &parameter) { ::platest::detail::invoke([&] { \
+            pt_param_##fixture##_##n instance; \
+            instance.pt_bind_parameter(parameter); \
+            ::platest::detail::run_fixture(instance, [&] { instance.Body(); }, __FILE__, __LINE__); \
+        }, __FILE__, __LINE__, "fixture construction"); } \
+    }; \
+    void pt_param_##fixture##_##n::Body()
+
+#define PT_INSTANTIATE_TEST(fixture, n, instance, ...) \
+    static void pt_instance_##fixture##_##n##_##instance() { \
+        ::platest::detail::invoke([] { \
+            const pt_param_##fixture##_##n::ParamType parameter = __VA_ARGS__; \
+            pt_param_##fixture##_##n::Run(parameter); \
+        }, __FILE__, __LINE__, "parameter initialization"); \
+    } \
+    static const pt_test_spec pt_descriptor_##fixture##_##n##_##instance = \
+        {#fixture, #n "_" #instance, pt_instance_##fixture##_##n##_##instance, NULL, NULL}; \
+    PT_DETAIL_AUTO(fixture, n##_##instance)
 
 #define PT_DETAIL_CPP_COMPARE(op, l, r, symbol) \
     ::platest::detail::compare<::platest::detail::op>((l), (r), #l " " symbol " " #r, __FILE__, __LINE__)

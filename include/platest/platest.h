@@ -59,6 +59,10 @@ int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_ru
 /* CLI wrapper: --pt_ctest additionally returns 77 for one successfully skipped
  * test, after all report I/O succeeds. pt_run() always uses statuses 0/1/2. */
 int pt_run_all(int argc, char **argv);
+#ifdef _WIN32
+/* For custom wmain runners. Narrow report paths in all APIs are UTF-8. */
+int pt_run_all_w(int argc, wchar_t **argv);
+#endif
 void pt_fail(const char *file, int line, const char *message);
 void pt_skip(const char *file, int line, const char *reason);
 /* Context strings are copied. Restore the saved depth when leaving a scope. */
@@ -84,6 +88,8 @@ int pt_check_str(const char *expected, const char *actual, const char *expr,
                  const char *file, int line);
 int pt_check_near(double expected, double actual, double tolerance,
                   const char *expr, const char *file, int line);
+int pt_check_float(float expected, float actual, const char *expr, const char *file, int line);
+int pt_check_double(double expected, double actual, const char *expr, const char *file, int line);
 
 #ifdef __cplusplus
 }
@@ -208,6 +214,16 @@ int pt_check_near(double expected, double actual, double tolerance,
 #define PT_EXPECT_NEAR(e, a, t) ((void)pt_check_near((e), (a), (t), #e " ~= " #a, __FILE__, __LINE__))
 #define PT_ASSERT_NEAR(e, a, t) do { \
     if (!pt_check_near((e), (a), (t), #e " ~= " #a, __FILE__, __LINE__)) { PT_DETAIL_ABORT(); } \
+} while (0)
+#define PT_DETAIL_FLOAT_CHECK(kind, e, a) \
+    pt_check_##kind((e), (a), #e " ~= " #a, __FILE__, __LINE__)
+#define PT_EXPECT_FLOAT_EQ(e, a) ((void)PT_DETAIL_FLOAT_CHECK(float, e, a))
+#define PT_ASSERT_FLOAT_EQ(e, a) do { \
+    if (!PT_DETAIL_FLOAT_CHECK(float, e, a)) { PT_DETAIL_ABORT(); } \
+} while (0)
+#define PT_EXPECT_DOUBLE_EQ(e, a) ((void)PT_DETAIL_FLOAT_CHECK(double, e, a))
+#define PT_ASSERT_DOUBLE_EQ(e, a) do { \
+    if (!PT_DETAIL_FLOAT_CHECK(double, e, a)) { PT_DETAIL_ABORT(); } \
 } while (0)
 #define PT_FAIL(message) do { pt_fail(__FILE__, __LINE__, (message)); PT_DETAIL_ABORT(); } while (0)
 #define PT_SKIP(reason) do { pt_skip(__FILE__, __LINE__, (reason)); PT_DETAIL_ABORT(); } while (0)

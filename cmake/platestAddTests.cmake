@@ -1,6 +1,15 @@
 # Executed by CTest. The generated configuration supplies the pt_* variables.
+if(DEFINED pt_missing_executable)
+    message(FATAL_ERROR
+        "platest executable has not been built: ${pt_missing_executable}. Build target '${pt_missing_target}'.")
+endif()
 if(NOT EXISTS "${pt_executable}")
-    message(FATAL_ERROR "platest executable has not been built: ${pt_executable}")
+    # Discovery runs before -R/-E filtering. Defer this error to a test
+    # so missing targets outside the filter do not abort the entire run.
+    add_test("${pt_prefix}${pt_target}.not_built" "${pt_cmake}"
+        "-Dpt_missing_executable=${pt_executable}" "-Dpt_missing_target=${pt_target}"
+        -P "${CMAKE_CURRENT_LIST_FILE}")
+    return()
 endif()
 execute_process(COMMAND ${pt_emulator} "${pt_executable}" --pt_list_tests ${pt_extra_args}
     WORKING_DIRECTORY "${pt_working_dir}"
@@ -25,7 +34,9 @@ foreach(test IN LISTS discovered_tests)
     endif()
     set(arguments "--pt_filter=${test}" --pt_ctest ${pt_extra_args})
     if(pt_xml_dir)
-        list(APPEND arguments "--pt_junit=${pt_xml_dir}/${test}.xml")
+        string(SHA256 report_id "${pt_report_namespace}\n${pt_prefix}\n${test}")
+        string(SUBSTRING "${report_id}" 0 16 report_id)
+        list(APPEND arguments "--pt_junit=${pt_xml_dir}/${test}-${report_id}.xml")
     endif()
     add_test("${pt_prefix}${test}" ${pt_emulator} "${pt_executable}" ${arguments})
     set_tests_properties("${pt_prefix}${test}" PROPERTIES

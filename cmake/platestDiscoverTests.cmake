@@ -44,7 +44,8 @@ function(platest_discover_tests target)
     set(discovery_config "${CMAKE_CURRENT_BINARY_DIR}/${target}-platest-$<CONFIG>.cmake")
     # Bracket arguments prevent paths and values from being interpreted as CMake code.
     # Reject the chosen closing delimiter rather than producing an unsafe script.
-    foreach(value IN ITEMS "${module_dir}" "${arg_TEST_PREFIX}" "${arg_WORKING_DIRECTORY}"
+    foreach(value IN ITEMS "${module_dir}" "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}"
+            "${arg_TEST_PREFIX}" "${arg_WORKING_DIRECTORY}"
             "${arg_XML_OUTPUT_DIR}" "${arg_EXTRA_ARGS}" "${arg_PROPERTIES}" "${emulator}")
         string(FIND "${value}" "]==]" delimiter_position)
         if(NOT delimiter_position EQUAL -1)
@@ -53,6 +54,9 @@ function(platest_discover_tests target)
     endforeach()
     file(GENERATE OUTPUT "${discovery_config}" CONTENT
 "set(pt_executable [==[$<TARGET_FILE:${target}>]==])
+set(pt_target [==[${target}]==])
+set(pt_cmake [==[${CMAKE_COMMAND}]==])
+set(pt_report_namespace [==[${CMAKE_CURRENT_BINARY_DIR}/${target}/$<CONFIG>]==])
 set(pt_prefix [==[${arg_TEST_PREFIX}]==])
 set(pt_working_dir [==[${arg_WORKING_DIRECTORY}]==])
 set(pt_xml_dir [==[${arg_XML_OUTPUT_DIR}]==])

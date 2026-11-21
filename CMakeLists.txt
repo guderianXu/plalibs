@@ -5,6 +5,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(cmake/platestDiscoverTests.cmake)
 option(PLATEST_BUILD_TESTS "Build platest's own tests (requires C++11)" OFF)
+option(PLATEST_BUILD_CTEST_REPORT "Build and install the CTest HTML report tool (requires C++11)" OFF)
 option(PLATEST_BUILD_EXAMPLES "Build C and C++ examples" OFF)
 
 add_library(platest STATIC src/platest.c)
@@ -19,9 +20,22 @@ add_library(platest_main STATIC src/main.c)
 add_library(platest::main ALIAS platest_main)
 set_target_properties(platest_main PROPERTIES EXPORT_NAME main)
 target_link_libraries(platest_main PUBLIC platest)
+if(WIN32)
+    target_link_libraries(platest_main PRIVATE shell32)
+endif()
 
-if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES)
+if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES OR PLATEST_BUILD_CTEST_REPORT)
     enable_language(CXX)
+endif()
+if(PLATEST_BUILD_TESTS OR PLATEST_BUILD_CTEST_REPORT)
+    add_executable(platest_ctest_html tools/ctest_html.cpp)
+    target_compile_features(platest_ctest_html PRIVATE cxx_std_11)
+    if(WIN32)
+        target_link_libraries(platest_ctest_html PRIVATE shell32)
+    endif()
+endif()
+if(PLATEST_BUILD_CTEST_REPORT)
+    install(TARGETS platest_ctest_html RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 if(PLATEST_BUILD_EXAMPLES)
     add_executable(platest_example_c examples/basic.c)
@@ -70,7 +84,67 @@ if(PLATEST_BUILD_TESTS)
         "-Dprobes=$<TARGET_FILE:platest_probes>"
         "-Dxml_checker=$<TARGET_FILE:platest_check_xml>"
         "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/behavior-check"
+        "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}"
         -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_behavior.cmake)
+    add_test(NAME platest.ctest_html COMMAND ${CMAKE_COMMAND}
+        "-Drenderer=$<TARGET_FILE:platest_ctest_html>"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/ctest-html-check"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_ctest_html.cmake)
+    add_executable(platest_report_api_probe tests/report_api_probe.c)
+    target_link_libraries(platest_report_api_probe PRIVATE platest::platest)
+    add_test(NAME platest.unicode_reports COMMAND ${CMAKE_COMMAND}
+        "-Drunner=$<TARGET_FILE:platest_test_cpp>"
+        "-Dapi_probe=$<TARGET_FILE:platest_report_api_probe>"
+        "-Drenderer=$<TARGET_FILE:platest_ctest_html>"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/unicode-check"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_unicode_reports.cmake)
+    add_test(NAME platest.report_collision COMMAND ${CMAKE_COMMAND}
+        "-Drunner=$<TARGET_FILE:platest_test_cpp>"
+        "-Drenderer=$<TARGET_FILE:platest_ctest_html>"
+        "-Dwindows=${WIN32}" "-Dunix=${UNIX}"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/report-collision-check"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_report_collision.cmake)
+    add_test(NAME platest.discovery COMMAND ${CMAKE_COMMAND}
+        "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/discovery-check"
+        "-Dctest=${CMAKE_CTEST_COMMAND}"
+        "-Dgenerator=${CMAKE_GENERATOR}"
+        "-Dmake_program=${CMAKE_MAKE_PROGRAM}"
+        "-Dcc=${CMAKE_C_COMPILER}"
+        "-Dxml_checker=$<TARGET_FILE:platest_check_xml>"
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_discovery.cmake)
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.21 AND (UNIX OR WIN32))
+        add_executable(platest_parameter_probe tests/parameter_probe.cpp)
+        target_compile_features(platest_parameter_probe PRIVATE cxx_std_11)
+        target_link_libraries(platest_parameter_probe PRIVATE platest::main)
+        add_executable(platest_ctest_crash_probe tests/ctest_crash_probe.c)
+        target_compile_features(platest_ctest_crash_probe PRIVATE c_std_99)
+        add_test(NAME platest.migration COMMAND ${CMAKE_COMMAND}
+            "-Dsource=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-Dwork=${CMAKE_CURRENT_BINARY_DIR}/migration-check"
+            "-Dctest=${CMAKE_CTEST_COMMAND}"
+            "-Dgenerator=${CMAKE_GENERATOR}"
+            "-Dmake_program=${CMAKE_MAKE_PROGRAM}"
+            "-Dparameter_probe=$<TARGET_FILE:platest_parameter_probe>"
+            "-Dcrash_probe=$<TARGET_FILE:platest_ctest_crash_probe>"
+            "-Drenderer=$<TARGET_FILE:platest_ctest_html>"
+            "-Dxml_checker=$<TARGET_FILE:platest_check_xml>"
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_migration.cmake)
+        set(migration_probes platest_parameter_probe platest_ctest_crash_probe)
+    endif()
+    if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.21)
+        add_custom_target(platest_self_test_html
+            COMMAND ${CMAKE_COMMAND}
+                "-Dctest=${CMAKE_CTEST_COMMAND}"
+                "-Dconfig=$<CONFIG>"
+                "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}"
+                "-Drenderer=$<TARGET_FILE:platest_ctest_html>"
+                "-Dtitle=platest self-tests"
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/platestRunCTestReport.cmake
+            DEPENDS platest_ctest_html platest_check_xml platest_test_c platest_test_c11
+                    platest_test_cpp platest_probes platest_runtime platest_report_api_probe ${migration_probes}
+            USES_TERMINAL VERBATIM)
+    endif()
     if(NOT CMAKE_CONFIGURATION_TYPES)
         add_test(NAME platest.package COMMAND ${CMAKE_COMMAND}
             "-Dbuild=${CMAKE_CURRENT_BINARY_DIR}"
