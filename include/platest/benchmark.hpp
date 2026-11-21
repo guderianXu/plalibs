@@ -1,6 +1,8 @@
 #ifndef PLATEST_BENCHMARK_HPP
 #define PLATEST_BENCHMARK_HPP
 
+#include "platest.hpp"
+
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -23,12 +25,19 @@ struct BenchmarkConfig {
 
 namespace detail {
 struct BenchmarkAccess;
+struct BenchmarkOverrides {
+    bool warmup_batches = false;
+    bool iterations_per_sample = false;
+    bool samples = false;
+};
 void consume_address(const volatile void *value) noexcept;
 }
 
 /** Per-invocation state passed to a benchmark body. Use on the runner thread.
  * Call one measurement method. Setup before that call and scope cleanup after
- * it are outside the timer. Thrown errors fail the case and keep prior samples. */
+ * it are outside the timer. Assertion macros run on the same thread and use
+ * the normal PlaTest diagnostics. Failed validation keeps prior raw samples
+ * for diagnosis and prevents publication of statistics. */
 class BenchmarkState {
 public:
     BenchmarkState(const BenchmarkState &) = delete;
@@ -37,9 +46,20 @@ public:
     /** Inspect the chosen settings without starting a measurement. */
     const BenchmarkConfig &config() const noexcept { return config_; }
 
+    /** Set this case's sampling defaults before measuring. Explicit CLI
+     * settings override the corresponding fields. Throws invalid_argument
+     * for warmups outside 0..1000, iterations outside 1..10000000 or samples
+     * outside 1..10000. Throws logic_error after measurement has started. */
+    void configure(const BenchmarkConfig &defaults);
+
     /** Set report metadata for this invocation, replacing a previous value
      * of the same name. Names must be nonempty. Does not change filtering. */
     void parameter(const std::string &name, const std::string &value);
+
+    /** Record the input identity in the report, including its algorithm or
+     * recipe version. The caller supplies and verifies the fingerprint.
+     * Pass an empty string to clear it. May throw on allocation failure. */
+    void input_fingerprint(const std::string &fingerprint) { input_fingerprint_ = fingerprint; }
 
     /** Set the number of items processed by one operation. Zero omits
      * throughput. A positive value reports items/s based on median time. */
@@ -88,10 +108,12 @@ public:
             double elapsed = 0;
             for (std::size_t i = 0; i < config_.iterations_per_sample; ++i) {
                 prepare();
+                if (pt_has_failure() || pt_is_skipped()) return 0.0;
                 const auto start = Clock::now();
                 operation();
                 elapsed += since(start);
                 verify();
+                if (pt_has_failure() || pt_is_skipped()) return 0.0;
             }
             return elapsed;
         });
@@ -108,18 +130,22 @@ public:
 private:
     friend struct detail::BenchmarkAccess;
     using Clock = std::chrono::steady_clock;
-    explicit BenchmarkState(BenchmarkConfig config) : config_(config) {}
+    BenchmarkState(BenchmarkConfig config, detail::BenchmarkOverrides overrides, std::size_t sample_budget)
+        : config_(config), overrides_(overrides), sample_budget_(sample_budget) {}
+    bool begin_measurement(const char *source);
     static double since(Clock::time_point start) {
         return std::chrono::duration<double, std::nano>(Clock::now() - start).count();
     }
 
     template<class Batch> void run_batches(const char *source, Batch &&batch) {
-        if (source_) throw std::logic_error("Only one measurement is allowed per benchmark");
-        source_ = source;
-        samples_.reserve(config_.samples);
-        for (std::size_t i = 0; i < config_.warmup_batches; ++i) batch();
+        if (!begin_measurement(source)) return;
+        for (std::size_t i = 0; i < config_.warmup_batches; ++i) {
+            batch();
+            if (pt_has_failure() || pt_is_skipped()) return;
+        }
         for (std::size_t i = 0; i < config_.samples; ++i) {
             const double duration = batch();
+            if (pt_has_failure() || pt_is_skipped()) return;
             const double per_iteration = duration / config_.iterations_per_sample;
             if (!std::isfinite(per_iteration) || per_iteration <= 0)
                 throw std::runtime_error("Invalid sample duration. Increase the batch size or check the device clock");
@@ -128,9 +154,12 @@ private:
     }
 
     BenchmarkConfig config_;
+    detail::BenchmarkOverrides overrides_;
+    std::size_t sample_budget_;
     const char *source_ = nullptr;
     std::uint64_t items_ = 0;
     std::map<std::string, std::string> parameters_;
+    std::string input_fingerprint_;
     std::vector<double> samples_;
 };
 

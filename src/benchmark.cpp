@@ -10,6 +10,7 @@
 #include <limits>
 #include <locale>
 #include <sstream>
+#include <thread>
 #include <utility>
 
 namespace platest {
@@ -17,18 +18,39 @@ namespace {
 
 using Registration = detail::BenchmarkRegistration;
 Registration *registry = nullptr;
+constexpr std::size_t max_warmup = 1000;
+constexpr std::size_t max_iterations = 10000000;
+constexpr std::size_t max_samples = 10000;
+constexpr std::size_t max_run_samples = 100000;
+constexpr std::size_t max_diagnostics = 128;
 
 struct Skip {
     std::string reason;
 };
 
+struct SampleBudgetExceeded : std::runtime_error {
+    SampleBudgetExceeded()
+        : std::runtime_error("Benchmark run exceeds 100000 recorded samples. Narrow the filter or reduce samples") {}
+};
+
 enum class Status { Valid, Failed, Skipped };
+
+struct Diagnostic {
+    std::string file;
+    int line;
+    std::string message;
+    bool context;
+};
 
 struct Result {
     std::string name, reason;
+    BenchmarkConfig config;
     const char *clock = nullptr;
     Status status = Status::Failed;
     std::map<std::string, std::string> parameters;
+    std::string input_fingerprint;
+    std::vector<Diagnostic> diagnostics;
+    bool diagnostics_truncated = false;
     std::vector<double> batch_ns;
     std::uint64_t items = 0;
     double median = 0, minimum = 0, maximum = 0, throughput = 0;
@@ -36,6 +58,8 @@ struct Result {
 
 struct Options {
     BenchmarkConfig config;
+    detail::BenchmarkOverrides overrides;
+    std::map<std::string, std::string> metadata;
     const char *filter = "*";
     const char *title = "PlaTest benchmarks";
     const char *html = nullptr;
@@ -86,13 +110,24 @@ Options parse_options(int argc, char **argv) {
         else if (flag_value(arg, "--pt_report_title=", value)) options.title = value;
         else if (flag_value(arg, "--pt_html=", value)) options.html = value;
         else if (flag_value(arg, "--pt_bench_json=", value)) options.json = value;
-        else if (flag_value(arg, "--pt_bench_warmup=", value))
-            options.config.warmup_batches = count_value(value, 0, 1000);
-        else if (flag_value(arg, "--pt_bench_iterations=", value))
-            options.config.iterations_per_sample = count_value(value, 1, 10000000);
-        else if (flag_value(arg, "--pt_bench_samples=", value))
-            options.config.samples = count_value(value, 1, 10000);
-        else throw std::invalid_argument(std::string("Unknown benchmark argument: ") + arg);
+        else if (flag_value(arg, "--pt_bench_warmup=", value)) {
+            options.config.warmup_batches = count_value(value, 0, max_warmup);
+            options.overrides.warmup_batches = true;
+        } else if (flag_value(arg, "--pt_bench_iterations=", value)) {
+            options.config.iterations_per_sample = count_value(value, 1, max_iterations);
+            options.overrides.iterations_per_sample = true;
+        } else if (flag_value(arg, "--pt_bench_samples=", value)) {
+            options.config.samples = count_value(value, 1, max_samples);
+            options.overrides.samples = true;
+        } else if (flag_value(arg, "--pt_bench_meta=", value)) {
+            const auto *separator = std::strchr(value, '=');
+            if (!separator || separator == value || !separator[1])
+                throw std::invalid_argument("Benchmark metadata requires KEY=VALUE");
+            const std::string key(value, separator);
+            if (key.compare(0, 7, "runner.") == 0)
+                throw std::invalid_argument("Benchmark metadata keys starting with runner. are reserved");
+            options.metadata[key] = separator + 1;
+        } else throw std::invalid_argument(std::string("Unknown benchmark argument: ") + arg);
     }
     return options;
 }
@@ -104,9 +139,23 @@ void print_help() {
               "  --pt_bench_warmup=N          Warmup batches, 0..1000 (default 2)\n"
               "  --pt_bench_iterations=N      Operations per batch, 1..10000000 (default 100)\n"
               "  --pt_bench_samples=N         Measured batches, 1..10000 (default 9)\n"
+              "  --pt_bench_meta=KEY=VALUE    Add run metadata to both reports (repeatable)\n"
               "  --pt_html=PATH               Write a native HTML benchmark report\n"
               "  --pt_bench_json=PATH          Write versioned JSON and raw batch durations\n"
               "  --pt_report_title=TITLE      Set the report heading");
+}
+
+void add_runner_metadata(Options &options) {
+    options.metadata["runner.platest_version"] = PT_VERSION;
+    const auto record = [&options](const char *key, const char *value) {
+        if (*value) options.metadata[key] = value;
+    };
+    record("runner.build_config", PLATEST_BENCHMARK_BUILD_CONFIG);
+    record("runner.compiler", PLATEST_BENCHMARK_COMPILER);
+    record("runner.target_system", PLATEST_BENCHMARK_TARGET_SYSTEM);
+    record("runner.target_processor", PLATEST_BENCHMARK_TARGET_PROCESSOR);
+    const auto logical_cpus = std::thread::hardware_concurrency();
+    if (logical_cpus) options.metadata["runner.logical_cpus"] = std::to_string(logical_cpus);
 }
 
 std::vector<const Registration *> select_cases(const char *filter) {
@@ -136,19 +185,40 @@ void json_string(std::ostream &out, const std::string &value) {
     out.put('"');
 }
 
+void json_config(std::ostream &out, const BenchmarkConfig &config) {
+    out << "{\"warmup_batches\":" << config.warmup_batches
+        << ",\"iterations_per_sample\":" << config.iterations_per_sample
+        << ",\"samples\":" << config.samples << '}';
+}
+
+void json_metadata(std::ostream &out, const std::map<std::string, std::string> &metadata) {
+    out.put('{');
+    bool first = true;
+    for (const auto &entry : metadata) {
+        if (!first) out.put(',');
+        first = false;
+        json_string(out, entry.first);
+        out.put(':');
+        json_string(out, entry.second);
+    }
+    out.put('}');
+}
+
 bool write_json(const Options &options, const std::vector<Result> &results, const char *outcome) {
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
-    out << "{\"schema_version\":1,\"mode\":\"benchmark\",\"outcome\":";
+    out << "{\"schema_version\":2,\"mode\":\"benchmark\",\"outcome\":";
     json_string(out, outcome);
     out << ",\"title\":";
     json_string(out, options.title);
     out << ",\"filter\":";
     json_string(out, options.filter);
-    out << ",\"config\":{\"warmup_batches\":" << options.config.warmup_batches
-        << ",\"iterations_per_sample\":" << options.config.iterations_per_sample
-        << ",\"samples\":" << options.config.samples << "},\"benchmarks\":[";
+    out << ",\"config\":";
+    json_config(out, options.config);
+    out << ",\"metadata\":";
+    json_metadata(out, options.metadata);
+    out << ",\"benchmarks\":[";
     bool first = true;
     for (const auto &result : results) {
         if (!first) out << ',';
@@ -159,19 +229,29 @@ bool write_json(const Options &options, const std::vector<Result> &results, cons
         json_string(out, status_text(result.status));
         out << ",\"reason\":";
         json_string(out, result.reason);
+        out << ",\"config\":";
+        json_config(out, result.config);
         out << ",\"clock\":";
         if (result.clock) json_string(out, result.clock);
         else out << "null";
-        out << ",\"parameters\":{";
-        bool first_parameter = true;
-        for (const auto &p : result.parameters) {
-            if (!first_parameter) out << ',';
-            first_parameter = false;
-            json_string(out, p.first);
-            out << ':';
-            json_string(out, p.second);
+        out << ",\"parameters\":";
+        json_metadata(out, result.parameters);
+        out << ",\"input_fingerprint\":";
+        if (result.input_fingerprint.empty()) out << "null";
+        else json_string(out, result.input_fingerprint);
+        out << ",\"diagnostics\":[";
+        bool first_diagnostic = true;
+        for (const auto &diagnostic : result.diagnostics) {
+            if (!first_diagnostic) out.put(',');
+            first_diagnostic = false;
+            out << "{\"file\":";
+            json_string(out, diagnostic.file);
+            out << ",\"line\":" << diagnostic.line << ",\"message\":";
+            json_string(out, diagnostic.message);
+            out << ",\"kind\":\"" << (diagnostic.context ? "context" : "assertion") << "\"}";
         }
-        out << "},\"sample_count\":" << result.batch_ns.size() << ",\"batch_ns\":[";
+        out << "],\"diagnostics_truncated\":" << (result.diagnostics_truncated ? "true" : "false")
+            << ",\"sample_count\":" << result.batch_ns.size() << ",\"batch_ns\":[";
         for (std::size_t i = 0; i < result.batch_ns.size(); ++i) {
             if (i) out << ',';
             out << result.batch_ns[i];
@@ -222,7 +302,25 @@ void html_result(FILE *out, const Result &result) {
     }
     std::fprintf(out, "%zu samples", result.batch_ns.size());
     if (result.clock) std::fprintf(out, " &middot; %s clock", result.clock);
-    std::fputs("</p>", out);
+    std::fprintf(out, " &middot; %zu warmup batches &middot; %zu iterations per sample &middot; %zu requested samples</p>",
+                 result.config.warmup_batches, result.config.iterations_per_sample, result.config.samples);
+    if (!result.input_fingerprint.empty()) {
+        std::fputs("<p>Input fingerprint <code>", out);
+        escape_markup(out, result.input_fingerprint.c_str());
+        std::fputs("</code></p>", out);
+    }
+    if (!result.diagnostics.empty() || result.diagnostics_truncated) {
+        std::fputs("<details open><summary>Validation diagnostics</summary><pre>", out);
+        for (const auto &diagnostic : result.diagnostics) {
+            if (diagnostic.context) std::fputs("  context ", out);
+            escape_markup(out, diagnostic.file.c_str());
+            std::fprintf(out, ":%d: ", diagnostic.line);
+            escape_markup(out, diagnostic.message.c_str());
+            std::fputc('\n', out);
+        }
+        if (result.diagnostics_truncated) std::fputs("Additional diagnostics were omitted.\n", out);
+        std::fputs("</pre></details>", out);
+    }
     if (result.status == Status::Valid) {
         std::fputs("<dl><div><dt>Median (ns/op)</dt><dd>", out);
         html_value(out, result.median);
@@ -239,7 +337,9 @@ void html_result(FILE *out, const Result &result) {
         std::fputs("</dl>", out);
     }
     if (!result.batch_ns.empty()) {
-        std::fputs("<details><summary>Raw samples (ns per batch)</summary><ol>", out);
+        std::fputs(result.status == Status::Valid
+                   ? "<details><summary>Raw samples (ns per batch)</summary><ol>"
+                   : "<details><summary>Unvalidated raw samples (ns per batch)</summary><ol>", out);
         for (const auto sample : result.batch_ns) {
             std::fputs("<li>", out);
             html_value(out, sample);
@@ -270,6 +370,7 @@ bool write_html(const Options &options, const std::vector<Result> &results, cons
                "dd{margin:0;font-size:1.625rem;font-variant-numeric:tabular-nums}"
                ".status{font-weight:650}.failed{color:#a52b43}.valid{color:#07655e}"
                "summary{cursor:pointer}ol{font-variant-numeric:tabular-nums}"
+               "pre{white-space:pre-wrap;overflow-wrap:anywhere}"
                "</style></head><body><main><header><h1>", out);
     escape_markup(out, options.title);
     std::fputs("</h1>", out);
@@ -289,12 +390,20 @@ bool write_html(const Options &options, const std::vector<Result> &results, cons
     }
     std::fprintf(out, "<dl><div><dt>Valid</dt><dd>%zu</dd></div><div><dt>Failed</dt><dd>%zu</dd></div>"
                       "<div><dt>Skipped</dt><dd>%zu</dd></div></dl>"
-                      "<p>%zu warmup batches &middot; %zu iterations per sample &middot; %zu requested samples</p>"
+                      "<p>Run defaults &middot; %zu warmup batches &middot; %zu iterations per sample &middot; %zu requested samples</p>"
                       "<p>Filter <code>",
                  valid, failed, skipped, options.config.warmup_batches,
                  options.config.iterations_per_sample, options.config.samples);
     escape_markup(out, options.filter);
-    std::fputs("</code></p></header><section><h2>Benchmarks</h2>", out);
+    std::fputs("</code></p><details><summary>Run metadata</summary><ul>", out);
+    for (const auto &entry : options.metadata) {
+        std::fputs("<li>", out);
+        escape_markup(out, entry.first.c_str());
+        std::fputs(" = ", out);
+        escape_markup(out, entry.second.c_str());
+        std::fputs("</li>", out);
+    }
+    std::fputs("</ul></details></header><section><h2>Benchmarks</h2>", out);
     for (const auto status : {Status::Failed, Status::Valid, Status::Skipped})
         for (const auto &result : results)
             if (result.status == status) html_result(out, result);
@@ -307,26 +416,52 @@ bool write_html(const Options &options, const std::vector<Result> &results, cons
 } // namespace
 
 namespace detail {
+class BenchmarkAssertions {
+public:
+    explicit BenchmarkAssertions(Result &result) {
+        pt_begin_benchmark_assertions(&record, &result);
+    }
+
+    ~BenchmarkAssertions() {
+        if (active_) pt_end_benchmark_assertions();
+    }
+
+    bool finish() noexcept {
+        active_ = false;
+        return pt_end_benchmark_assertions() != 0;
+    }
+
+private:
+    static void record(void *data, const char *file, int line, const char *message, int context) noexcept {
+        auto &result = *static_cast<Result *>(data);
+        if (result.diagnostics_truncated || result.diagnostics.size() == max_diagnostics) {
+            result.diagnostics_truncated = true;
+            return;
+        }
+        try {
+            result.diagnostics.push_back({file, line, message, context != 0});
+        } catch (...) {
+            // The failure count survives even if copying the diagnostic fails.
+            result.diagnostics_truncated = true;
+        }
+    }
+
+    bool active_ = true;
+};
+
 struct BenchmarkAccess {
-    static Result run(const Registration &entry, const BenchmarkConfig &config) {
-        BenchmarkState state(config);
+    static Result run(const Registration &entry, const Options &options, std::size_t sample_budget) {
+        BenchmarkState state(options.config, options.overrides, sample_budget);
         Result result;
         result.name = entry.name;
+        BenchmarkAssertions assertions(result);
         try {
             entry.body(state);
-            if (state.samples_.size() != config.samples)
-                throw std::runtime_error("Benchmark body did not complete a measurement");
-            auto sorted = state.samples_;
-            std::sort(sorted.begin(), sorted.end());
-            const auto middle = sorted.size() / 2;
-            const double median = sorted.size() % 2 ? sorted[middle]
-                : sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2;
-            result.median = median / config.iterations_per_sample;
-            result.minimum = sorted.front() / config.iterations_per_sample;
-            result.maximum = sorted.back() / config.iterations_per_sample;
-            result.throughput = state.items_ ? 1e9 * static_cast<double>(state.items_) / result.median : 0;
-            if (!std::isfinite(result.throughput)) throw std::runtime_error("Throughput exceeds numeric range");
-            result.status = Status::Valid;
+            if (!pt_has_failure() && !pt_is_skipped()) summarize(state, result);
+        } catch (const SampleBudgetExceeded &) {
+            throw;
+        } catch (const abort_test &) {
+            // PT_ASSERT/FAIL/SKIP already recorded the outcome and diagnostics.
         } catch (const Skip &skip) {
             result.status = Status::Skipped;
             result.reason = skip.reason;
@@ -335,17 +470,51 @@ struct BenchmarkAccess {
         } catch (...) {
             result.reason = "Unknown exception in benchmark";
         }
+        if (pt_has_failure()) {
+            if (result.status == Status::Skipped || result.reason.empty())
+                result.reason = "Benchmark validation failed";
+            result.status = Status::Failed;
+        } else if (pt_is_skipped() && result.reason.empty()) {
+            result.status = Status::Skipped;
+            result.reason = pt_benchmark_skip_reason();
+        }
+        if (assertions.finish()) {
+            result.status = Status::Failed;
+            result.reason = "Could not record benchmark validation context";
+        }
+        if (result.status == Status::Failed && result.reason.empty())
+            result.reason = "Benchmark execution aborted";
+        result.config = state.config_;
         result.clock = state.source_;
         result.parameters = std::move(state.parameters_);
+        result.input_fingerprint = std::move(state.input_fingerprint_);
         result.batch_ns = std::move(state.samples_);
         result.items = state.items_;
         return result;
+    }
+
+private:
+    static void summarize(const BenchmarkState &state, Result &result) {
+        const auto &config = state.config_;
+        if (state.samples_.size() != config.samples)
+            throw std::runtime_error("Benchmark body did not complete a measurement");
+        auto sorted = state.samples_;
+        std::sort(sorted.begin(), sorted.end());
+        const auto middle = sorted.size() / 2;
+        const double median = sorted.size() % 2 ? sorted[middle]
+            : sorted[middle - 1] + (sorted[middle] - sorted[middle - 1]) / 2;
+        result.median = median / config.iterations_per_sample;
+        result.minimum = sorted.front() / config.iterations_per_sample;
+        result.maximum = sorted.back() / config.iterations_per_sample;
+        result.throughput = state.items_ ? 1e9 * static_cast<double>(state.items_) / result.median : 0;
+        if (!std::isfinite(result.throughput)) throw std::runtime_error("Throughput exceeds numeric range");
+        result.status = Status::Valid;
     }
 };
 
 static int run_benchmarks(int argc, char **argv) noexcept {
     try {
-        const auto options = parse_options(argc, argv);
+        auto options = parse_options(argc, argv);
         if (options.help) { print_help(); return 0; }
         const auto selected = select_cases(options.filter);
         if (options.list) {
@@ -353,16 +522,17 @@ static int run_benchmarks(int argc, char **argv) noexcept {
             if (!selected.empty()) return 0;
             throw std::invalid_argument("No benchmarks matched");
         }
-        if (selected.size() > 100000 / options.config.samples)
-            throw std::invalid_argument("Benchmark run exceeds 100000 recorded samples. Narrow the filter or reduce samples");
+        add_runner_metadata(options);
         if (options.json && options.html && pt_compare_paths(options.json, options.html) != PT_PATH_DISTINCT)
             throw std::invalid_argument("HTML and JSON must target different files");
         std::vector<Result> results;
         results.reserve(selected.size());
         int status = selected.empty() ? 2 : 0;
+        std::size_t remaining_samples = max_run_samples;
         for (const auto *entry : selected) {
-            results.push_back(BenchmarkAccess::run(*entry, options.config));
+            results.push_back(BenchmarkAccess::run(*entry, options, remaining_samples));
             const auto &result = results.back();
+            remaining_samples -= result.batch_ns.size();
             std::printf("[ BENCHMARK %s ] %s (%zu samples)", status_text(result.status),
                         result.name.c_str(), result.batch_ns.size());
             if (result.status == Status::Valid) std::printf(", %.6g ns/op", result.median);
@@ -404,6 +574,26 @@ void consume_address(const volatile void *value) noexcept {
     sink(value);
 }
 } // namespace detail
+
+bool BenchmarkState::begin_measurement(const char *source) {
+    if (source_) throw std::logic_error("Only one measurement is allowed per benchmark");
+    if (pt_has_failure() || pt_is_skipped()) return false;
+    if (config_.samples > sample_budget_) throw SampleBudgetExceeded();
+    source_ = source;
+    samples_.reserve(config_.samples);
+    return true;
+}
+
+void BenchmarkState::configure(const BenchmarkConfig &defaults) {
+    if (source_) throw std::logic_error("Cannot configure benchmark sampling after measurement starts");
+    if (defaults.warmup_batches > max_warmup ||
+        !defaults.iterations_per_sample || defaults.iterations_per_sample > max_iterations ||
+        !defaults.samples || defaults.samples > max_samples)
+        throw std::invalid_argument("Invalid benchmark sampling configuration");
+    if (!overrides_.warmup_batches) config_.warmup_batches = defaults.warmup_batches;
+    if (!overrides_.iterations_per_sample) config_.iterations_per_sample = defaults.iterations_per_sample;
+    if (!overrides_.samples) config_.samples = defaults.samples;
+}
 
 void BenchmarkState::parameter(const std::string &name, const std::string &value) {
     if (name.empty()) throw std::invalid_argument("Benchmark parameter name is empty");

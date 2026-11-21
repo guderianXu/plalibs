@@ -261,12 +261,14 @@ platest_ctest_html ctest-results.xml report.html "My project"
 
 PT_BENCHMARK(Example, process_items) {
     auto input = make_input(10000);
+    state.input_fingerprint(input_fingerprint(input));
     state.parameter("backend", "cpu");
     state.items_per_iteration(10000);
     state.measure([&] {
         auto result = process_items(input);
         state.consume(result);
     });
+    PT_EXPECT_TRUE(is_input_unchanged(input));
 }
 ```
 
@@ -285,11 +287,28 @@ PT_BENCHMARK(Example, process_items) {
   设备耗时（纳秒）。PlaTest 不推测设备是否同步。
 
 `--pt_bench_warmup`、`--pt_bench_iterations`、`--pt_bench_samples` 分别设置
-预热批数、每批操作数和测量批数，默认是 2、100、9。预热执行相同的回调，
-耗时不进入结果。测量原始批次耗时按采集顺序保留。统计按每次操作计算中位数、
+预热批数、每批操作数和测量批数，框架默认是 2、100、9。每个用例可以在计时前
+用 `state.configure(config)` 设置自己的默认值。同一次运行可以混合短算子和
+长任务。命令行只覆盖显式指定的字段，`state.config()` 返回最终生效的配置。
+
+```cpp
+platest::BenchmarkConfig config;
+config.warmup_batches = 1;
+config.iterations_per_sample = 1;
+config.samples = 5;
+state.configure(config);
+```
+
+预热执行相同的回调，耗时不进入结果。测量原始批次耗时按采集顺序保留。统计按每次操作计算中位数、
 最小值和最大值，单位为 `ns/op`。配置每次操作的处理量后报告中位吞吐量
-`items/s`。`state.skip("原因")` 跳过当前实例，异常或无效样本标为失败，
-保留此前有效的原始样本。退出码 `0` 表示全部有效或跳过，`1` 表示存在
+`items/s`。用例可在运行线程上使用普通的 `PT_EXPECT_*`、`PT_ASSERT_*` 和
+`PT_SCOPED_TRACE`，建议在计时结束后校验，或把逐次校验放进
+`measure_each` 的第三个回调。非致命断言允许当前回调继续，但会停止后续采样。
+断言失败即使用例标为失败，报告保留源文件、行号、消息、上下文及已采集的原始样本，
+统计和吞吐量留空。后续跳过不会覆盖已经发生的失败。每个用例最多保留
+128 条诊断及上下文记录，超出时报告会注明。`PT_SKIP` 或 `state.skip("原因")`
+可跳过当前实例。异常或无效样本也标为失败，保留此前采集的原始样本。
+退出码 `0` 表示全部有效或跳过，`1` 表示存在
 测量失败，`2` 表示参数、选择或报告错误。
 
 开启 `PLATEST_BUILD_EXAMPLES` 后，下面的目标串行运行示例，并在
@@ -309,9 +328,22 @@ build/platest_example_benchmark --pt_benchmark --pt_filter=Example.sort_reset \
   --pt_html=sort-reset.html --pt_bench_json=sort-reset.json
 ```
 
-JSON 的 `schema_version` 为 1，包含运行配置、实例参数、状态、原始
-`batch_ns`、统计和吞吐量。HTML 的独立 `Benchmarks` 区可展开每个实例的
-原始批次值。需做可比较测量时，使用相同输入、构建配置和采样参数。
+HTML 和 JSON 都记录运行器的构建配置、编译器、CMake 目标系统与处理器，以及
+可取得的逻辑 CPU 数。被测程序的提交、构建选项、硬件型号和驱动版本可通过
+可重复的 `--pt_bench_meta=KEY=VALUE` 附加到运行，`runner.` 前缀留给 PlaTest。
+每个用例用 `state.input_fingerprint("sha256:…")` 记录调用方计算的输入摘要，
+也可以记录包含版本和规模的确定性输入配方。
+
+```sh
+build/platest_example_benchmark --pt_benchmark --pt_filter='Example.*' \
+  --pt_bench_meta=build.revision=abc123 --pt_bench_meta=hardware.cpu='CPU 型号' \
+  --pt_html=benchmarks.html --pt_bench_json=benchmarks.json
+```
+
+JSON 的 `schema_version` 为 2。顶层 `config` 记录运行默认配置，比较样本时
+应读取各实例的 `config`。顶层 `metadata` 记录运行信息，各实例包含
+`input_fingerprint`、`diagnostics`、参数、状态、原始 `batch_ns`、统计和吞吐量。
+HTML 的 `Benchmarks` 区也显示各实例的采样配置和输入指纹，并可展开原始批次值。
 
 ## 按用例接入 CTest
 

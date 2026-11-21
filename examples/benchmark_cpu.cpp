@@ -9,14 +9,14 @@ void sum_items(platest::BenchmarkState &state, std::size_t count) {
     state.parameter("items", std::to_string(count));
     state.parameter("backend", "cpu");
     state.parameter("threads", "1");
+    state.input_fingerprint("iota-u32-v1:1+" + std::to_string(count));
     state.items_per_iteration(count);
     std::uint64_t sum = 0;
     state.measure([&] {
         sum = std::accumulate(input.begin(), input.end(), std::uint64_t{0});
         state.consume(sum);
     });
-    if (sum != std::uint64_t(count) * (count + 1) / 2)
-        throw std::runtime_error("Unexpected sum");
+    PT_EXPECT_EQ(std::uint64_t(count) * (count + 1) / 2, sum);
 }
 }
 

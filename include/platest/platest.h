@@ -69,7 +69,7 @@ void pt_skip(const char *file, int line, const char *reason);
 size_t pt_context_depth(void);
 int pt_push_context(const char *file, int line, const char *message);
 void pt_restore_context(size_t depth);
-size_t pt_failure_count(void); /* Failures recorded in the current test. */
+size_t pt_failure_count(void); /* Failures recorded in the current test or benchmark. */
 int pt_has_failure(void);
 int pt_is_skipped(void);
 typedef enum pt_comparison {

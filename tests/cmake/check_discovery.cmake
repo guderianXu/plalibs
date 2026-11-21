@@ -1,4 +1,12 @@
 include("${CMAKE_CURRENT_LIST_DIR}/helpers.cmake")
+
+# CMake wraps fatal-error text at its chosen display width, including stderr
+# captured from the discovery command. Match the wording across whitespace.
+function(contains_diagnostic text fragment)
+    string(REGEX REPLACE "[ \t\r\n]+" " " flattened "${text}")
+    contains("${flattened}" "${fragment}")
+endfunction()
+
 # Create a fresh nested build so backend_b is genuinely absent before filtering.
 file(MAKE_DIRECTORY "${work}")
 string(RANDOM LENGTH 12 nonce)
@@ -12,8 +20,8 @@ contains("${output}" "a.shared.sanity")
 excludes("${output}" "b.backend_b.not_built")
 run(8 "${ctest}" --test-dir "${nested}" -C Release --parallel 1 -R "^b[.]" --output-on-failure)
 contains("${output}" "b.backend_b.not_built")
-contains("${output}" "platest executable has not been built")
-contains("${output}" "Build target 'backend_b'")
+contains_diagnostic("${output}" "platest executable has not been built")
+contains_diagnostic("${output}" "Build target 'backend_b'")
 
 run(0 "${CMAKE_COMMAND}" --build "${nested}" --config Release --target backend_b --parallel 1)
 run(0 "${CMAKE_COMMAND}" -E env --unset=PLATEST_DISCOVERY_BACKEND_B_READY
@@ -23,14 +31,14 @@ excludes("${output}" "b.backend_b.discovery_failed")
 run(8 "${CMAKE_COMMAND}" -E env --unset=PLATEST_DISCOVERY_BACKEND_B_READY
     "${ctest}" --test-dir "${nested}" -C Release --parallel 1 -R "^b[.]" --output-on-failure)
 contains("${output}" "b.backend_b.discovery_failed")
-contains("${output}" "PLATEST_DISCOVERY_BACKEND_B_READY is missing")
-contains("${output}" "set it before running backend B")
+contains_diagnostic("${output}" "PLATEST_DISCOVERY_BACKEND_B_READY is missing")
+contains_diagnostic("${output}" "set it before running backend B")
 
 run(8 "${CMAKE_COMMAND}" -E env PLATEST_DISCOVERY_BACKEND_B_READY=invalid-list
     "${ctest}" --test-dir "${nested}" -C Release --parallel 1 --output-on-failure)
 contains("${output}" "a.shared.sanity")
 contains("${output}" "b.backend_b.discovery_failed")
-contains("${output}" "identifier-based suite.name")
+contains_diagnostic("${output}" "identifier-based suite.name")
 excludes("${output}" "b.shared.sanity")
 
 run(0 "${CMAKE_COMMAND}" -E env PLATEST_DISCOVERY_BACKEND_B_READY=1

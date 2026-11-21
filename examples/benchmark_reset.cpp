@@ -10,14 +10,14 @@ PT_BENCHMARK(Example, sort_reset) {
     state.parameter("items", std::to_string(input.size()));
     state.parameter("backend", "cpu");
     state.parameter("threads", "1");
+    state.input_fingerprint("descending-int-v1:1023..0");
     state.items_per_iteration(input.size());
     std::size_t resets = 0, checks = 0;
     state.measure_each(
         [&] { std::copy(input.begin(), input.end(), working.begin()); ++resets; },
         [&] { std::sort(working.begin(), working.end()); },
         [&] {
-            if (!std::is_sorted(working.begin(), working.end()))
-                throw std::runtime_error("Sort verification failed");
+            PT_ASSERT_TRUE(std::is_sorted(working.begin(), working.end()));
             ++checks;
         });
     const auto &config = state.config();

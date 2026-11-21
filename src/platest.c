@@ -29,6 +29,8 @@ static int registration_error;
 static int running;
 static int benchmark_running;
 static int (*benchmark_runner)(int, char **);
+static pt_benchmark_diagnostic_sink benchmark_diagnostic;
+static void *benchmark_diagnostic_data;
 static size_t failures;
 static int skipped;
 static char skip_reason[1024];
@@ -52,7 +54,7 @@ size_t pt_context_depth(void) { return context_count; }
 int pt_push_context(const char *file, int line, const char *message) {
     size_t file_size, message_size;
     pt_context_node *node;
-    if (!running) {
+    if (!running && !benchmark_diagnostic) {
         fprintf(stderr, "platest: context outside test execution\n");
         registration_error = 1;
         return 0;
@@ -190,7 +192,7 @@ static void write_diagnostic(FILE *out, const char *file, int line, const char *
 
 void pt_fail(const char *file, int line, const char *message) {
     const pt_context_node *context;
-    if (!running) {
+    if (!running && !benchmark_diagnostic) {
         fprintf(stderr, "platest: assertion outside test execution\n");
         registration_error = 1;
         return;
@@ -199,6 +201,13 @@ void pt_fail(const char *file, int line, const char *message) {
     printf("%s:%d: failure: %s\n", file ? file : "?", line, message ? message : "(null)");
     for (context = contexts; context; context = context->previous)
         printf("  context %s:%d: %s\n", context->file, context->line, context->message);
+    if (benchmark_diagnostic) {
+        benchmark_diagnostic(benchmark_diagnostic_data, file ? file : "?", line,
+                             message ? message : "(null)", 0);
+        for (context = contexts; context; context = context->previous)
+            benchmark_diagnostic(benchmark_diagnostic_data, context->file, context->line, context->message, 1);
+        return;
+    }
     if (xml) {
         fputs("<failure message=\"assertion failed\">", xml);
         write_diagnostic(xml, file, line, message, NULL);
@@ -215,7 +224,7 @@ void pt_fail(const char *file, int line, const char *message) {
 }
 
 void pt_skip(const char *file, int line, const char *reason) {
-    if (!running) {
+    if (!running && !benchmark_diagnostic) {
         fprintf(stderr, "platest: skip outside test execution\n");
         registration_error = 1;
         return;
@@ -226,9 +235,28 @@ void pt_skip(const char *file, int line, const char *reason) {
     }
     skipped = 1;
 }
-size_t pt_failure_count(void) { return running ? failures : 0; }
+size_t pt_failure_count(void) { return (running || benchmark_diagnostic) ? failures : 0; }
 int pt_has_failure(void) { return pt_failure_count() != 0; }
-int pt_is_skipped(void) { return running && skipped; }
+int pt_is_skipped(void) { return (running || benchmark_diagnostic) && skipped; }
+
+void pt_begin_benchmark_assertions(pt_benchmark_diagnostic_sink sink, void *data) {
+    failures = 0;
+    skipped = 0;
+    infrastructure_error = 0;
+    benchmark_diagnostic = sink;
+    benchmark_diagnostic_data = data;
+}
+
+const char *pt_benchmark_skip_reason(void) { return skip_reason; }
+
+int pt_end_benchmark_assertions(void) {
+    const int error = infrastructure_error;
+    pt_restore_context(0);
+    benchmark_diagnostic = NULL;
+    benchmark_diagnostic_data = NULL;
+    infrastructure_error = 0;
+    return error;
+}
 
 static int comparison_matches(int order, pt_comparison op) {
     switch (op) {

@@ -33,6 +33,11 @@ if(PLATEST_BUILD_BENCHMARK OR PLATEST_BUILD_TESTS OR PLATEST_BUILD_EXAMPLES)
     add_library(platest::benchmark ALIAS platest_benchmark)
     target_link_libraries(platest_benchmark PUBLIC platest::platest)
     target_compile_features(platest_benchmark PUBLIC cxx_std_11)
+    target_compile_definitions(platest_benchmark PRIVATE
+        "PLATEST_BENCHMARK_BUILD_CONFIG=\"$<CONFIG>\""
+        "PLATEST_BENCHMARK_COMPILER=\"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\""
+        "PLATEST_BENCHMARK_TARGET_SYSTEM=\"${CMAKE_SYSTEM_NAME}\""
+        "PLATEST_BENCHMARK_TARGET_PROCESSOR=\"${CMAKE_SYSTEM_PROCESSOR}\"")
     set_target_properties(platest_benchmark PROPERTIES EXPORT_NAME benchmark CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
     install(TARGETS platest_benchmark EXPORT platestTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
