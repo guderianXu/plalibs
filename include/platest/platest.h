@@ -54,6 +54,8 @@ typedef struct pt_run_result {
  * options/result may be NULL. A supplied result is initialized on every call.
  * In list_only mode selected is populated and execution counters remain zero. */
 int pt_run(const pt_run_options *options, pt_run_result *result);
+/* Same as pt_run, with an optional HTML output path distinct from junit_path. */
+int pt_run_with_html(const pt_run_options *options, const char *html_path, pt_run_result *result);
 /* CLI wrapper: --pt_ctest additionally returns 77 for one successfully skipped
  * test, after all report I/O succeeds. pt_run() always uses statuses 0/1/2. */
 int pt_run_all(int argc, char **argv);

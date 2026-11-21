@@ -214,6 +214,17 @@ fixture 名和测试名应为简单标识符；命名空间中的 fixture 可先
 JUnit 的失败数量按用例计数，每次断言失败单独记录一个 `<failure>`。已失败的用例随后调用 `PT_SKIP`，仍按失败处理。
 报告路径的父目录必须已经存在，文件会被覆盖；失败信息中的文本应为 UTF-8。
 
+## HTML 报告
+
+```sh
+./my_tests --pt_html=report.html
+./my_tests '--pt_filter=math.*' --pt_html=report.html --pt_junit=results.xml
+```
+
+在浏览器打开 `report.html` 即可查看本次运行的统计、用例耗时、跳过原因和可展开的失败详情。报告是可离线打开的单文件。C API 可调用 `pt_run_with_html(&options, "report.html", &result)`。同时输出两种格式时，请指定不同的文件。
+
+HTML 汇总当前测试进程的结果。使用 CTest 逐用例运行时，如需生成一份 HTML，请直接运行测试可执行文件并指定 `--pt_html`。
+
 ## 按用例接入 CTest
 
 ```cmake
@@ -230,7 +241,7 @@ platest_discover_tests(my_tests
 只有单个匹配用例正常跳过且报告写入成功时才返回 `77`；JUnit 写入失败仍返回 `2`，CTest 将其视为失败。
 直接运行且未指定 `--pt_ctest` 时，跳过仍返回 `0`；`pt_run()` 的状态约定不变。
 
-支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。筛选、JUnit 和列表参数由发现器管理，不应放入 `EXTRA_ARGS`。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
+支持由宏产生的简单标识符 `suite.name`；手动注册的名字若包含通配符等特殊字符，会拒绝发现。请在 `EXTRA_ARGS` 中只传入自定义入口参数。多配置生成器需要 `ctest -C <configuration>`；交叉编译需要配置目标的 `CROSSCOMPILING_EMULATOR`。
 
 ## 构建、验证与安装
 

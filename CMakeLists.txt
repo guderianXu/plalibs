@@ -61,7 +61,9 @@ if(PLATEST_BUILD_TESTS)
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/check_c_types.cmake)
     endif()
     add_test(NAME platest.cpp COMMAND platest_test_cpp)
-    add_test(NAME platest.runtime COMMAND platest_runtime "${CMAKE_CURRENT_BINARY_DIR}/runtime-results.xml")
+    add_test(NAME platest.runtime COMMAND platest_runtime
+        "${CMAKE_CURRENT_BINARY_DIR}/runtime-results.xml"
+        "${CMAKE_CURRENT_BINARY_DIR}/runtime-results.html")
     add_test(NAME platest.behavior COMMAND ${CMAKE_COMMAND}
         "-Dc_binary=$<TARGET_FILE:platest_test_c>"
         "-Dcpp_binary=$<TARGET_FILE:platest_test_cpp>"

@@ -70,6 +70,13 @@ int main(int argc, char **argv) {
         }
         options.junit_path = NULL;
     }
+    if (argc > 2) {
+        options.filter = NULL;
+        CHECK(pt_run_with_html(&options, argv[2], &result) == 1);
+        CHECK(result.selected == 5 && result.passed == 1 && result.failed == 3 && result.skipped == 1);
+        options.filter = "runtime.a";
+        CHECK(pt_run(&options, &result) == 0 && result.passed == 1);
+    }
     CHECK(pt_run_all(0, NULL) == 2);
     pt_register(&duplicate);
     CHECK(pt_run_all(1, args) == 2);
