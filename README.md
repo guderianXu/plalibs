@@ -396,7 +396,7 @@ cc -std=c99 -Iinclude src/platest.c src/main.c examples/basic.c -o example_c
 - 单进程、串行执行；注册、执行和断言不支持并发调用。工作线程应将结果交回测试线程再断言。
 - 尚无崩溃隔离和超时控制，段错误、`abort()`、`exit()` 会影响整个测试进程。
 - C++ 异常在 C++ 包装层内捕获，禁止让异常穿过 C 核心回调边界；禁用异常的 C++ 构建暂不支持。
-- GCC/Clang 的 C 用例使用 constructor 属性自动注册；MSVC 提供 CRT 启动段实现，但尚未在 Windows 上验证。其他 C 编译器需在入口调用 `PT_REGISTER(suite, name)`。
+- GCC/Clang 的 C 用例使用 constructor 属性自动注册；MSVC 使用 CRT 启动段自动注册，已通过 Visual Studio 2022 x64 的 Debug 和 Release 自测。其他 C 编译器需在入口调用 `PT_REGISTER(suite, name)`。
 - C++ 使用静态对象自动注册，跨翻译单元注册顺序不会影响执行顺序。
 - 0.x 阶段 API/ABI 可能调整，暂不承诺二进制兼容。
 

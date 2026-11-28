@@ -112,11 +112,23 @@ int pt_check_double(double expected, double actual, const char *expr, const char
     static void PT_DETAIL_REGISTER(s, n)(void) __attribute__((constructor)); \
     static void PT_DETAIL_REGISTER(s, n)(void) { PT_REGISTER(s, n); }
 #elif defined(_MSC_VER)
-#pragma section(".CRT$XCU", read)
+#pragma section(".CRT$XCV", read)
+#if defined(_M_IX86)
+#define PT_DETAIL_MSVC_SYMBOL_PREFIX "_"
+#else
+#define PT_DETAIL_MSVC_SYMBOL_PREFIX ""
+#endif
+#define PT_DETAIL_MSVC_STRINGIZE_IMPL(symbol) #symbol
+#define PT_DETAIL_MSVC_STRINGIZE(symbol) PT_DETAIL_MSVC_STRINGIZE_IMPL(symbol)
+/* Keep suite and name distinct when both can contain underscores. */
+#define PT_DETAIL_MSVC_REGISTRATION(s, n) pt_registration_##s##$##n
+/* External linkage survives /Zc:inline; /include keeps the CRT entry under /OPT:REF. */
 #define PT_DETAIL_AUTO(s, n) \
     static void __cdecl PT_DETAIL_REGISTER(s, n)(void); \
-    __declspec(allocate(".CRT$XCU")) \
-    static void (__cdecl *pt_registration_##s##_##n)(void) = PT_DETAIL_REGISTER(s, n); \
+    __pragma(comment(linker, "/include:" PT_DETAIL_MSVC_SYMBOL_PREFIX \
+                             PT_DETAIL_MSVC_STRINGIZE(PT_DETAIL_MSVC_REGISTRATION(s, n)))) \
+    __declspec(allocate(".CRT$XCV")) \
+    void (__cdecl * const PT_DETAIL_MSVC_REGISTRATION(s, n))(void) = PT_DETAIL_REGISTER(s, n); \
     static void __cdecl PT_DETAIL_REGISTER(s, n)(void) { PT_REGISTER(s, n); }
 #else
 #define PT_DETAIL_AUTO(s, n)
