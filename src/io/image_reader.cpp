@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "detail/raster.h"
+#include "detail/tiff_metadata.h"
 
 namespace placv
 {
@@ -276,6 +277,24 @@ namespace placv
         }
         _impl->read(region, destination);
     }
+    std::optional<GeoTiffMetadata> readGeoTiffMetadata(const std::filesystem::path& path,
+                                                      std::size_t max_header_bytes)
+    {
+        if (max_header_bytes == 0)
+        {
+            throw ArgumentError("GeoTIFF header budget must be positive");
+        }
+        ImageReadOptions options;
+        options.maxHeaderBytes = max_header_bytes;
+        detail::File file(path);
+        return withFileError(file,
+                             [&]() -> std::optional<GeoTiffMetadata>
+                             {
+                                 detail::TiffDirectory directory(file, options);
+                                 return detail::readGeoTiffTags(directory);
+                             });
+    }
+
     ImageInfo readImageInfo(const std::filesystem::path& path, ImageReadOptions options)
     {
         return ImageReader(path, std::move(options)).info();

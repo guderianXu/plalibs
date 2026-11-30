@@ -90,6 +90,13 @@ namespace placv
         std::unique_ptr<Impl> _impl;
     };
 
+    /// Reads owned georeferencing and RPC tag values from the first TIFF/BigTIFF directory.
+    /// Returns nullopt if none are present. The budget covers the directory and requested tags.
+    /// Pixel codecs, strip/tile tables and pixel data are outside this operation.
+    /// A zero budget throws ArgumentError. File, format, and budget failures throw ImageReadError.
+    std::optional<GeoTiffMetadata> readGeoTiffMetadata(const std::filesystem::path& path,
+                                                      std::size_t maxHeaderBytes = 1024 * 1024);
+
     ImageInfo readImageInfo(const std::filesystem::path& path, ImageReadOptions options = {});
     Image readImage(const std::filesystem::path& path, ImageReadOptions options = {});
     void readImage(const std::filesystem::path& path, Image& destination, ImageReadOptions options = {});

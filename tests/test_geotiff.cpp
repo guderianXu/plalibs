@@ -2,6 +2,7 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 #include "test_support.h"
 
@@ -57,7 +58,8 @@ namespace test
             std::vector<std::uint8_t> data;
         };
         // Independent minimal TIFF fixture; no PlaCV writer involved in input construction.
-        std::vector<std::uint8_t> fixture(const GeoTiffMetadata& geo, bool little, bool big)
+        std::vector<std::uint8_t> fixture(const GeoTiffMetadata& geo, bool little, bool big,
+                                          std::size_t strip_count = 1, bool floating_predictor = false)
         {
             std::vector<Field> fields;
             const unsigned inline_bytes = big ? 8 : 4;
@@ -69,15 +71,29 @@ namespace test
                 append(field.data, value, type == 3 ? 2 : inline_bytes, little);
                 fields.push_back(std::move(field));
             };
+            const std::array<std::uint8_t, 12> zero_float_block{120, 156, 99, 96, 24, 218, 0, 0, 0, 192, 0, 1};
+            const std::size_t height = strip_count == 1 ? 6 : strip_count;
+            const std::size_t rows_per_strip = height / strip_count;
+            const std::size_t strip_bytes = floating_predictor ? zero_float_block.size() : 16 * rows_per_strip;
             scalar(256, long_type, 8);
-            scalar(257, long_type, 6);
-            scalar(258, 3, 16);
-            scalar(259, 3, 1);
+            scalar(257, long_type, height);
+            scalar(258, 3, floating_predictor ? 32 : 16);
+            scalar(259, 3, floating_predictor ? 8 : 1);
             scalar(262, 3, 1);
-            scalar(273, long_type, 0);
+            fields.push_back({273, long_type, strip_count, std::vector<std::uint8_t>(strip_count * inline_bytes)});
             scalar(277, 3, 1);
-            scalar(278, long_type, 6);
-            scalar(279, long_type, 96);
+            scalar(278, long_type, rows_per_strip);
+            Field counts{279, long_type, strip_count, {}};
+            for (std::size_t strip = 0; strip < strip_count; ++strip)
+            {
+                append(counts.data, strip_bytes, inline_bytes, little);
+            }
+            fields.push_back(std::move(counts));
+            if (floating_predictor)
+            {
+                scalar(317, 3, 3);
+                scalar(339, 3, 3);
+            }
             for (const unsigned tag : {33550U, 33922U, 34264U, 34736U, 50844U})
             {
                 const std::vector<double>& values = tag == 33550   ? geo.modelPixelScale
@@ -96,13 +112,19 @@ namespace test
                 }
                 fields.push_back(std::move(field));
             }
-            Field keys{34735, 3, geo.keyDirectory.size(), {}};
-            for (const std::uint16_t value : geo.keyDirectory)
+            if (!geo.keyDirectory.empty())
             {
-                append(keys.data, value, 2, little);
+                Field keys{34735, 3, geo.keyDirectory.size(), {}};
+                for (const std::uint16_t value : geo.keyDirectory)
+                {
+                    append(keys.data, value, 2, little);
+                }
+                fields.push_back(std::move(keys));
             }
-            fields.push_back(std::move(keys));
-            fields.push_back({34737, 2, geo.asciiParams.size(), {geo.asciiParams.begin(), geo.asciiParams.end()}});
+            if (!geo.asciiParams.empty())
+            {
+                fields.push_back({34737, 2, geo.asciiParams.size(), {geo.asciiParams.begin(), geo.asciiParams.end()}});
+            }
             const std::string xml =
                 "<GDALMetadata><Item name=\"DESCRIPTION\" sample=\"0\" role=\"description\">Mars</Item></GDALMetadata>";
             fields.push_back({42112, 2, xml.size() + 1, {xml.begin(), xml.end()}});
@@ -130,7 +152,10 @@ namespace test
                 if (field.id == 273)
                 {
                     field.data.clear();
-                    append(field.data, pixels, inline_bytes, little);
+                    for (std::size_t strip = 0; strip < strip_count; ++strip)
+                    {
+                        append(field.data, pixels + strip * strip_bytes, inline_bytes, little);
+                    }
                 }
                 if (field.data.size() <= inline_bytes)
                 {
@@ -156,9 +181,20 @@ namespace test
             append(bytes, start, inline_bytes, little);
             bytes.insert(bytes.end(), directory.begin(), directory.end());
             bytes.insert(bytes.end(), external.begin(), external.end());
-            for (std::size_t i = 0; i < 48; ++i)
+            if (floating_predictor)
             {
-                append(bytes, i * 1000, 2, little);
+                bytes.insert(bytes.end(), zero_float_block.begin(), zero_float_block.end());
+            }
+            else if (strip_count > 1)
+            {
+                bytes.resize(pixels + strip_bytes * strip_count);
+            }
+            else
+            {
+                for (std::size_t i = 0; i < 48; ++i)
+                {
+                    append(bytes, i * 1000, 2, little);
+                }
             }
             return bytes;
         }
@@ -175,6 +211,9 @@ namespace test
                         {
                             const std::filesystem::path input =
                                 save(root, "input.tif", fixture(geo, input_little, input_big));
+                            const std::optional<GeoTiffMetadata> tags = readGeoTiffMetadata(input);
+                            require(tags.has_value(), "Standalone GeoTIFF read did not return the tags");
+                            sameGeo(*tags, geo);
                             ImageReader reader(input);
                             require(reader.metadata().geoTiff.has_value(), "GeoTIFF metadata missing in header read");
                             sameGeo(*reader.metadata().geoTiff, geo);
@@ -229,6 +268,32 @@ namespace test
                 }
             }
         }
+        void readTagsOnly(const std::filesystem::path& root)
+        {
+            const GeoTiffMetadata geo = reference(false, false);
+            const std::filesystem::path floating = save(root, "float-predictor.tif", fixture(geo, true, true, 1, true));
+            readError(floating, IoErrorCode::UnsupportedFormat);
+            const std::optional<GeoTiffMetadata> floating_tags = readGeoTiffMetadata(floating);
+            require(floating_tags.has_value(), "Floating predictor prevented a GeoTIFF tag read");
+            sameGeo(*floating_tags, geo);
+
+            const std::filesystem::path many_strips =
+                save(root, "many-strips.tif", fixture(geo, true, true, 46080));
+            readError(many_strips, IoErrorCode::ResourceLimit);
+            const std::optional<GeoTiffMetadata> large_tags = readGeoTiffMetadata(many_strips);
+            require(large_tags.has_value(), "Strip tables consumed the GeoTIFF tag budget");
+            sameGeo(*large_tags, geo);
+
+            const std::filesystem::path no_tags = save(root, "plain.tif", fixture({}, true, false));
+            require(!readGeoTiffMetadata(no_tags), "Plain TIFF unexpectedly returned GeoTIFF data");
+
+            PT_ASSERT_THROW_CHECK(static_cast<void>(readGeoTiffMetadata(many_strips, 16)), ImageReadError,
+                ([&many_strips](const ImageReadError& error)
+                {
+                    PT_ASSERT_EQ(IoErrorCode::ResourceLimit, error.code());
+                    PT_ASSERT_EQ(many_strips, error.path());
+                }));
+        }
         void errors(const std::filesystem::path& root)
         {
             Image multi(2, 2, PixelType::Float32, 2);
@@ -269,6 +334,12 @@ namespace test
             bad.keyDirectory[15] = 65535;
             const std::filesystem::path broken = save(root, "bad-geokey.tif", fixture(bad, true, false));
             readError(broken, IoErrorCode::InvalidData);
+            PT_ASSERT_THROW_CHECK(static_cast<void>(readGeoTiffMetadata(broken)), ImageReadError,
+                ([&broken](const ImageReadError& error)
+                {
+                    PT_ASSERT_EQ(IoErrorCode::InvalidData, error.code());
+                    PT_ASSERT_EQ(broken, error.path());
+                }));
             GeoTiffMetadata nonfinite = reference(true, false);
             nonfinite.modelTransformation[3] = std::numeric_limits<double>::infinity();
             throws<placv::ArgumentError>([&]() -> void { nonfinite.validate(); });
@@ -281,6 +352,7 @@ namespace test
     void geoTiffTests(const std::filesystem::path& root)
     {
         roundTrip(root);
+        readTagsOnly(root);
         errors(root);
     }
 } // namespace test

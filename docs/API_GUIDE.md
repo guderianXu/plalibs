@@ -10,6 +10,7 @@ PlaCV 的公开 API 以简单调用、明确所有权和保留影像精度为目
 | --- | --- | --- |
 | 读取影像 | `readImage(path)` / `readImage(path, destination)` | 返回新Image或复用匹配像素缓冲，保留原始类型和文件元数据 |
 | 只读头信息 | `readImageInfo(path)` | 不分配整幅影像像素 |
+| 只读 GeoTIFF 标签 | `readGeoTiffMetadata(path)` | 返回首个 TIFF/BigTIFF 目录中的地理标签和 RPC，不读取条带或瓦片索引 |
 | 读取文件窗口 | `readImageWindow(path, region)` | 返回独立 Image；解码范围依格式而定 |
 | 反复读取同一文件 | `ImageReader reader(path)` | 复用头信息与文件句柄；返回新Image，或read(destination)复用像素缓冲 |
 | 创建影像 | `Image(width, height, type, bands)` | 分配并清零像素；默认 UInt8、单波段 |
@@ -474,6 +475,17 @@ TIFF/BigTIFF 支持保存 GeoTIFF、RPC、GDAL元数据及NoData，详见下一�
 失败抛出 ImageWriteError，包含 code/path；使用共享IoErrorCode，通常产生OpenFailed、InvalidData、UnsupportedFormat、ResourceLimit或IoError。
 
 ### 地理信息读写
+
+只需要定位、CRS 或 RPC 时，从文件独立读取标签。
+
+```cpp
+const std::optional<placv::GeoTiffMetadata> tags = placv::readGeoTiffMetadata("georeferenced.tif");
+```
+
+返回值拥有标签数据。首个 TIFF/BigTIFF 目录没有这些标签时返回 `std::nullopt`。
+默认 1 MiB 的预算只计算 TIFF 目录和所读取的地理标签，可通过第二个参数调整。
+该接口跳过像素编解码检查、条带与瓦片索引和像素数据，因此使用浮点 Predictor 3 或大型索引的文件也可读取标签。
+GDAL XML 元数据和 NoData 通过影像读取接口获取。文件打不开、标签损坏或读取超出预算时抛出 `ImageReadError`。
 
 ```cpp
 placv::Image image = placv::readImage("georeferenced.tif");

@@ -16,7 +16,7 @@ namespace placv::detail
             return {bytes.begin(), bytes.end()};
         }
     } // namespace
-    void readTiffMetadata(TiffDirectory& directory, ImageMetadata& metadata)
+    std::optional<GeoTiffMetadata> readGeoTiffTags(TiffDirectory& directory)
     {
         GeoTiffMetadata geo;
         bool present = false;
@@ -70,11 +70,17 @@ namespace placv::detail
             present = true;
             geo.asciiParams = ascii(directory, 34737);
         }
-        if (present)
+        if (!present)
         {
-            geo.validate();
-            metadata.geoTiff = std::move(geo);
+            return std::nullopt;
         }
+        geo.validate();
+        return geo;
+    }
+
+    void readTiffMetadata(TiffDirectory& directory, ImageMetadata& metadata)
+    {
+        metadata.geoTiff = readGeoTiffTags(directory);
         if (directory.has(42112))
         {
             metadata.attributes["tiff.gdal_metadata"] = ascii(directory, 42112);
