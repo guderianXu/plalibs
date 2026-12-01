@@ -158,18 +158,37 @@ int main()
     options.bundleMaxIterations = 12;
     options.threadCount = 1;
     const plasfm::Result result = plasfm::run(problem, options);
-    const auto registeredCameraCount = std::count_if(
+    const auto registeredCameraCount = static_cast<std::size_t>(std::count_if(
         result.cameras.begin(), result.cameras.end(), [](const plasfm::CameraResult& camera) {
             return camera.registered;
-        });
-    const auto incomplete = std::find_if(
+        }));
+    const bool complete = registeredCameraCount == problem.images.size();
+    const plasfm::Status expected = complete ? plasfm::Status::Success : plasfm::Status::PartialSuccess;
+    const bool reportedIncomplete = std::any_of(
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "incremental_registration_incomplete";
         });
-    if (result.status != plasfm::Status::PartialSuccess || result.succeeded() ||
+    if (result.status != expected || result.succeeded() != complete || complete == reportedIncomplete ||
         result.cameras.size() != problem.images.size() || registeredCameraCount < 2 ||
-        registeredCameraCount == problem.images.size() || result.points.size() != pointRows.size() ||
-        !result.initialPairId || incomplete == result.diagnostics.end())
+        result.points.size() != pointRows.size() || !result.initialPairId)
+    {
+        return 1;
+    }
+
+    std::vector<plasfm::EntityId> pointIds;
+    for (const auto& point : result.points)
+    {
+        pointIds.push_back(point.id);
+    }
+    // The graph uses each track's first observation ID as its canonical ID.
+    std::vector<plasfm::EntityId> expectedPointIds;
+    for (const auto& [trackId, track] : tracks)
+    {
+        expectedPointIds.push_back(track.observations.front().id);
+    }
+    std::sort(pointIds.begin(), pointIds.end());
+    std::sort(expectedPointIds.begin(), expectedPointIds.end());
+    if (pointIds != expectedPointIds)
     {
         return 1;
     }

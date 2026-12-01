@@ -36,7 +36,7 @@
 - 多个断开组件会分别执行局部 SfM 并聚合结果。若 `componentTies` 不足以完成合并，保留局部几何并发布 `component_merge_pending`。合并后的点作为初值送入 `plabundle` 全局 BA，并固定各局部组件的规范相机和 tie 点。全局 BA 成功时发布 `global_bundle_solved`，否则保留合并结果并发布 `global_bundle_skipped`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
 - 组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。全局 BA 通过固定每个局部组件的规范相机和 `componentTies` 对应的轨迹点，消除独立规范自由度；后续仍需要真实项目序列化数据验证其与旧实现的阶段级数值一致性。
-- `plasfm_serialized_fixture_test` 加载真实 `adaptive_assembled_ba_target` 的相机和点表切片，经公开 `placamera` 重建观测后验证初始 pair、点身份、相机注册标志、`PartialSuccess` 和 `incremental_registration_incomplete` 诊断。
+- `plasfm_serialized_fixture_test` 加载真实 `adaptive_assembled_ba_target` 的相机和点表切片，经公开 `placamera` 重建观测后验证初始 pair、点身份、相机注册标志及对应的结果状态。存在未注册的相机时，回放检查 `PartialSuccess` 和 `incremental_registration_incomplete` 诊断。
 
 ## 可复现的依赖组合
 

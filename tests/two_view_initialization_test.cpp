@@ -8,6 +8,7 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <iostream>
 #include <memory>
 #include <optional>
 
@@ -59,18 +60,43 @@ int main()
     problem.verifiedPairs.push_back(pair);
 
     const auto selected = plasfm::initialization::selectInitialPair(problem.verifiedPairs);
-    assert(selected.has_value());
+    if (!selected)
+    {
+        std::cerr << "no initial view pair selected\n";
+        return 1;
+    }
     const auto initialized = plasfm::initialization::initializeTwoView(problem, *selected);
-    assert(initialized.succeeded());
-    assert(initialized.cheiralityInliers >= 5);
-    assert(initialized.acceptedMatchIds.size() >= 5);
-    assert(initialized.firstPose->center[0] == 0.0);
+    if (!initialized.succeeded() || initialized.cheiralityInliers < points.size() ||
+        initialized.acceptedMatchIds.size() < points.size() || initialized.firstPose->center[0] != 0.0)
+    {
+        std::cerr << "two-view initialization failed with " << initialized.cheiralityInliers
+                  << " positive-depth matches: " << initialized.message << '\n';
+        return 1;
+    }
+
+    const auto initializedFirst = first->withPose(first->instanceId(), *initialized.firstPose);
+    const auto initializedSecond = second->withPose(second->instanceId(), *initialized.secondPose);
+    for (std::size_t i = 0; i < points.size(); ++i)
+    {
+        const auto point = plasfm::geometry::triangulatePair(
+            initializedFirst, problem.observations[2 * i].pixel,
+            initializedSecond, problem.observations[2 * i + 1].pixel);
+        if (!point.succeeded() || point.value->rmsReprojectionPixels > 1e-6)
+        {
+            std::cerr << "initialized pose did not reproduce correspondence " << i << '\n';
+            return 1;
+        }
+    }
 
     const auto runResult = plasfm::run(problem);
     if (runResult.status != plasfm::Status::Success || runResult.cameras.size() != 2 ||
         !runResult.cameras[0].pose.has_value() || !runResult.cameras[1].pose.has_value() ||
-        runResult.points.size() < 5)
+        runResult.points.size() < points.size())
     {
+        for (const auto& diagnostic : runResult.diagnostics)
+        {
+            std::cerr << diagnostic.code << ": " << diagnostic.message << '\n';
+        }
         return 1;
     }
     return 0;

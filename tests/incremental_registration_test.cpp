@@ -122,6 +122,10 @@ int main()
     thirdPair.id = 701;
     thirdPair.firstImageId = 1;
     thirdPair.secondImageId = 3;
+    plasfm::VerifiedPair otherThirdPair;
+    otherThirdPair.id = 702;
+    otherThirdPair.firstImageId = 2;
+    otherThirdPair.secondImageId = 3;
     plasfm::EntityId thirdObservationId = 3000;
     for (std::size_t index = 0; index < initializedPoints.size(); ++index)
     {
@@ -131,24 +135,32 @@ int main()
             return 1;
         }
         auto pixel = projection.value().image;
-        pixel.sample += 1.5;
-        pixel.line -= 1.0;
+        pixel.sample += 0.15;
+        pixel.line -= 0.10;
         const plasfm::Observation thirdObservation{
             thirdObservationId++, 3, 0, pixel, 1.0, std::nullopt};
         pairProblem.observations.push_back(thirdObservation);
-        if (index < 6)
+        if (index % 3 == 0)
         {
             thirdPair.inliers.push_back({matchId++, pairProblem.observations[index * 2].id,
                                          thirdObservation.id});
         }
+        else if (index % 3 == 1)
+        {
+            otherThirdPair.inliers.push_back({matchId++, pairProblem.observations[index * 2 + 1].id,
+                                              thirdObservation.id});
+        }
     }
+    // The third view has eight resection tracks and fewer than five matches to either view.
+    // It can be registered incrementally while the two-view bootstrap stays fixed.
     pairProblem.verifiedPairs.push_back(thirdPair);
+    pairProblem.verifiedPairs.push_back(otherThirdPair);
 
     plasfm::Options options;
     options.bundleMaxIterations = 8;
     options.refineCameraPose = false;
     const plasfm::Result result = plasfm::run(pairProblem, options);
-    if (result.status != plasfm::Status::Success || result.cameras.size() != 3 ||
+    if (result.initialPairId != pair.id || result.status != plasfm::Status::Success || result.cameras.size() != 3 ||
         !result.cameras[0].registered || !result.cameras[1].registered || !result.cameras[2].registered)
     {
         return 1;

@@ -10,7 +10,7 @@ This fixture is a reduced, checked-in slice of the real
 `plasfm_serialized_fixture_test` loads the camera and point tables, rebuilds
 pixel observations through the public `placamera` model, and feeds those
 verified tracks to `plasfm`. The test intentionally records the current
-stage-level contract: deterministic initial-pair selection, all thirty point
-identities published, and an explicit incomplete-registration diagnostic when
-the reduced fixture does not register every camera. It is a replay boundary,
-not a claim that the reduced fixture is a complete Align Photos replacement.
+stage-level contract: an initial pair is selected and all thirty point
+identities are published. The result reports success when every camera
+registers and partial success with an incomplete-registration diagnostic
+when a view remains unregistered.

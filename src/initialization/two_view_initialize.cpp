@@ -158,9 +158,10 @@ std::vector<PoseCandidate> decompose(const Matrix3& essential)
     }
     if (determinant(v) < 0.0)
     {
-        for (int column = 0; column < 3; ++column)
+        // Flip the right singular vector associated with the zero singular value.
+        for (int row = 0; row < 3; ++row)
         {
-            v(2, column) *= -1.0;
+            v(row, 2) *= -1.0;
         }
     }
     Matrix3 w = Matrix3::Zero();
@@ -360,12 +361,17 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     result.firstImageId = pair.firstImageId;
     result.secondImageId = pair.secondImageId;
     std::size_t bestCount = 0;
+    // Prefer a model consistent at subpixel roundoff when cheirality cannot
+    // distinguish it from a model with a non-negligible reprojection error.
+    constexpr double exactFitTolerancePixels = 1.0e-6;
+    bool bestWasExact = false;
     const auto evaluateEssential = [&](const Matrix3& candidateEssential) {
         for (const PoseCandidate& candidate : decompose(candidateEssential))
         {
             const placamera::Pose secondPose = relativePose(firstFrame->groundFrame(), candidate);
             const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
             std::size_t count = 0;
+            bool exact = true;
             std::vector<EntityId> accepted;
             for (const Correspondence& correspondence : correspondences)
             {
@@ -376,12 +382,14 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
                 if (triangulation.succeeded())
                 {
                     ++count;
+                    exact = exact && triangulation.value->rmsReprojectionPixels <= exactFitTolerancePixels;
                     accepted.push_back(correspondence.matchId);
                 }
             }
-            if (count > bestCount)
+            if (count > bestCount || (count == bestCount && count > 0 && exact && !bestWasExact))
             {
                 bestCount = count;
+                bestWasExact = exact;
                 result.status = count >= 5 ? TwoViewStatus::Success : TwoViewStatus::Degenerate;
                 result.firstPose = firstPose;
                 result.secondPose = secondPose;
