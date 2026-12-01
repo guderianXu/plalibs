@@ -86,6 +86,32 @@ int main()
         problem.verifiedPairs.push_back(std::move(pair));
     }
 
+    const plasfm::Result independent = plasfm::run(problem);
+    if (independent.status != plasfm::Status::PartialSuccess || independent.succeeded() ||
+        independent.components.size() != 2 || independent.points.size() != 16 ||
+        independent.cameras.size() != 4 ||
+        !std::all_of(independent.cameras.begin(), independent.cameras.end(),
+                     [](const plasfm::CameraResult& camera) { return camera.registered; }) ||
+        std::none_of(independent.diagnostics.begin(), independent.diagnostics.end(),
+                     [](const plasfm::Diagnostic& diagnostic) { return diagnostic.code == "component_merge_pending"; }))
+    {
+        return 1;
+    }
+
+    plasfm::Problem withIsolated = problem;
+    const auto isolated = makeCamera(frame, "component-isolated", "component-isolated", 10.0);
+    withIsolated.images.push_back({5, isolated->imageId(), isolated});
+    const plasfm::Result isolatedResult = plasfm::run(withIsolated);
+    const auto isolatedCamera = std::find_if(
+        isolatedResult.cameras.begin(), isolatedResult.cameras.end(),
+        [](const plasfm::CameraResult& camera) { return camera.imageId == 5; });
+    if (isolatedResult.status != plasfm::Status::PartialSuccess || isolatedResult.cameras.size() != 5 ||
+        isolatedResult.components.size() != 3 || isolatedCamera == isolatedResult.cameras.end() ||
+        isolatedCamera->registered || isolatedCamera->model != isolated)
+    {
+        return 1;
+    }
+
     problem.componentTies = {
         {900, firstObservations[0][0], firstObservations[1][0]},
         {901, firstObservations[0][1], firstObservations[1][1]},
@@ -95,7 +121,7 @@ int main()
         {904, firstObservations[0][0], firstObservations[1][0]}};
 
     const plasfm::Result result = plasfm::run(problem);
-    if (result.status != plasfm::Status::Success || result.components.size() != 1 ||
+    if (result.status != plasfm::Status::Success || !result.succeeded() || result.components.size() != 1 ||
         result.cameras.size() != 4 ||
         std::count_if(result.cameras.begin(), result.cameras.end(), [](const plasfm::CameraResult& camera) {
             return camera.registered;

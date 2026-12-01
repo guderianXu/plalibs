@@ -166,8 +166,9 @@ int main()
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "incremental_registration_incomplete";
         });
-    if (result.status != plasfm::Status::NotImplemented || result.cameras.size() != problem.images.size() ||
-        registeredCameraCount < 2 || result.points.size() != pointRows.size() ||
+    if (result.status != plasfm::Status::PartialSuccess || result.succeeded() ||
+        result.cameras.size() != problem.images.size() || registeredCameraCount < 2 ||
+        registeredCameraCount == problem.images.size() || result.points.size() != pointRows.size() ||
         !result.initialPairId || incomplete == result.diagnostics.end())
     {
         return 1;

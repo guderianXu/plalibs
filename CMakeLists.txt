@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(plasfm VERSION 0.1.0 LANGUAGES CXX)
+project(plasfm VERSION 0.2.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -9,13 +9,6 @@ include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
-
-if(MSVC)
-    # PlaCamera uses SIMD clauses in public numeric headers. MSVC requires
-    # the experimental OpenMP switch when those headers are instantiated.
-    set(OpenMP_CXX_FLAGS "/openmp:experimental" CACHE STRING
-        "OpenMP C++ flags with SIMD support on MSVC" FORCE)
-endif()
 
 option(PLASFM_BUILD_TESTS "Build PlaSFM tests" ${BUILD_TESTING})
 set(PLASFM_PLA_ROOT "" CACHE PATH
@@ -27,59 +20,50 @@ endif()
 option(PLASFM_INSTALL "Generate PlaSFM install rules" ${_plasfm_install_default})
 
 if(PLASFM_PLA_ROOT)
+    # A source build can also install the full dependency chain. Set defaults
+    # only for dependencies owned by this build and honor explicit cache options.
+    set(_plasfm_source_visibility EXCLUDE_FROM_ALL)
+    if(PLASFM_INSTALL)
+        set(_plasfm_source_visibility)
+        foreach(_dependency IN ITEMS PLACOORDINATE PLACAMERA PLABUNDLE)
+            if(NOT DEFINED ${_dependency}_INSTALL)
+                set(${_dependency}_INSTALL ON)
+            endif()
+        endforeach()
+    endif()
+    foreach(_option IN ITEMS
+            PLACOORDINATE_BUILD_GDAL PLACOORDINATE_BUILD_PRESETS PLACOORDINATE_BUILD_STATE
+            PLACAMERA_BUILD_STATE PLACAMERA_BUILD_REFERENCE PLACAMERA_BUILD_GDAL)
+        if(NOT DEFINED ${_option})
+            set(${_option} OFF)
+        endif()
+    endforeach()
+
     if(NOT TARGET placoordinate::types)
-        set(PLACOORDINATE_BUILD_GDAL OFF CACHE BOOL "" FORCE)
-        set(PLACOORDINATE_BUILD_PRESETS OFF CACHE BOOL "" FORCE)
-        set(PLACOORDINATE_BUILD_STATE OFF CACHE BOOL "" FORCE)
-        set(PLACOORDINATE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(PLACOORDINATE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
         add_subdirectory("${PLASFM_PLA_ROOT}/placoordinate"
                          "${CMAKE_CURRENT_BINARY_DIR}/_deps/placoordinate"
-                         EXCLUDE_FROM_ALL)
+                         ${_plasfm_source_visibility})
     endif()
     if(NOT TARGET plamatrix::plamatrix)
-        set(PLAMATRIX_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(PLAMATRIX_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
         add_subdirectory("${PLASFM_PLA_ROOT}/plamatrix"
                          "${CMAKE_CURRENT_BINARY_DIR}/_deps/plamatrix"
-                         EXCLUDE_FROM_ALL)
+                         ${_plasfm_source_visibility})
     endif()
     if(NOT TARGET placamera::placamera)
-        set(PLACAMERA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(PLACAMERA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(PLACAMERA_BUILD_STATE OFF CACHE BOOL "" FORCE)
-        set(PLACAMERA_BUILD_REFERENCE OFF CACHE BOOL "" FORCE)
-        set(PLACAMERA_BUILD_GDAL OFF CACHE BOOL "" FORCE)
         add_subdirectory("${PLASFM_PLA_ROOT}/placamera"
                          "${CMAKE_CURRENT_BINARY_DIR}/_deps/placamera"
-                         EXCLUDE_FROM_ALL)
+                         ${_plasfm_source_visibility})
     endif()
     if(NOT TARGET plabundle::plabundle)
-        if(EXISTS "${PLASFM_PLA_ROOT}/plabundle/src/camera/CameraState.h" AND
-           NOT EXISTS "${PLASFM_PLA_ROOT}/placamera/include/placamera/bundle_linearization.h")
-            message(FATAL_ERROR
-                "The PlaBundle and PlaCamera source trees are from incompatible revisions: "
-                "plabundle requires placamera/bundle_linearization.h. Use a matched installed "
-                "PLA prefix or update both source trees together.")
-        endif()
-        set(PLABUNDLE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-        set(PLABUNDLE_BUILD_BENCHMARKS OFF CACHE BOOL "" FORCE)
-        set(PLABUNDLE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-        set(PLABUNDLE_PLAMATRIX_SOURCE_DIR "${PLASFM_PLA_ROOT}/plamatrix"
-            CACHE PATH "" FORCE)
-        set(PLABUNDLE_PLACAMERA_SOURCE_DIR "${PLASFM_PLA_ROOT}/placamera"
-            CACHE PATH "" FORCE)
-        set(PLABUNDLE_PLACOORDINATE_SOURCE_DIR "${PLASFM_PLA_ROOT}/placoordinate"
-            CACHE PATH "" FORCE)
         add_subdirectory("${PLASFM_PLA_ROOT}/plabundle"
                          "${CMAKE_CURRENT_BINARY_DIR}/_deps/plabundle"
-                         EXCLUDE_FROM_ALL)
+                         ${_plasfm_source_visibility})
     endif()
 else()
-    find_package(placoordinate CONFIG REQUIRED COMPONENTS types)
-    find_package(plamatrix CONFIG REQUIRED)
-    find_package(placamera CONFIG REQUIRED)
-    find_package(plabundle CONFIG REQUIRED)
+    find_package(placoordinate 0.1 CONFIG REQUIRED COMPONENTS types)
+    find_package(plamatrix 1.1 CONFIG REQUIRED)
+    find_package(placamera 0.2 CONFIG REQUIRED)
+    find_package(plabundle 0.2 CONFIG REQUIRED)
 endif()
 
 foreach(_plasfm_target IN ITEMS
@@ -225,7 +209,7 @@ if(PLASFM_INSTALL)
     write_basic_package_version_file(
         "${CMAKE_CURRENT_BINARY_DIR}/plasfmConfigVersion.cmake"
         VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion)
+        COMPATIBILITY SameMinorVersion)
     configure_package_config_file(
         cmake/plasfmConfig.cmake.in
         "${CMAKE_CURRENT_BINARY_DIR}/plasfmConfig.cmake"

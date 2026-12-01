@@ -130,13 +130,27 @@ int main()
     pair.id = 200;
     problem.verifiedPairs.push_back(pair);
     const auto reconstruction = plasfm::run(problem);
-    assert(reconstruction.status == plasfm::Status::NotImplemented);
+    if (reconstruction.status != plasfm::Status::PartialSuccess || reconstruction.succeeded() ||
+        reconstruction.cameras.size() != 2 || reconstruction.cameras[0].registered ||
+        reconstruction.cameras[1].registered || reconstruction.points.size() != 1)
+    {
+        return 1;
+    }
     assert(reconstruction.points.size() == 1);
     assert(reconstruction.points.front().id == 10);
     assert(reconstruction.points.front().observationIds.size() == 2);
     assert(reconstruction.components.size() == 1);
     assert((reconstruction.components.front().imageIds == std::vector<plasfm::EntityId>{1, 2}));
     assert((reconstruction.components.front().pointIds == std::vector<plasfm::EntityId>{10}));
+
+    problem.images[1].camera = std::make_shared<const placamera::FramePinholeModel>(
+        second->withPose(second->instanceId(), first->pose()));
+    problem.observations[1].pixel = problem.observations[0].pixel;
+    const auto degenerate = plasfm::run(problem);
+    if (degenerate.status != plasfm::Status::Failed || degenerate.succeeded() || !degenerate.points.empty())
+    {
+        return 1;
+    }
 
     const placamera::GroundCoordinate wrongFrame{placamera::FrameId{"other"}, {0.0, 0.0, 5.0}};
     const auto invalid = plasfm::geometry::project(*first, wrongFrame);

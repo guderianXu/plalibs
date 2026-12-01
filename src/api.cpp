@@ -45,6 +45,32 @@ void publishDiagnostic(const Diagnostic& diagnostic, const Callbacks& callbacks)
     }
 }
 
+void publishIncompleteReconstruction(Result& result, bool unsupportedCameraModel, const Callbacks& callbacks)
+{
+    if (!result.points.empty())
+    {
+        result.status = Status::PartialSuccess;
+        result.diagnostics.push_back({DiagnosticSeverity::Info,
+                                      "pipeline_incomplete",
+                                      "SfM published usable geometry before the full reconstruction completed"});
+    }
+    else if (unsupportedCameraModel)
+    {
+        result.status = Status::UnsupportedCameraModel;
+        result.diagnostics.push_back({DiagnosticSeverity::Error,
+                                      "unsupported_camera_model",
+                                      "SfM could not reconstruct geometry with the supplied camera models"});
+    }
+    else
+    {
+        result.status = Status::Failed;
+        result.diagnostics.push_back({DiagnosticSeverity::Error,
+                                      "reconstruction_unavailable",
+                                      "SfM could not reconstruct any points from the supplied observations"});
+    }
+    publishDiagnostic(result.diagnostics.back(), callbacks);
+}
+
 void publishTracks(const std::vector<TrackInput>& tracks, Result& result)
 {
     result.tracks.reserve(tracks.size());
@@ -61,10 +87,17 @@ void publishTracks(const std::vector<TrackInput>& tracks, Result& result)
     }
 }
 
+struct TriangulationAttempts
+{
+    bool supportedPair = false;
+    bool unsupportedPair = false;
+};
+
 std::vector<PointResult> triangulatePointResults(
     const std::vector<TrackInput>& tracks,
     const Problem& problem,
-    const std::unordered_set<EntityId>* activeImageIds)
+    const std::unordered_set<EntityId>* activeImageIds,
+    TriangulationAttempts* attempts = nullptr)
 {
     std::unordered_map<EntityId, const ImageInput*> imagesById;
     imagesById.reserve(problem.images.size());
@@ -103,6 +136,17 @@ std::vector<PointResult> triangulatePointResults(
                 const geometry::TriangulationResult triangulation = geometry::triangulatePair(
                     *firstImage->second->camera, firstObservation.pixel,
                     *secondImage->second->camera, secondObservation.pixel);
+                if (attempts != nullptr)
+                {
+                    if (triangulation.status == geometry::Status::UnsupportedCameraModel)
+                    {
+                        attempts->unsupportedPair = true;
+                    }
+                    else
+                    {
+                        attempts->supportedPair = true;
+                    }
+                }
                 if (!triangulation.succeeded())
                 {
                     continue;
@@ -122,13 +166,14 @@ std::vector<PointResult> triangulatePointResults(
     return points;
 }
 
-void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
-                               const Problem& problem,
-                               Result& result,
-                               const Callbacks& callbacks,
-                               const std::unordered_set<EntityId>* activeImageIds = nullptr)
+TriangulationAttempts publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
+                                                const Problem& problem,
+                                                Result& result,
+                                                const Callbacks& callbacks,
+                                                const std::unordered_set<EntityId>* activeImageIds)
 {
-    result.points = triangulatePointResults(tracks, problem, activeImageIds);
+    TriangulationAttempts attempts;
+    result.points = triangulatePointResults(tracks, problem, activeImageIds, &attempts);
     std::unordered_set<EntityId> publishedIds;
     publishedIds.reserve(result.points.size());
     for (const PointResult& point : result.points)
@@ -149,6 +194,7 @@ void publishTriangulatedPoints(const std::vector<TrackInput>& tracks,
             publishDiagnostic(diagnostic, callbacks);
         }
     }
+    return attempts;
 }
 
 void publishComponents(const std::vector<TrackInput>& tracks,
@@ -410,6 +456,14 @@ bool mergeComponentResults(const Problem& problem,
                            Result& aggregate,
                            const Callbacks& callbacks)
 {
+    std::unordered_set<EntityId> registeredComponents;
+    for (const CameraResult& camera : aggregate.cameras)
+    {
+        if (camera.registered)
+        {
+            registeredComponents.insert(graph.imageToComponent.at(camera.imageId));
+        }
+    }
     std::unordered_map<EntityId, EntityId> observationComponents;
     for (const TrackInput& track : tracks)
     {
@@ -444,6 +498,8 @@ bool mergeComponentResults(const Problem& problem,
         if (firstComponent == observationComponents.end() || secondComponent == observationComponents.end() ||
             firstPoint == pointsByObservation.end() || secondPoint == pointsByObservation.end() ||
             firstComponent->second == secondComponent->second ||
+            !registeredComponents.contains(firstComponent->second) ||
+            !registeredComponents.contains(secondComponent->second) ||
             firstPoint->second->position.frame != secondPoint->second->position.frame)
         {
             continue;
@@ -686,7 +742,7 @@ bool refineMergedBundle(const Problem& problem,
         bundle::solveFrameBundle(images, tracks, bundleOptions);
     aggregate.diagnostics.insert(aggregate.diagnostics.end(),
                                 bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
-    if (!bundleResult.succeeded())
+    if (!bundleResult.succeeded() || bundleResult.points.empty())
     {
         return false;
     }
@@ -722,15 +778,28 @@ Result runIndependentComponents(const Problem& problem,
     Result aggregate;
     const std::vector<Problem> partitions = partitionComponentProblems(problem, tracks, graph);
     bool allSucceeded = true;
-    for (const Problem& partition : partitions)
+    bool sawUnsupportedComponent = false;
+    bool sawOtherComponent = false;
+    for (std::size_t index = 0; index < partitions.size(); ++index)
     {
+        const Problem& partition = partitions[index];
+        if (partition.verifiedPairs.empty() && partition.tracks.empty())
+        {
+            // A valid input problem can contain an isolated image with no track.
+            publishCameras(partition, aggregate, std::nullopt, nullptr);
+            aggregate.components.push_back(graph.components[index]);
+            allSucceeded = false;
+            continue;
+        }
         const Result local = run(partition, options, callbacks);
         aggregate.cameras.insert(aggregate.cameras.end(), local.cameras.begin(), local.cameras.end());
         aggregate.points.insert(aggregate.points.end(), local.points.begin(), local.points.end());
         aggregate.tracks.insert(aggregate.tracks.end(), local.tracks.begin(), local.tracks.end());
         aggregate.components.insert(aggregate.components.end(), local.components.begin(), local.components.end());
         aggregate.diagnostics.insert(aggregate.diagnostics.end(), local.diagnostics.begin(), local.diagnostics.end());
-        allSucceeded = allSucceeded && local.status == Status::Success;
+        allSucceeded = allSucceeded && local.succeeded();
+        sawUnsupportedComponent = sawUnsupportedComponent || local.status == Status::UnsupportedCameraModel;
+        sawOtherComponent = sawOtherComponent || local.status != Status::UnsupportedCameraModel;
         if (local.status == Status::Cancelled)
         {
             aggregate.status = Status::Cancelled;
@@ -742,30 +811,30 @@ Result runIndependentComponents(const Problem& problem,
                         mergeComponentResults(problem, tracks, graph, aggregate, callbacks);
     if (merged)
     {
-        const bool bundled = refineMergedBundle(problem, tracks, graph, options, aggregate);
+        const bool bundled = allSucceeded && refineMergedBundle(problem, tracks, graph, options, aggregate);
         const Diagnostic diagnostic{bundled ? DiagnosticSeverity::Info : DiagnosticSeverity::Warning,
                                     bundled ? "global_bundle_solved" : "global_bundle_skipped",
                                     bundled ? "merged components were refined by plabundle"
-                                            : "merged components were kept without a usable global bundle solution"};
+                                            : "merged components were kept without full global bundle refinement"};
         aggregate.diagnostics.push_back(diagnostic);
         publishDiagnostic(diagnostic, callbacks);
-        if (bundled && allSucceeded)
+        if (bundled)
         {
             aggregate.status = Status::Success;
             return aggregate;
         }
     }
-    else
+    else if (!aggregate.points.empty())
     {
         const Diagnostic pending{DiagnosticSeverity::Info,
                                  "component_merge_pending",
                                  problem.componentTies.empty()
-                                     ? "independent components were reconstructed but still use separate Sim(3) gauges"
+                                     ? "the input components have no ties to establish a common Sim(3) gauge"
                                      : "component ties did not produce a complete Sim(3) merge"};
         aggregate.diagnostics.push_back(pending);
         publishDiagnostic(pending, callbacks);
     }
-    aggregate.status = allSucceeded ? Status::NotImplemented : Status::Failed;
+    publishIncompleteReconstruction(aggregate, sawUnsupportedComponent && !sawOtherComponent, callbacks);
     return aggregate;
 }
 
@@ -946,8 +1015,7 @@ bool registerIncrementalImages(const Problem& problem,
                                const Callbacks& callbacks,
                                std::unordered_set<EntityId>& registeredImageIds)
 {
-    registeredImageIds.clear();
-    if (!result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
+    if (registeredImageIds.empty() || !result.initialPairId || problem.verifiedPairs.empty() || result.points.empty())
     {
         return false;
     }
@@ -961,8 +1029,7 @@ bool registerIncrementalImages(const Problem& problem,
     }
 
     std::vector<EntityId> registeredOrder{pair->firstImageId, pair->secondImageId};
-    std::unordered_set<EntityId> registered(registeredOrder.begin(), registeredOrder.end());
-    registeredImageIds = registered;
+    std::unordered_set<EntityId> registered = registeredImageIds;
     registration::ResectionOptions resectionOptions;
     resectionOptions.minimumCorrespondences = 6;
 
@@ -1303,7 +1370,8 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     }
     const std::unordered_set<EntityId>* activeImages =
         initialRegisteredImages.empty() ? nullptr : &initialRegisteredImages;
-    publishTriangulatedPoints(tracks, geometryProblem, result, callbacks, activeImages);
+    const TriangulationAttempts attempts =
+        publishTriangulatedPoints(tracks, geometryProblem, result, callbacks, activeImages);
     publishComponents(tracks, geometryProblem, result);
     if (callbacks.onProgress)
     {
@@ -1372,10 +1440,7 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     }
     else
     {
-        result.status = Status::NotImplemented;
-        result.diagnostics.push_back({DiagnosticSeverity::Info,
-                                      "pipeline_incomplete",
-                                      "SfM reconstruction returned a partial result"});
+        publishIncompleteReconstruction(result, attempts.unsupportedPair && !attempts.supportedPair, callbacks);
     }
     return result;
 }

@@ -1,0 +1,41 @@
+name: CPU stack
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source-and-installed:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out locked PLA dependencies
+        run: bash scripts/fetch-cpu-stack.sh "$RUNNER_TEMP/pla-sources"
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtest-dev libtinyxml2-dev ninja-build
+      - name: Configure CPU source build
+        run: |
+          cmake -S . -B build/cpu -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPLASFM_PLA_ROOT="$RUNNER_TEMP/pla-sources" \
+            -DPLASFM_INSTALL=ON -DPLASFM_BUILD_TESTS=ON \
+            -DPLACOORDINATE_BUILD_TESTS=ON -DPLACAMERA_BUILD_TESTS=ON \
+            -DPLABUNDLE_BUILD_TESTS=ON \
+            -DPLAMATRIX_WITH_CUDA=OFF -DPLAMATRIX_WITH_OPENCL=OFF -DPLAMATRIX_WITH_VULKAN=OFF
+      - name: Build, test and install
+        run: |
+          cmake --build build/cpu --parallel 2
+          ctest --test-dir build/cpu --output-on-failure
+          cmake --install build/cpu --prefix "$RUNNER_TEMP/pla-install"
+      - name: Build and run an independent installed-package consumer
+        run: |
+          cmake -S tests/consumer -B build/consumer -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/pla-install"
+          cmake --build build/consumer --parallel 2
+          ctest --test-dir build/consumer --output-on-failure

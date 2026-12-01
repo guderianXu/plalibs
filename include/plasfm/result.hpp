@@ -18,6 +18,8 @@ enum class Status
     Cancelled,
     Failed,
     NotImplemented,
+    /** Usable geometry was published before the full reconstruction completed. */
+    PartialSuccess,
 };
 
 struct Diagnostic
@@ -37,7 +39,7 @@ struct CameraResult
     EntityId imageId = 0;
     placamera::RasterModelPtr model;
     std::optional<placamera::Pose> pose;
-    /** True when this camera was registered into the current SfM gauge. */
+    /** True when this camera was registered into its reconstruction component's gauge. */
     bool registered = false;
 };
 
@@ -74,6 +76,7 @@ struct Result
     std::vector<ComponentResult> components;
     std::vector<Diagnostic> diagnostics;
 
+    /** True for a complete reconstruction. Check status to accept PartialSuccess. */
     bool succeeded() const noexcept
     {
         return status == Status::Success;

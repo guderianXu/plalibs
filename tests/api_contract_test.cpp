@@ -1,5 +1,8 @@
 #include <plasfm/sfm.hpp>
 
+#include <placamera/frame_camera.h>
+
+#include <algorithm>
 #include <cassert>
 #include <memory>
 #include <optional>
@@ -122,11 +125,47 @@ int main()
     verifiedPair.id = 200;
     trackProblem.verifiedPairs.push_back(std::move(verifiedPair));
     const plasfm::Result tracked = plasfm::run(trackProblem);
-    assert(tracked.status == plasfm::Status::NotImplemented);
+    if (tracked.status != plasfm::Status::UnsupportedCameraModel || tracked.succeeded() ||
+        !tracked.points.empty() || tracked.cameras.size() != 2 ||
+        std::any_of(tracked.cameras.begin(), tracked.cameras.end(),
+                    [](const plasfm::CameraResult& camera) { return camera.registered; }) ||
+        std::none_of(tracked.diagnostics.begin(), tracked.diagnostics.end(),
+                     [](const plasfm::Diagnostic& diagnostic) { return diagnostic.code == "unsupported_camera_model"; }))
+    {
+        return 1;
+    }
     assert(tracked.initialPairId.has_value() && *tracked.initialPairId == 200);
     assert(tracked.tracks.size() == 1);
     assert(tracked.tracks.front().id == 10);
     assert((tracked.tracks.front().observationIds == std::vector<plasfm::EntityId>{10, 20}));
+
+    const placamera::FrameId world{"world"};
+    const auto definition = placamera::FramePinholeDefinition::create(
+        placamera::CameraDefinitionId{"frame"}, placamera::FrameIntrinsics{100.0, 100.0, 50.0, 50.0},
+        placamera::BrownConradyDistortion{}, placamera::PixelConvention::PixelCenter, world);
+    const auto frameCamera = [&](const char* id) {
+        return std::make_shared<placamera::FramePinholeModel>(placamera::FramePinholeModel::create(
+            placamera::CameraInstanceId{id}, placamera::ImageId{id}, definition,
+            placamera::ImageSize{100, 100},
+            placamera::Pose::create(world, {}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0})));
+    };
+    plasfm::Problem mixedTracks;
+    mixedTracks.images = {{1, placamera::ImageId{"frame-1"}, frameCamera("frame-1")},
+                          trackProblem.images[1],
+                          {3, placamera::ImageId{"frame-3"}, frameCamera("frame-3")}};
+    mixedTracks.tracks = {{10, {{10, 1, 10, {10.0, 20.0}}, {20, 2, 10, {11.0, 21.0}}}},
+                          {30, {{30, 2, 30, {19.0, 30.0}}, {40, 3, 30, {20.0, 31.0}}}}};
+    if (plasfm::run(mixedTracks).status != plasfm::Status::UnsupportedCameraModel)
+    {
+        return 1;
+    }
+    plasfm::Problem noPair;
+    noPair.images = {trackProblem.images[1]};
+    noPair.tracks = {{10, {{20, 2, 10, {11.0, 21.0}}}}};
+    if (plasfm::run(noPair).status != plasfm::Status::Failed)
+    {
+        return 1;
+    }
 
     plasfm::Problem tieProblem;
     tieProblem.images = trackProblem.images;
