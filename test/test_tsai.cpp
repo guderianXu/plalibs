@@ -40,3 +40,23 @@ TEST(PlaCameraTsai, PixelWriterKeepsVersionedInterchangeLayout)
               "k1 = 0\nk2 = 0\nk3 = 0\np1 = 0\np2 = 0\nC = -1 2 3\n"
               "R = 1 0 0 0 1 0 0 0 1\n");
 }
+
+TEST(PlaCameraTsai, RejectsWritingWideAngleGeometryAsPinhole)
+{
+    placamera::FrameIntrinsics intrinsics{100.0, 110.0, 50.0, 55.0};
+    intrinsics.projection = {.xi = -0.2, .alpha = 0.6};
+    const placamera::FrameId frame("world");
+    const auto definition = placamera::CentralCameraDefinition::create(placamera::CameraDefinitionId("wide"),
+                                                                      intrinsics,
+                                                                      {},
+                                                                      placamera::PixelConvention::PixelCenter,
+                                                                      frame,
+                                                                      false,
+                                                                      placamera::FrameProjectionModel::DoubleSphere);
+    const auto pose = placamera::Pose::create(
+        frame, {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    std::stringstream stream;
+    const auto result = placamera::writeTsaiFramePinhole(stream, {definition, pose});
+    EXPECT_EQ(result.errorCode(), placamera::CameraErrorCode::UnsupportedModel);
+    EXPECT_TRUE(stream.str().empty());
+}

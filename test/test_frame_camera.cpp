@@ -384,6 +384,130 @@ namespace
         }
     }
 
+    TEST(FramePinholeModelTest, ProjectsAdditionalWideAngleFamiliesWithBrownDistortion)
+    {
+        struct Sample
+        {
+            FrameProjectionModel model;
+            FrameProjectionParameters parameters;
+            double sample;
+            double line;
+        };
+        const std::array<Sample, 5> samples{{
+            {FrameProjectionModel::Unified, {.xi = 0.35}, 447.5904044374942, 239.4303943522801},
+            {FrameProjectionModel::ExtendedUnified, {.alpha = 0.7, .beta = 1.2}, 460.41407734932994, 223.10935610085278},
+            {FrameProjectionModel::DoubleSphere, {.xi = -0.2, .alpha = 0.65}, 476.3111323781232, 202.87674060966134},
+            {FrameProjectionModel::StereographicFisheye, {}, 462.6692543618501, 220.23913081219078},
+            {FrameProjectionModel::OrthographicFisheye, {}, 459.3273555790244, 224.49245653578708},
+        }};
+        const GroundCoordinate point{FrameId("world"), {0.3, -0.4, 1.0}};
+        for (const auto& sample : samples)
+        {
+            FrameIntrinsics intrinsics{220.0, 210.0, 400.0, 300.0};
+            intrinsics.projection = sample.parameters;
+            const auto model = makeModel(FramePinholeDefinition::create(CameraDefinitionId("wide-angle"),
+                                                                        intrinsics,
+                                                                        BrownConradyDistortion{0.025},
+                                                                        PixelConvention::PixelCenter,
+                                                                        point.frame,
+                                                                        false,
+                                                                        sample.model));
+            const auto projected = model.groundToImage(point);
+            ASSERT_TRUE(projected) << projected.message();
+            EXPECT_NEAR(projected.value().image.sample, sample.sample, 1.0e-11);
+            EXPECT_NEAR(projected.value().image.line, sample.line, 1.0e-11);
+            const auto locus = model.imageToImagingLocus({sample.sample, sample.line});
+            ASSERT_TRUE(locus) << locus.message();
+            EXPECT_NEAR(locus.value().direction[0], 0.2683281572999747, 1.0e-9);
+            EXPECT_NEAR(locus.value().direction[1], -0.3577708763999664, 1.0e-9);
+            EXPECT_NEAR(locus.value().direction[2], 0.8944271909999159, 1.0e-9);
+        }
+    }
+
+    TEST(FramePinholeModelTest, RejectsAmbiguousWideAngleRaysAndInvalidShapeParameters)
+    {
+        FrameIntrinsics intrinsics{100.0, 100.0, 200.0, 200.0};
+        const auto define = [&](FrameProjectionModel model)
+        {
+            return FramePinholeDefinition::create(CameraDefinitionId("wide-angle-domain"),
+                                                   intrinsics,
+                                                   {},
+                                                   PixelConvention::PixelCenter,
+                                                   FrameId("world"),
+                                                   false,
+                                                   model);
+        };
+        const GroundCoordinate rear{FrameId("world"), {1.0, 0.0, -0.25}};
+        const auto orthographic = makeModel(define(FrameProjectionModel::OrthographicFisheye));
+        EXPECT_FALSE(orthographic.groundToImage(rear));
+        EXPECT_EQ(orthographic.imageToImagingLocus({301.0, 200.0}).errorCode(), CameraErrorCode::OutsideModelDomain);
+        const auto stereographic = makeModel(define(FrameProjectionModel::StereographicFisheye));
+        const auto rear_pixel = stereographic.groundToImage(rear);
+        ASSERT_TRUE(rear_pixel) << rear_pixel.message();
+        const auto rear_ray = stereographic.imageToImagingLocus(rear_pixel.value().image);
+        ASSERT_TRUE(rear_ray) << rear_ray.message();
+        EXPECT_NEAR(rear_ray.value().direction[2], -0.242535625036333, 1.0e-12);
+        EXPECT_FALSE(stereographic.groundToImage({rear.frame, {0.0, 0.0, -1.0}}));
+
+        intrinsics.projection = {.alpha = 0.8, .beta = 2.0};
+        const auto extended = makeModel(define(FrameProjectionModel::ExtendedUnified));
+        EXPECT_EQ(extended.imageToImagingLocus({300.0, 200.0}).errorCode(), CameraErrorCode::OutsideModelDomain);
+        intrinsics.projection.beta = 0.0;
+        EXPECT_THROW(define(FrameProjectionModel::ExtendedUnified), CameraValidationError);
+        intrinsics.projection = {.xi = -1.0, .alpha = 0.6};
+        EXPECT_THROW(define(FrameProjectionModel::DoubleSphere), CameraValidationError);
+    }
+
+    TEST(FramePinholeModelTest, OrthographicHorizonSurvivesRasterRounding)
+    {
+        const FrameIntrinsics intrinsics{100.0, 100.0, 200.0, 200.0};
+        const auto model = makeModel(FramePinholeDefinition::create(CameraDefinitionId("orthographic"),
+                                                                    intrinsics,
+                                                                    {},
+                                                                    PixelConvention::PixelCenter,
+                                                                    FrameId("world"),
+                                                                    false,
+                                                                    FrameProjectionModel::OrthographicFisheye));
+        const auto projected = model.groundToImage({FrameId("world"), {1.0, 4.0, 0.0}});
+        ASSERT_TRUE(projected) << projected.message();
+        const auto ray = model.imageToImagingLocus(projected.value().image);
+        ASSERT_TRUE(ray) << ray.message();
+        EXPECT_NEAR(ray.value().direction[0], 0.242535625036333, 1.0e-12);
+        EXPECT_NEAR(ray.value().direction[1], 0.970142500145332, 1.0e-12);
+        EXPECT_NEAR(ray.value().direction[2], 0.0, 1.0e-12);
+    }
+
+    TEST(FramePinholeModelTest, WideAngleShapeSurvivesNumericCalibrationWriteback)
+    {
+        FrameCalibration calibration;
+        calibration.f = 220.0;
+        calibration.cx = 400.0;
+        calibration.cy = 300.0;
+        calibration.principalPointDecomposition = PrincipalPointDecomposition{390.0, 295.0, 10.0, 5.0};
+        const auto definition = FramePinholeDefinition::create(CameraDefinitionId("wide-angle"),
+                                                               calibration,
+                                                               PixelConvention::PixelCenter,
+                                                               FrameId("world"),
+                                                               false,
+                                                               1.0,
+                                                               1,
+                                                               1,
+                                                               FrameProjectionModel::DoubleSphere,
+                                                               {},
+                                                               {.xi = -0.2, .alpha = 0.65});
+        auto state = FramePinholeNumericState::fromModel(makeModel(definition));
+        calibration.k1 = 0.025;
+        state.setCalibration(calibration);
+        const auto resized = state.scaledIntrinsics(2.0, 0.5);
+        const auto rebound =
+            resized.toModel(CameraInstanceId("resized-camera"), CameraDefinitionId("resized-wide-angle"));
+        ASSERT_TRUE(rebound) << rebound.message();
+        const auto projected = rebound.value()->groundToImage({FrameId("world"), {0.3, -0.4, 1.0}});
+        ASSERT_TRUE(projected) << projected.message();
+        EXPECT_NEAR(projected.value().image.sample, 953.1222647562464, 1.0e-10);
+        EXPECT_NEAR(projected.value().image.line, 98.87591174791785, 1.0e-10);
+    }
+
     TEST(FramePinholeModelTest, DistinguishesFrontOnlyAndFullSphereFisheyeDomains)
     {
         FrameCalibration calibration;

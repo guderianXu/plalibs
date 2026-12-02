@@ -35,7 +35,8 @@ namespace placamera::internal
                                                      const std::optional<PrincipalPointDecomposition>&
                                                          principalPointDecomposition,
                                                      const ImageCoordinate& image,
-                                                     const EvaluationOptions& options);
+                                                     const EvaluationOptions& options,
+                                                     bool restrictToProjectionDomain = false);
 
     EvaluationResult<Projection> projectFrame(const FrameId& groundFrame,
                                               const ImageSize& imageSize,

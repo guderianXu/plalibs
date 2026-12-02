@@ -1,5 +1,7 @@
 #include "frame_camera_math.h"
 
+#include "../../internal/radial_polynomial.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -14,8 +16,7 @@ namespace placamera::internal
 
         bool usesBrownDistortion(FrameProjectionModel model) noexcept
         {
-            return model == FrameProjectionModel::Perspective || model == FrameProjectionModel::Fisheye ||
-                   model == FrameProjectionModel::EquidistantFisheye || model == FrameProjectionModel::EquisolidFisheye;
+            return model != FrameProjectionModel::Spherical && model != FrameProjectionModel::Cylindrical;
         }
 
         bool requiresPositiveDepth(FrameProjectionModel model) noexcept
@@ -115,7 +116,99 @@ namespace placamera::internal
             return multiply(rodrigues(scaled_rotation), translated);
         }
 
-        bool cameraPlane(FrameProjectionModel model, const Vector3& camera, NormalizedCoordinate* plane) noexcept
+        // For all three sphere-based models, use the inverse branch connected to the forward optical axis.
+        // See Usenko et al., The Double Sphere Camera Model, equations (7)–(23) and (40)–(51).
+        bool sphereProjection(FrameProjectionModel model,
+                              const FrameProjectionParameters& shape,
+                              const Vector3& camera,
+                              NormalizedCoordinate* plane) noexcept
+        {
+            if (shape.frontHemisphereOnly && camera[2] <= 0.0)
+            {
+                return false;
+            }
+            const double norm = std::hypot(camera[0], camera[1], camera[2]);
+            if (!std::isfinite(norm) || norm <= std::sqrt(MinimumDirectionNorm))
+            {
+                return false;
+            }
+            const double x = camera[0] / norm;
+            const double y = camera[1] / norm;
+            const double z = camera[2] / norm;
+            if (shape.xi > 1.0 && z <= -1.0 / shape.xi)
+            {
+                return false;
+            }
+
+            const double shifted_z = z + shape.xi;
+            const double alpha = shape.alpha;
+            const double distance = std::hypot(std::sqrt(shape.beta) * std::hypot(x, y), shifted_z);
+            const double branch = std::min(alpha, 1.0 - alpha) / std::max(alpha, 1.0 - alpha);
+            const double denominator = alpha * distance + (1.0 - alpha) * shifted_z;
+            if (denominator <= 0.0 ||
+                (model != FrameProjectionModel::Unified && shifted_z <= -branch * distance))
+            {
+                return false;
+            }
+            *plane = {x / denominator, y / denominator};
+            return std::isfinite((*plane)[0]) && std::isfinite((*plane)[1]);
+        }
+
+        bool sphereBearing(FrameProjectionModel model,
+                           const FrameProjectionParameters& shape,
+                           double x,
+                           double y,
+                           Vector3* bearing) noexcept
+        {
+            const double radius = std::hypot(x, y);
+            double mz = 1.0;
+            if (shape.alpha != 0.0)
+            {
+                const double alpha = shape.alpha;
+                const double scaled_radius = std::sqrt(shape.beta) * radius;
+                const double scaled_radius_squared = scaled_radius * scaled_radius;
+                const double discriminant = 1.0 - (2.0 * alpha - 1.0) * scaled_radius_squared;
+                if (!std::isfinite(discriminant) || discriminant <= 0.0)
+                {
+                    return false;
+                }
+                mz = (1.0 - alpha * alpha * scaled_radius_squared) /
+                     (alpha * std::sqrt(discriminant) + (1.0 - alpha));
+            }
+            if (shape.xi == 0.0)
+            {
+                *bearing = {x, y, mz};
+            }
+            else
+            {
+                // Intersect the ray from the shifted centre with the unit sphere.
+                const double norm = std::hypot(radius, mz);
+                const double axial = mz / norm;
+                const double transverse = (radius / norm) * shape.xi;
+                const double discriminant = 1.0 - transverse * transverse;
+                if (!std::isfinite(discriminant) || discriminant <= 0.0)
+                {
+                    return false;
+                }
+                const double projection = shape.xi * axial;
+                const double root = std::sqrt(discriminant);
+                const double length = projection < 0.0
+                                          ? (1.0 - shape.xi * shape.xi) / (root - projection)
+                                          : projection + root;
+                if (length <= 0.0)
+                {
+                    return false;
+                }
+                *bearing = {length * (x / norm), length * (y / norm), length * axial - shape.xi};
+            }
+            NormalizedCoordinate unused_plane{};
+            return sphereProjection(model, shape, *bearing, &unused_plane);
+        }
+
+        bool cameraPlane(FrameProjectionModel model,
+                         const FrameProjectionParameters& shape,
+                         const Vector3& camera,
+                         NormalizedCoordinate* plane) noexcept
         {
             const double x = camera[0];
             const double y = camera[1];
@@ -129,8 +222,18 @@ namespace placamera::internal
                 *plane = {x / z, y / z};
                 return std::isfinite((*plane)[0]) && std::isfinite((*plane)[1]);
             }
+            if (model == FrameProjectionModel::OrthographicFisheye)
+            {
+                const double norm = std::hypot(x, y, z);
+                if (z < 0.0 || !std::isfinite(norm) || norm <= std::sqrt(MinimumDirectionNorm))
+                {
+                    return false;
+                }
+                *plane = {x / norm, y / norm};
+                return true;
+            }
             if (model == FrameProjectionModel::Fisheye || model == FrameProjectionModel::EquidistantFisheye ||
-                model == FrameProjectionModel::EquisolidFisheye)
+                model == FrameProjectionModel::EquisolidFisheye || model == FrameProjectionModel::StereographicFisheye)
             {
                 if (model == FrameProjectionModel::Fisheye && z <= 0.0)
                 {
@@ -150,6 +253,13 @@ namespace placamera::internal
                     }
                     *plane = {0.0, 0.0};
                     return true;
+                }
+                if (model == FrameProjectionModel::StereographicFisheye)
+                {
+                    const double norm = std::sqrt(norm_squared);
+                    const double image_radius = z < 0.0 ? 2.0 * ((norm - z) / radius) : 2.0 * (radius / (norm + z));
+                    *plane = {(x / radius) * image_radius, (y / radius) * image_radius};
+                    return std::isfinite((*plane)[0]) && std::isfinite((*plane)[1]);
                 }
                 const double theta = std::atan2(radius, z);
                 const double image_radius =
@@ -179,6 +289,11 @@ namespace placamera::internal
                 *plane = {std::atan2(x, z), y / horizontal};
                 return std::isfinite((*plane)[1]);
             }
+            if (model == FrameProjectionModel::Unified || model == FrameProjectionModel::ExtendedUnified ||
+                model == FrameProjectionModel::DoubleSphere)
+            {
+                return sphereProjection(model, shape, camera, plane);
+            }
             return false;
         }
 
@@ -189,7 +304,7 @@ namespace placamera::internal
                                 ImageCoordinate* image) noexcept
         {
             NormalizedCoordinate plane{};
-            if (!cameraPlane(model, camera, &plane))
+            if (!cameraPlane(model, intrinsics.projection, camera, &plane))
             {
                 return false;
             }
@@ -213,21 +328,49 @@ namespace placamera::internal
                       const EvaluationOptions& options)
         {
             const auto plane_result =
-                undistort(intrinsics, distortion, model, principalPointDecomposition, image, options);
+                undistort(intrinsics, distortion, model, principalPointDecomposition, image, options, true);
             if (!plane_result)
             {
                 return EvaluationResult<Vector3>::failure(plane_result.errorCode(), plane_result.message());
             }
             const double x = plane_result.value()[0];
             const double y = plane_result.value()[1];
+            double achieved_precision = plane_result.achievedPrecisionPixels();
             Vector3 bearing{};
             if (model == FrameProjectionModel::Perspective)
             {
                 const double z = depthAxisFlipped ? -1.0 : 1.0;
                 bearing = {x * z, y * z, z};
             }
+            else if (model == FrameProjectionModel::OrthographicFisheye)
+            {
+                const double radius = std::hypot(x, y);
+                if (radius <= 1.0)
+                {
+                    bearing = {x, y, std::sqrt((1.0 - radius) * (1.0 + radius))};
+                }
+                else
+                {
+                    // Pixel rounding and Brown inversion can place a true horizon ray slightly outside the unit disk.
+                    bearing = {x / radius, y / radius, 0.0};
+                    ImageCoordinate boundary{};
+                    if (!projectCameraPoint(intrinsics, distortion, model, bearing, &boundary))
+                    {
+                        return EvaluationResult<Vector3>::failure(CameraErrorCode::OutsideModelDomain,
+                                                                  "invalid orthographic horizon ray");
+                    }
+                    achieved_precision = std::max(std::abs(boundary.sample - image.sample),
+                                                  std::abs(boundary.line - image.line));
+                    if (achieved_precision > options.desiredPrecisionPixels)
+                    {
+                        return EvaluationResult<Vector3>::failure(
+                            CameraErrorCode::OutsideModelDomain, "pixel lies outside the orthographic projection domain");
+                    }
+                }
+            }
             else if (model == FrameProjectionModel::Fisheye || model == FrameProjectionModel::EquidistantFisheye ||
-                     model == FrameProjectionModel::EquisolidFisheye)
+                     model == FrameProjectionModel::EquisolidFisheye ||
+                     model == FrameProjectionModel::StereographicFisheye)
             {
                 const double radius = std::hypot(x, y);
                 if ((model == FrameProjectionModel::Fisheye && radius >= HalfPi) ||
@@ -242,6 +385,10 @@ namespace placamera::internal
                 if (model == FrameProjectionModel::EquisolidFisheye)
                 {
                     theta = 2.0 * std::asin(radius * 0.5);
+                }
+                else if (model == FrameProjectionModel::StereographicFisheye)
+                {
+                    theta = 2.0 * std::atan(radius * 0.5);
                 }
                 if (model == FrameProjectionModel::Fisheye)
                 {
@@ -282,6 +429,15 @@ namespace placamera::internal
                 }
                 bearing = {std::sin(x), y, std::cos(x)};
             }
+            else if (model == FrameProjectionModel::Unified || model == FrameProjectionModel::ExtendedUnified ||
+                     model == FrameProjectionModel::DoubleSphere)
+            {
+                if (!sphereBearing(model, intrinsics.projection, x, y, &bearing))
+                {
+                    return EvaluationResult<Vector3>::failure(
+                        CameraErrorCode::OutsideModelDomain, "pixel lies outside the invertible sphere projection domain");
+                }
+            }
             else
             {
                 return EvaluationResult<Vector3>::failure(CameraErrorCode::UnsupportedModel,
@@ -298,7 +454,7 @@ namespace placamera::internal
             {
                 value *= inverse_norm;
             }
-            return EvaluationResult<Vector3>::success(bearing, plane_result.achievedPrecisionPixels());
+            return EvaluationResult<Vector3>::success(bearing, achieved_precision);
         }
 
     } // namespace
@@ -435,7 +591,8 @@ namespace placamera::internal
               FrameProjectionModel projectionModel,
               const std::optional<PrincipalPointDecomposition>& principalPointDecomposition,
               const ImageCoordinate& image,
-              const EvaluationOptions& options)
+              const EvaluationOptions& options,
+              bool restrictToProjectionDomain)
     {
         if (!validOptions(options) || !finiteImage(image))
         {
@@ -456,6 +613,36 @@ namespace placamera::internal
             distortion.tangentialP3 == 0.0 && distortion.tangentialP4 == 0.0)
         {
             return EvaluationResult<NormalizedCoordinate>::success({x, y}, 0.0);
+        }
+        if (restrictToProjectionDomain && projectionModel == FrameProjectionModel::Fisheye &&
+            distortion.tangentialP1 == 0.0 && distortion.tangentialP2 == 0.0)
+        {
+            const double coefficients[] = {
+                distortion.radialK1, distortion.radialK2, distortion.radialK3, distortion.radialK4};
+            const double radius = std::hypot(x, y);
+            const auto angle = invertBoundedRadial(coefficients, std::size(coefficients), radius, HalfPi);
+            if (!angle)
+            {
+                return EvaluationResult<NormalizedCoordinate>::failure(
+                    CameraErrorCode::OutsideModelDomain, "pixel lies outside the increasing fisheye distortion branch");
+            }
+            if (radius > 0.0)
+            {
+                x = (x / radius) * *angle;
+                y = (y / radius) * *angle;
+            }
+            double distorted_x = 0.0;
+            double distorted_y = 0.0;
+            distort(distortion, x, y, &distorted_x, &distorted_y);
+            const auto pixel = pixelFromPlane(intrinsics, distorted_x, distorted_y);
+            const double achieved_precision =
+                std::max(std::abs(pixel.sample - image.sample), std::abs(pixel.line - image.line));
+            if (!std::isfinite(achieved_precision) || achieved_precision > options.desiredPrecisionPixels)
+            {
+                return EvaluationResult<NormalizedCoordinate>::failure(
+                    CameraErrorCode::NonConvergence, "fisheye distortion inverse could not reach the requested precision");
+            }
+            return EvaluationResult<NormalizedCoordinate>::success({x, y}, achieved_precision);
         }
 
         double achieved_precision = 0.0;

@@ -151,12 +151,32 @@ offset optimization update the two terms separately, avoiding a lossy
 | `Fisheye` | equidistant angle, front hemisphere | radius `< pi/2` |
 | `EquidistantFisheye` | `rho = theta`, full sphere | radius `< pi` |
 | `EquisolidFisheye` | `rho = 2 sin(theta/2)`, full sphere | radius `< 2` |
+| `StereographicFisheye` | `rho = 2 tan(theta/2)`, excludes the rear optical axis | finite radius |
+| `OrthographicFisheye` | `rho = sin(theta)`, front hemisphere | radius `<= 1` |
+| `Unified` | divide by `z + xi * norm(ray)` | invertible branch connected to the forward optical axis |
+| `ExtendedUnified` | divide by `alpha * sqrt(beta * (x*x + y*y) + z*z) + (1-alpha) * z` | invertible branch connected to the forward optical axis |
+| `DoubleSphere` | apply the Extended Unified denominator with `beta = 1` to the ray shifted by `xi * norm(ray)` along z | invertible branch connected to the forward optical axis |
 | `Spherical` | longitude/latitude | longitude `[-pi, pi]`, latitude `[-pi/2, pi/2]` |
 | `Cylindrical` | longitude and `y/horizontal` | longitude `[-pi, pi]` |
 
-Brown distortion applies to Perspective and the three fisheye families.
-Spherical and Cylindrical definitions retain their pixel calibration for
-projection, while their default optimization layout refines pose only.
+Perspective, all fisheye families, Unified, Extended Unified, and Double Sphere
+apply optional Brown distortion after the projection. Spherical and Cylindrical
+use their pixel calibration and refine pose only.
+
+Set `FrameIntrinsics::projection` when constructing a shape-based camera:
+
+```cpp
+placamera::FrameIntrinsics intrinsics{600.0, 610.0, 640.0, 480.0};
+intrinsics.projection = {.xi = -0.15, .alpha = 0.6};
+auto definition = placamera::CentralCameraDefinition::create(
+    placamera::CameraDefinitionId("wide-camera"), intrinsics, {},
+    placamera::PixelConvention::PixelCenter, placamera::FrameId("world"),
+    false, placamera::FrameProjectionModel::DoubleSphere);
+```
+
+Unified uses `xi >= 0`. Extended Unified uses `alpha` in `[0, 1]` and
+`beta > 0`. Double Sphere uses `xi > -1` and `alpha` in `[0, 1]`.
+The existing optimization layout holds these projection shape coefficients fixed.
 
 ## Rolling shutter and capture topology
 
@@ -269,6 +289,14 @@ The import DTO has one source of truth for each concern:
 
 See `examples/project_import.cpp` for a complete executable that binds imported
 frames and keeps the resulting models in caller-owned storage.
+
+For COLMAP, `makeCentralCameraGeometry` can bind the equidistant and radial
+fisheye variants, `OPENCV_FISHEYE`, and `EUCM` as native cameras, with the
+source model's positive-depth domain. Use
+`ColmapProjector::create(*camera.sourceColmapCamera)` for source-model geometry
+such as `FOV`, division, thin-prism, and rational `FULL_OPENCV`. Its
+`projectRay` and `unproject` methods use a camera-coordinate ray and PlaCamera
+zero-based pixel coordinates.
 
 ## Select optimization parameters
 
@@ -427,8 +455,9 @@ if (!restored)
 ```
 
 Frame definition schema 4 stores the projection family, sensor mount, and
-optional exact principal-point decomposition;
-instance schema 2 stores acquisition topology and rolling motion. The decoder
+optional exact principal-point decomposition. The new wide-angle definitions
+use schema 5 to also store the projection shape coefficients.
+Instance schema 2 stores acquisition topology and rolling motion. The decoder
 migrates definition schemas 1 through 3 and instance schema 1 with explicit
 defaults. RPC instance schema 2 stores its correction domain and only the
 matching payload; schema 1 migrates to normalized-image correction. Line-scan

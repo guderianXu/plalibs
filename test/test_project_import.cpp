@@ -55,8 +55,37 @@ namespace
         EXPECT_EQ(imported.cameras[0].sourceColmapCamera->model, "OPENCV_FISHEYE");
         EXPECT_EQ(imported.cameras[0].sourceColmapCamera->width, 800);
         EXPECT_EQ(imported.cameras[0].sourceImageId, 7);
-        EXPECT_FALSE(imported.cameras[0].compatibility.isExactlyRepresentable());
-        ASSERT_TRUE(imported.cameras[0].compatibility.unsupportedReason.has_value());
+        const auto geometry = placamera::makeCentralCameraGeometry(
+            imported.cameras[0], placamera::CameraDefinitionId("colmap-fisheye"), placamera::FrameId("world"));
+        ASSERT_TRUE(geometry) << geometry.message();
+        EXPECT_EQ(geometry.value().definition->projectionModel(), placamera::FrameProjectionModel::Fisheye);
+        EXPECT_DOUBLE_EQ(geometry.value().definition->distortion().radialK2, 0.02);
+    }
+
+    TEST(PlaCameraProjectImport, ColmapPromotesExtendedUnifiedWithoutDroppingItsShape)
+    {
+        TestFiles files("project_import_colmap_eucm");
+        files.write("cameras.txt", "3 EUCM 800 600 500 501 400 300 0.7 1.2\n");
+        files.write("images.txt", "7 1 0 0 0 0 0 0 3 image.jpg\n\n");
+
+        const auto project = placamera::importCameraProject(files.path);
+        ASSERT_TRUE(project) << project.message();
+        ASSERT_EQ(project.value().cameras.size(), 1u);
+        const auto geometry = placamera::makeCentralCameraGeometry(
+            project.value().cameras[0], placamera::CameraDefinitionId("colmap-eucm"), placamera::FrameId("world"));
+        ASSERT_TRUE(geometry) << geometry.message();
+        EXPECT_EQ(geometry.value().definition->projectionModel(), placamera::FrameProjectionModel::ExtendedUnified);
+        EXPECT_DOUBLE_EQ(geometry.value().definition->intrinsics().projection.alpha, 0.7);
+        EXPECT_DOUBLE_EQ(geometry.value().definition->intrinsics().projection.beta, 1.2);
+        const auto model = placamera::CentralCameraModel::create(placamera::CameraInstanceId("colmap-eucm-instance"),
+                                                                 placamera::ImageId("colmap-eucm-image"),
+                                                                 geometry.value().definition,
+                                                                 {800, 600},
+                                                                 geometry.value().pose);
+        EXPECT_EQ(model.groundToImage({placamera::FrameId("world"), {1.0, 0.0, -0.25}}).errorCode(),
+                  placamera::CameraErrorCode::OutsideModelDomain);
+        EXPECT_EQ(model.imageToImagingLocus({1064.5, 299.5}).errorCode(),
+                  placamera::CameraErrorCode::OutsideModelDomain);
     }
 
     TEST(PlaCameraProjectImport, ColmapPublishesExactBrownDistortionWhenRepresentable)
@@ -75,6 +104,29 @@ namespace
         EXPECT_DOUBLE_EQ(distortion.radialK2, -0.02);
         EXPECT_DOUBLE_EQ(distortion.tangentialP1, 0.003);
         EXPECT_DOUBLE_EQ(distortion.tangentialP2, -0.004);
+    }
+
+    TEST(PlaCameraProjectImport, ColmapPromotedFisheyeUsesTheSameInverseBranch)
+    {
+        TestFiles files("project_import_colmap_fold");
+        files.write("cameras.txt", "3 RADIAL_FISHEYE 1000 800 50 49.5 39.5 5 -3\n");
+        files.write("images.txt", "7 1 0 0 0 0 0 0 3 image.jpg\n\n");
+
+        const auto project = placamera::importCameraProject(files.path);
+        ASSERT_TRUE(project) << project.message();
+        ASSERT_EQ(project.value().cameras.size(), 1u);
+        const auto geometry = placamera::makeCentralCameraGeometry(
+            project.value().cameras[0], placamera::CameraDefinitionId("colmap-fold"), placamera::FrameId("world"));
+        ASSERT_TRUE(geometry) << geometry.message();
+        const auto model = placamera::CentralCameraModel::create(placamera::CameraInstanceId("colmap-fold-instance"),
+                                                                 placamera::ImageId("colmap-fold-image"),
+                                                                 geometry.value().definition,
+                                                                 {1000, 800},
+                                                                 geometry.value().pose);
+        const auto recovered = model.imageToImagingLocus({124.0, 39.0});
+        ASSERT_TRUE(recovered) << recovered.message();
+        EXPECT_NEAR(recovered.value().direction[0], 0.5744068348337068, 1.0e-11);
+        EXPECT_NEAR(recovered.value().direction[2], 0.8185699653031027, 1.0e-11);
     }
 
     TEST(PlaCameraProjectImport, MetashapeReferenceRemainsUnresolved)

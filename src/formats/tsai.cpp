@@ -457,6 +457,10 @@ namespace placamera
         {
             return fail(CameraErrorCode::FrameMismatch, "Tsai camera definition and pose must share a world frame");
         }
+        if (camera.definition->projectionModel() != FrameProjectionModel::Perspective)
+        {
+            return fail(CameraErrorCode::UnsupportedModel, "Tsai export requires a perspective camera");
+        }
         try
         {
             Pose::create(camera.pose.frame, camera.pose.center, camera.pose.cameraToWorldRotation);

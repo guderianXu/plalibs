@@ -225,6 +225,51 @@ namespace placamera
             return result;
         }
 
+        void setColmapProjection(const ColmapCamera& source, ImportedCamera& geometry)
+        {
+            const auto& model = source.model;
+            const auto& parameters = source.parameters;
+            auto& calibration = geometry.calibration;
+            if (model == "EUCM")
+            {
+                calibration.projectionModel = FrameProjectionModel::ExtendedUnified;
+                calibration.projectionParameters = {
+                    .alpha = parameters[4], .beta = parameters[5], .frontHemisphereOnly = true};
+                return;
+            }
+            if (model == "SIMPLE_FISHEYE" || model == "FISHEYE" || model == "SIMPLE_RADIAL_FISHEYE" ||
+                model == "RADIAL_FISHEYE" || model == "OPENCV_FISHEYE")
+            {
+                calibration.projectionModel = FrameProjectionModel::Fisheye;
+                if (model == "OPENCV_FISHEYE")
+                {
+                    calibration.distortion.radialK1 = parameters[4];
+                    calibration.distortion.radialK2 = parameters[5];
+                    calibration.distortion.radialK3 = parameters[6];
+                    calibration.distortion.radialK4 = parameters[7];
+                }
+                else if (model == "SIMPLE_RADIAL_FISHEYE" || model == "RADIAL_FISHEYE")
+                {
+                    calibration.distortion.radialK1 = parameters[3];
+                    if (model == "RADIAL_FISHEYE")
+                    {
+                        calibration.distortion.radialK2 = parameters[4];
+                    }
+                }
+                return;
+            }
+
+            const auto distortion = colmapBrownConradyDistortion(source);
+            if (distortion)
+            {
+                calibration.distortion = distortion.value();
+            }
+            else
+            {
+                geometry.compatibility.unsupportedReason = distortion.message();
+            }
+        }
+
         CameraProjectImportResult importColmap(const std::filesystem::path& path)
         {
             const auto directory = colmapDirectory(path);
@@ -295,15 +340,7 @@ namespace placamera
                                                         1.0};
                 geometry.cameraToWorldRotation = image.value().pose.cameraToWorldRotation;
                 geometry.center = image.value().pose.center;
-                auto distortion = colmapBrownConradyDistortion(camera->second);
-                if (distortion)
-                {
-                    geometry.calibration.distortion = distortion.value();
-                }
-                else
-                {
-                    geometry.compatibility.unsupportedReason = distortion.message();
-                }
+                setColmapProjection(camera->second, geometry);
                 result.cameras.push_back({std::move(geometry), camera->second, image.value().imageId});
                 if (!std::getline(imagesInput, line))
                 {

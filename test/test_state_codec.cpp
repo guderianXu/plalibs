@@ -288,6 +288,42 @@ namespace
         EXPECT_TRUE(restored->acquisition().rollingShutterInitialized);
     }
 
+    TEST(CameraStateCodecTest, RoundTripsDoubleSphereParametersAndGeometry)
+    {
+        FrameCalibration calibration;
+        calibration.f = 220.0;
+        calibration.cx = 400.0;
+        calibration.cy = 300.0;
+        calibration.principalPointDecomposition = PrincipalPointDecomposition{390.0, 295.0, 10.0, 5.0};
+        const FrameProjectionParameters parameters{.xi = -0.2, .alpha = 0.65};
+        const auto definition = FramePinholeDefinition::create(CameraDefinitionId("double-sphere-definition"),
+                                                               calibration,
+                                                               PixelConvention::PixelCenter,
+                                                               FrameId("world"),
+                                                               false,
+                                                               1.0,
+                                                               1,
+                                                               1,
+                                                               FrameProjectionModel::DoubleSphere,
+                                                               {},
+                                                               parameters);
+        const auto source = FramePinholeModel::create(
+            CameraInstanceId("double-sphere-instance"),
+            ImageId("double-sphere-image"),
+            definition,
+            {800, 600},
+            Pose::create(FrameId("world"), {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}));
+        const auto restored_base = roundTrip(source);
+        const auto* restored = dynamic_cast<const FramePinholeModel*>(restored_base.get());
+        ASSERT_NE(restored, nullptr);
+        EXPECT_EQ(restored->pinholeDefinition().intrinsics().projection, parameters);
+        EXPECT_EQ(restored->pinholeDefinition().calibration().principalPointDecomposition,
+                  calibration.principalPointDecomposition);
+        const auto projected = restored->groundToImage({FrameId("world"), {0.3, -0.4, 1.0}});
+        ASSERT_TRUE(projected) << projected.message();
+        EXPECT_NEAR(projected.value().image.sample, 475.6889893130453, 1.0e-11);
+    }
+
     TEST(CameraStateCodecTest, MigratesPoseOnlyFrameInstanceToDefaultAcquisition)
     {
         const FramePinholeModel source = makeFrameModel();

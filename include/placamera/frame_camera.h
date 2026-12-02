@@ -28,6 +28,11 @@ namespace placamera
         EquisolidFisheye,
         Spherical,
         Cylindrical,
+        Unified,
+        ExtendedUnified,
+        DoubleSphere,
+        StereographicFisheye,
+        OrthographicFisheye,
     };
 
     std::string_view frameProjectionModelName(FrameProjectionModel model) noexcept;
@@ -45,6 +50,18 @@ namespace placamera
         Metashape,
     };
 
+    /** Shape coefficients for Unified (xi), ExtendedUnified (alpha, beta), or DoubleSphere (xi, alpha). */
+    struct FrameProjectionParameters
+    {
+        double xi = 0.0;
+        double alpha = 0.0;
+        double beta = 1.0;
+        /** Restrict Extended Unified to z > 0 when preserving COLMAP camera semantics. */
+        bool frontHemisphereOnly = false;
+
+        bool operator==(const FrameProjectionParameters&) const = default;
+    };
+
     struct FrameIntrinsics
     {
         double focalX = 0.0;
@@ -56,6 +73,7 @@ namespace placamera
         int vAxisSign = 1;
         /** Pixel affine term applied as sample = fx*x + skew*y + cx. */
         double skew = 0.0;
+        FrameProjectionParameters projection;
     };
 
     struct BrownConradyDistortion
@@ -111,6 +129,7 @@ namespace placamera
     {
     public:
         static constexpr int ParameterSchemaVersion = 4;
+        static constexpr int WideAngleParameterSchemaVersion = 5;
 
         static std::shared_ptr<const FramePinholeDefinition>
         create(CameraDefinitionId definitionId,
@@ -132,7 +151,8 @@ namespace placamera
                int uAxisSign = 1,
                int vAxisSign = 1,
                FrameProjectionModel projectionModel = FrameProjectionModel::Perspective,
-               SensorMountState sensorMount = {});
+               SensorMountState sensorMount = {},
+               FrameProjectionParameters projectionParameters = {});
 
         const CameraDefinitionId& definitionId() const noexcept override;
         std::string_view modelType() const noexcept override;

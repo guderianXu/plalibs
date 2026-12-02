@@ -34,6 +34,16 @@ namespace placamera
             return "frame_spherical";
         case FrameProjectionModel::Cylindrical:
             return "frame_cylindrical";
+        case FrameProjectionModel::Unified:
+            return "frame_unified";
+        case FrameProjectionModel::ExtendedUnified:
+            return "frame_extended_unified";
+        case FrameProjectionModel::DoubleSphere:
+            return "frame_double_sphere";
+        case FrameProjectionModel::StereographicFisheye:
+            return "frame_stereographic_fisheye";
+        case FrameProjectionModel::OrthographicFisheye:
+            return "frame_orthographic_fisheye";
         }
         return "invalid_frame_projection";
     }
@@ -51,6 +61,29 @@ namespace placamera
         if (frameProjectionModelName(projectionModel) == "invalid_frame_projection")
         {
             throw CameraValidationError(CameraErrorCode::UnsupportedModel, "frame projection model is invalid");
+        }
+        const auto [xi, alpha, beta, front_hemisphere_only] = intrinsics.projection;
+        const bool valid_alpha = alpha >= 0.0 && alpha <= 1.0;
+        bool valid_projection_parameters = intrinsics.projection == FrameProjectionParameters{};
+        switch (projectionModel)
+        {
+        case FrameProjectionModel::Unified:
+            valid_projection_parameters =
+                std::isfinite(xi) && xi >= 0.0 && alpha == 0.0 && beta == 1.0 && !front_hemisphere_only;
+            break;
+        case FrameProjectionModel::ExtendedUnified:
+            valid_projection_parameters = xi == 0.0 && valid_alpha && std::isfinite(beta) && beta > 0.0;
+            break;
+        case FrameProjectionModel::DoubleSphere:
+            valid_projection_parameters =
+                std::isfinite(xi) && xi > -1.0 && valid_alpha && beta == 1.0 && !front_hemisphere_only;
+            break;
+        default:
+            break;
+        }
+        if (!valid_projection_parameters)
+        {
+            throw CameraValidationError(CameraErrorCode::InvalidIntrinsics, "invalid frame projection parameters");
         }
         if (projectionModel != FrameProjectionModel::Perspective && depthAxisFlipped)
         {
@@ -91,7 +124,8 @@ namespace placamera
                                                                                  int uAxisSign,
                                                                                  int vAxisSign,
                                                                                  FrameProjectionModel projectionModel,
-                                                                                 SensorMountState sensorMount)
+                                                                                 SensorMountState sensorMount,
+                                                                                 FrameProjectionParameters projectionParameters)
     {
         if (calibration.principalPointDecomposition)
         {
@@ -104,6 +138,7 @@ namespace placamera
             }
         }
         FrameIntrinsics intrinsics;
+        intrinsics.projection = projectionParameters;
         intrinsics.focalX = calibration.f + calibration.b1;
         intrinsics.focalY = calibration.f;
         intrinsics.principalX = calibration.cx;
@@ -155,7 +190,17 @@ namespace placamera
 
     int FramePinholeDefinition::parameterSchemaVersion() const noexcept
     {
-        return ParameterSchemaVersion;
+        switch (_projectionModel)
+        {
+        case FrameProjectionModel::Unified:
+        case FrameProjectionModel::ExtendedUnified:
+        case FrameProjectionModel::DoubleSphere:
+        case FrameProjectionModel::StereographicFisheye:
+        case FrameProjectionModel::OrthographicFisheye:
+            return WideAngleParameterSchemaVersion;
+        default:
+            return ParameterSchemaVersion;
+        }
     }
 
     const FrameId& FramePinholeDefinition::groundFrame() const noexcept

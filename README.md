@@ -20,7 +20,8 @@ Version 0.2 contains:
   numerical evaluation, with source and optional line diagnostics;
 - projection-neutral central-camera definitions and instances, with compatibility aliases for the original
   frame-pinhole names;
-- Perspective, front-hemisphere Fisheye, full-sphere Equidistant/Equisolid Fisheye, Spherical, and Cylindrical
+- Perspective, equidistant/equisolid/stereographic/orthographic fisheye,
+  Unified, Extended Unified, Double Sphere, Spherical, and Cylindrical
   projections with matched image-to-ray domain checks;
 - lossless Metashape frame and line-scan calibration
   (`f/cx/cy/b1/b2/k1..k4/p1..p4`), exact image-centre/principal-offset
@@ -105,8 +106,9 @@ layout does not change installed headers or exported CMake targets.
 Callers supply a definition ID and world frame; PlaCamera does not infer them
 from the file path. `<placamera/colmap.h>` parses one `cameras.txt` row and one
 `images.txt` header, converts COLMAP's `(0.5, 0.5)` first pixel center to the
-raster index convention `(0, 0)`, and projects normalized rays through the
-supported COLMAP distortion models. `colmapBrownConradyDistortion` returns an
+raster index convention `(0, 0)`, and projects or back-projects through
+the source lens with `ColmapProjector::projectRay` and `unproject`.
+`colmapBrownConradyDistortion` returns an
 exact mapping for pinhole, radial, OPENCV, and zero-denominator FULL_OPENCV
 records; it returns `UnsupportedModel` for fisheye, thin-prism, or nonzero
 rational denominator models instead of approximating them. The caller still locates
@@ -245,7 +247,7 @@ if (!projection)
 ```
 
 `CentralCameraDefinition`, `CentralCameraGeometry`, `CentralCameraModel`, and
-`bindCentralCamera` are the preferred names for all six central projection
+`bindCentralCamera` are the preferred names for all central projection
 families. The original `FramePinhole*` names and `bindFramePinhole` remain
 source-compatible aliases or forwarding entry points.
 
@@ -255,6 +257,9 @@ source-compatible aliases or forwarding entry points.
 | `Fisheye` | Front hemisphere | pose + full frame calibration |
 | `EquidistantFisheye` | Full sphere, excluding the non-invertible antipode boundary | pose + full frame calibration |
 | `EquisolidFisheye` | Full sphere, excluding the non-invertible radius-two boundary | pose + full frame calibration |
+| `StereographicFisheye` | Full sphere except the rear optical axis | pose + pixel and Brown calibration |
+| `OrthographicFisheye` | Front hemisphere, including the horizon | pose + pixel and Brown calibration |
+| `Unified`, `ExtendedUnified`, `DoubleSphere` | Forward branch determined by the projection coefficients | pose + pixel and Brown calibration |
 | `Spherical` | Longitude/latitude panorama | pose |
 | `Cylindrical` | Longitude and unbounded cylindrical height | pose |
 

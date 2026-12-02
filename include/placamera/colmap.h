@@ -9,6 +9,10 @@
 
 namespace placamera
 {
+    namespace internal
+    {
+        enum class ColmapModel;
+    }
 
     /** One cameras.txt model; parameter order follows COLMAP's text format. */
     struct ColmapCamera
@@ -36,6 +40,8 @@ namespace placamera
     Result<ColmapImage> parseColmapImageLine(std::string_view line, FrameId worldFrame);
 
     bool isSupportedColmapCamera(const ColmapCamera& camera) noexcept;
+
+    /** Check for nonzero extra distortion coefficients, excluding intrinsic skew. */
     Result<bool> colmapHasDistortion(const ColmapCamera& camera, double tolerance = 1.0e-12);
 
     /** Return an exact Brown-Conrady representation or an UnsupportedModel failure. */
@@ -44,23 +50,35 @@ namespace placamera
     /** Convert COLMAP's first pixel center (0.5, 0.5) to raster index center (0, 0). */
     Result<FrameIntrinsics> colmapRasterIntrinsics(const ColmapCamera& camera);
 
-    /** Validates once, then projects many pixels without repeating model checks. */
+    /** Validate the camera once and evaluate its original COLMAP model in raster coordinates. */
     class ColmapProjector
     {
     public:
         static Result<ColmapProjector> create(ColmapCamera camera);
 
         const FrameIntrinsics& rasterIntrinsics() const noexcept;
+
+        /** Fast projection of (X/Z, Y/Z), returning non-finite coordinates outside the projection domain. */
         std::array<double, 2> project(double x, double y) const noexcept;
 
+        /** Project a nonzero camera-frame direction to the raster. */
+        Result<std::array<double, 2>> projectRay(const Vector3& direction) const;
+
+        /** Recover a unit camera-frame ray on the model's principal inverse branch. */
+        Result<Vector3> unproject(double sample, double line) const;
+
     private:
-        ColmapProjector(ColmapCamera camera, FrameIntrinsics intrinsics);
+        ColmapProjector(ColmapCamera camera, FrameIntrinsics intrinsics, internal::ColmapModel model);
 
         ColmapCamera _camera;
         FrameIntrinsics _intrinsics;
+        internal::ColmapModel _model;
     };
 
     /** Project an undistorted normalized ray to the source raster, including fisheye distortion. */
     Result<std::array<double, 2>> projectColmapNormalized(const ColmapCamera& camera, double x, double y);
+
+    /** Convert a source raster pixel to a unit camera-frame ray. */
+    Result<Vector3> unprojectColmapPixel(const ColmapCamera& camera, double sample, double line);
 
 } // namespace placamera

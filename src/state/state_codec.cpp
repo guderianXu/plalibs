@@ -264,16 +264,11 @@ namespace placamera
 
     Result<void> registerBuiltinJsonModelFactories(ModelRegistry& registry)
     {
-        constexpr std::array<std::string_view, 6> frame_types{"frame_pinhole",
-                                                              "frame_fisheye",
-                                                              "frame_equidistant_fisheye",
-                                                              "frame_equisolid_fisheye",
-                                                              "frame_spherical",
-                                                              "frame_cylindrical"};
-        for (const std::string_view frame_type : frame_types)
+        for (const auto projection : state_detail::JsonFrameProjectionModels)
         {
             const auto registered = registry.registerCameraFactory(
-                std::string(frame_type), {state_detail::createFrameDefinition, state_detail::createFrameInstance});
+                std::string(frameProjectionModelName(projection)),
+                {state_detail::createFrameDefinition, state_detail::createFrameInstance});
             if (!registered)
             {
                 return registered;

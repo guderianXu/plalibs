@@ -1,6 +1,7 @@
 #pragma once
 
 #include "placamera/calibration.h"
+#include "placamera/frame_camera.h"
 #include "placamera/registry.h"
 
 #include <nlohmann/json.hpp>
@@ -16,6 +17,20 @@ namespace placamera::state_detail
 {
 
     using Json = nlohmann::ordered_json;
+
+    inline constexpr std::array JsonFrameProjectionModels{
+        FrameProjectionModel::Perspective,
+        FrameProjectionModel::Fisheye,
+        FrameProjectionModel::EquidistantFisheye,
+        FrameProjectionModel::EquisolidFisheye,
+        FrameProjectionModel::Spherical,
+        FrameProjectionModel::Cylindrical,
+        FrameProjectionModel::Unified,
+        FrameProjectionModel::ExtendedUnified,
+        FrameProjectionModel::DoubleSphere,
+        FrameProjectionModel::StereographicFisheye,
+        FrameProjectionModel::OrthographicFisheye,
+    };
 
     inline constexpr std::string_view DefinitionParametersJsonMediaType =
         "application/vnd.placamera.definition-parameters+json";

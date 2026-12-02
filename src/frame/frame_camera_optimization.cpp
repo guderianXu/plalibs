@@ -351,7 +351,8 @@ namespace placamera
                                                             _definition->intrinsics().uAxisSign,
                                                             _definition->intrinsics().vAxisSign,
                                                             _definition->projectionModel(),
-                                                            _definition->sensorMount());
+                                                            _definition->sensorMount(),
+                                                            _definition->intrinsics().projection);
             }
             auto model = FramePinholeModel::create(update.instanceId,
                                                    _imageId,
@@ -486,7 +487,8 @@ namespace placamera
                                                             _definition->intrinsics().uAxisSign,
                                                             _definition->intrinsics().vAxisSign,
                                                             _definition->projectionModel(),
-                                                            _definition->sensorMount());
+                                                            _definition->sensorMount(),
+                                                            _definition->intrinsics().projection);
             }
             const RotationMatrix rotation =
                 internal::multiply(internal::angleAxisRotation({rotation_x, rotation_y, rotation_z}),

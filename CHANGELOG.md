@@ -24,6 +24,10 @@
   round trips.
 - Perspective, Fisheye, Equidistant Fisheye, Equisolid Fisheye, Spherical, and
   Cylindrical central projections with matched inverse-domain validation.
+- Unified, Extended Unified, Double Sphere, Stereographic Fisheye, and
+  Orthographic Fisheye central models with Brown distortion and JSON persistence.
+- COLMAP FOV, division, and additional fisheye models, with inverse projection
+  using preserved source lens parameters.
 - Rolling-shutter motion, acquisition topology, sensor mount state, selectable
   optimization parameters, and versioned state persistence.
 - Solver-owned line-scan trajectory state with fixed/free per-knot position and

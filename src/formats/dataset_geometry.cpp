@@ -96,13 +96,23 @@ namespace placamera
                                                             1.0,
                                                             1,
                                                             1,
-                                                            camera.calibration.projectionModel);
+                                                            camera.calibration.projectionModel,
+                                                            {},
+                                                            camera.calibration.projectionParameters);
             }
             else
             {
                 definition = FramePinholeDefinition::create(
                     std::move(definitionId),
-                    {intrinsics[0], intrinsics[4], intrinsics[2], intrinsics[5], 1.0, 1, 1, intrinsics[1]},
+                    {intrinsics[0],
+                     intrinsics[4],
+                     intrinsics[2],
+                     intrinsics[5],
+                     1.0,
+                     1,
+                     1,
+                     intrinsics[1],
+                     camera.calibration.projectionParameters},
                     camera.calibration.distortion,
                     PixelConvention::PixelCenter,
                     worldFrame,

@@ -71,35 +71,15 @@ namespace placamera::state_detail
             {
                 return false;
             }
-            if (value == "frame_pinhole")
+            for (const auto projection : JsonFrameProjectionModels)
             {
-                *output = FrameProjectionModel::Perspective;
+                if (value == frameProjectionModelName(projection))
+                {
+                    *output = projection;
+                    return true;
+                }
             }
-            else if (value == "frame_fisheye")
-            {
-                *output = FrameProjectionModel::Fisheye;
-            }
-            else if (value == "frame_equidistant_fisheye")
-            {
-                *output = FrameProjectionModel::EquidistantFisheye;
-            }
-            else if (value == "frame_equisolid_fisheye")
-            {
-                *output = FrameProjectionModel::EquisolidFisheye;
-            }
-            else if (value == "frame_spherical")
-            {
-                *output = FrameProjectionModel::Spherical;
-            }
-            else if (value == "frame_cylindrical")
-            {
-                *output = FrameProjectionModel::Cylindrical;
-            }
-            else
-            {
-                return false;
-            }
-            return true;
+            return false;
         }
 
         const char* cameraRoleName(CameraRole role) noexcept
@@ -304,7 +284,7 @@ namespace placamera::state_detail
         }
         const FrameIntrinsics& intrinsics = frame->intrinsics();
         const BrownConradyDistortion& distortion = frame->distortion();
-        return Json{
+        Json parameters{
             {"intrinsics",
              Json{{"focal_x", intrinsics.focalX},
                   {"focal_y", intrinsics.focalY},
@@ -329,6 +309,15 @@ namespace placamera::state_detail
             {"projection_model", frameProjectionModelName(frame->projectionModel())},
             {"sensor_mount", sensorMount(frame->sensorMount())},
             {"principal_point_decomposition", principalPointDecomposition(frame->principalPointDecomposition())}};
+        if (frame->parameterSchemaVersion() == FramePinholeDefinition::WideAngleParameterSchemaVersion)
+        {
+            const auto& shape = intrinsics.projection;
+            parameters["projection_parameters"] = Json{{"xi", shape.xi},
+                                                       {"alpha", shape.alpha},
+                                                       {"beta", shape.beta},
+                                                       {"front_hemisphere_only", shape.frontHemisphereOnly}};
+        }
+        return parameters;
     }
 
     Json frameInstanceState(const RasterModel& model)
@@ -348,7 +337,7 @@ namespace placamera::state_detail
     Result<CameraModelFactory::DefinitionPointer> createFrameDefinition(const CameraDefinitionState& state)
     {
         const int schema = state.parameters.schemaVersion;
-        if (schema < 1 || schema > FramePinholeDefinition::ParameterSchemaVersion)
+        if (schema < 1 || schema > FramePinholeDefinition::WideAngleParameterSchemaVersion)
         {
             return Result<CameraModelFactory::DefinitionPointer>::failure(
                 CameraErrorCode::InvalidModelState, "unsupported central-camera parameter schema");
@@ -364,28 +353,24 @@ namespace placamera::state_detail
             return Result<CameraModelFactory::DefinitionPointer>::failure(parsed.error());
         }
         const Json& root = parsed.value();
-        const bool current_schema = schema == FramePinholeDefinition::ParameterSchemaVersion;
         const bool projection_schema = schema >= 3;
+        const bool principal_schema = schema >= 4;
+        const bool projection_parameters_schema = schema == FramePinholeDefinition::WideAngleParameterSchemaVersion;
         const bool valid_root =
-            current_schema ? hasObjectKeys(root,
-                                           {"intrinsics",
-                                            "distortion",
-                                            "pixel_convention",
-                                            "depth_axis_flipped",
-                                            "projection_model",
-                                            "sensor_mount",
-                                            "principal_point_decomposition"})
-            : projection_schema
+            projection_schema
                 ? hasObjectKeys(root,
                                 {"intrinsics",
                                  "distortion",
                                  "pixel_convention",
                                  "depth_axis_flipped",
                                  "projection_model",
-                                 "sensor_mount"})
+                                 "sensor_mount"},
+                                {"principal_point_decomposition", "projection_parameters"})
                 : hasObjectKeys(root, {"intrinsics", "distortion", "pixel_convention", "depth_axis_flipped"});
         if (!valid_root || !root.at("intrinsics").is_object() || !root.at("distortion").is_object() ||
-            (projection_schema && !root.at("sensor_mount").is_object()))
+            (projection_schema && !root.at("sensor_mount").is_object()) ||
+            root.contains("principal_point_decomposition") != principal_schema ||
+            root.contains("projection_parameters") != projection_parameters_schema)
         {
             return Result<CameraModelFactory::DefinitionPointer>::failure(
                 CameraErrorCode::InvalidModelState, "central-camera parameters have missing or unknown fields");
@@ -469,8 +454,21 @@ namespace placamera::state_detail
                 CameraErrorCode::InvalidModelState, "central-camera projection or sensor mount is invalid");
         }
 
+        if (projection_parameters_schema)
+        {
+            const Json& parameters = root.at("projection_parameters");
+            if (!hasObjectKeys(parameters, {"xi", "alpha", "beta", "front_hemisphere_only"}) ||
+                !readFinite(parameters, "xi", &intrinsics.projection.xi) ||
+                !readFinite(parameters, "alpha", &intrinsics.projection.alpha) ||
+                !readFinite(parameters, "beta", &intrinsics.projection.beta) ||
+                !readBool(parameters, "front_hemisphere_only", &intrinsics.projection.frontHemisphereOnly))
+            {
+                return Result<CameraModelFactory::DefinitionPointer>::failure(
+                    CameraErrorCode::InvalidModelState, "central-camera projection parameters are invalid");
+            }
+        }
         std::optional<PrincipalPointDecomposition> principal;
-        if (current_schema && !readPrincipalPointDecomposition(root.at("principal_point_decomposition"), &principal))
+        if (principal_schema && !readPrincipalPointDecomposition(root.at("principal_point_decomposition"), &principal))
         {
             return Result<CameraModelFactory::DefinitionPointer>::failure(
                 CameraErrorCode::InvalidModelState, "central-camera principal-point decomposition is invalid");
@@ -484,6 +482,12 @@ namespace placamera::state_detail
                                                                depth_axis_flipped,
                                                                projection_model,
                                                                sensor_mount);
+        if ((frame_definition->parameterSchemaVersion() == FramePinholeDefinition::WideAngleParameterSchemaVersion) !=
+            projection_parameters_schema)
+        {
+            return Result<CameraModelFactory::DefinitionPointer>::failure(
+                CameraErrorCode::InvalidModelState, "central-camera parameter schema does not match its projection");
+        }
         if (principal)
         {
             FrameCalibration calibration = frame_definition->calibration();
@@ -497,7 +501,8 @@ namespace placamera::state_detail
                                                               intrinsics.uAxisSign,
                                                               intrinsics.vAxisSign,
                                                               projection_model,
-                                                              sensor_mount);
+                                                              sensor_mount,
+                                                              intrinsics.projection);
         }
         CameraModelFactory::DefinitionPointer definition = std::move(frame_definition);
         return Result<CameraModelFactory::DefinitionPointer>::success(std::move(definition));

@@ -210,7 +210,8 @@ namespace placamera
                                                                _intrinsics.uAxisSign,
                                                                _intrinsics.vAxisSign,
                                                                _projectionModel,
-                                                               _sensorMount);
+                                                               _sensorMount,
+                                                               _intrinsics.projection);
         _intrinsics = definition->intrinsics();
         _distortion = definition->distortion();
         _principalPointDecomposition = definition->principalPointDecomposition();
@@ -241,7 +242,8 @@ namespace placamera
                                                                                               _intrinsics.uAxisSign,
                                                                                               _intrinsics.vAxisSign,
                                                                                               _projectionModel,
-                                                                                              _sensorMount)
+                                                                                              _sensorMount,
+                                                                                              _intrinsics.projection)
                                                              : FramePinholeDefinition::create(_definitionId,
                                                                                               _intrinsics,
                                                                                               _distortion,
@@ -286,7 +288,8 @@ namespace placamera
                                                                                               _intrinsics.uAxisSign,
                                                                                               _intrinsics.vAxisSign,
                                                                                               _projectionModel,
-                                                                                              _sensorMount)
+                                                                                              _sensorMount,
+                                                                                              _intrinsics.projection)
                                                              : FramePinholeDefinition::create(_definitionId,
                                                                                               _intrinsics,
                                                                                               _distortion,
@@ -429,7 +432,8 @@ namespace placamera
                                                                          _intrinsics.uAxisSign,
                                                                          _intrinsics.vAxisSign,
                                                                          _projectionModel,
-                                                                         _sensorMount)
+                                                                         _sensorMount,
+                                                                         _intrinsics.projection)
                                         : FramePinholeDefinition::create(definition_id,
                                                                          _intrinsics,
                                                                          _distortion,

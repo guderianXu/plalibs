@@ -41,6 +41,7 @@ namespace placamera
          * between that view and this value.
          */
         std::optional<MetashapeCalibration> metashapeCalibration;
+        FrameProjectionParameters projectionParameters;
     };
 
     /** Pixel calibration and camera-to-world pose from an external dataset. */
