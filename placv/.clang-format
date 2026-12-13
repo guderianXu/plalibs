@@ -1,0 +1,4 @@
+BasedOnStyle: InheritParentConfig
+Standard: c++20
+InsertBraces: true
+LineEnding: LF

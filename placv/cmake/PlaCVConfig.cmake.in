@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+if(@PLACV_WITH_CUDA@)
+    include(CMakeFindDependencyMacro)
+    find_dependency(CUDAToolkit)
+    find_dependency(plamatrix CONFIG)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/PlaCVTargets.cmake")
+check_required_components(PlaCV)

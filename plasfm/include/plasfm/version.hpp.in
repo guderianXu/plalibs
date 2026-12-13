@@ -1,0 +1,12 @@
+#pragma once
+
+#define PLASFM_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define PLASFM_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define PLASFM_VERSION_PATCH @PROJECT_VERSION_PATCH@
+
+namespace plasfm
+{
+inline constexpr int versionMajor = PLASFM_VERSION_MAJOR;
+inline constexpr int versionMinor = PLASFM_VERSION_MINOR;
+inline constexpr int versionPatch = PLASFM_VERSION_PATCH;
+} // namespace plasfm

@@ -1,0 +1,59 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_TOOLCHAIN_FILE": "",
+        "PLACV_BUILD_TESTS": "ON",
+        "PLACV_BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "windows-msvc-release",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "cl" }
+    },
+    {
+      "name": "windows-msvc-cuda",
+      "inherits": "windows-msvc-release",
+      "cacheVariables": { "PLACV_WITH_CUDA": "ON", "CMAKE_CUDA_ARCHITECTURES": "native", "CMAKE_CUDA_COMPILER": "nvcc" }
+    },
+    {
+      "name": "linux-gcc-cuda",
+      "inherits": "linux-gcc-release",
+      "cacheVariables": { "PLACV_WITH_CUDA": "ON", "CMAKE_CUDA_ARCHITECTURES": "native", "CMAKE_CUDA_COMPILER": "nvcc" }
+    },
+    {
+      "name": "linux-gcc-sanitize",
+      "inherits": "linux-gcc-release",
+      "cacheVariables": { "PLACV_WITH_SANITIZERS": "ON", "PLACV_WITH_CUDA": "OFF", "CMAKE_BUILD_TYPE": "Debug", "CMAKE_CXX_FLAGS_DEBUG": "-O1 -g1" }
+    },
+    {
+      "name": "linux-gcc-release",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" },
+      "cacheVariables": { "CMAKE_CXX_COMPILER": "g++" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux-gcc-sanitize", "configurePreset": "linux-gcc-sanitize", "jobs": 1 },
+    { "name": "windows-msvc-cuda", "configurePreset": "windows-msvc-cuda" },
+    { "name": "linux-gcc-cuda", "configurePreset": "linux-gcc-cuda" },
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release" },
+    { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release" }
+  ],
+  "testPresets": [
+    { "name": "linux-gcc-sanitize", "configurePreset": "linux-gcc-sanitize", "execution": { "jobs": 1 }, "output": { "outputOnFailure": true }, "environment": { "ASAN_OPTIONS": "detect_leaks=1:halt_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1" } },
+    { "name": "windows-msvc-cuda", "configurePreset": "windows-msvc-cuda", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc-cuda", "configurePreset": "linux-gcc-cuda", "output": { "outputOnFailure": true } },
+    { "name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "output": { "outputOnFailure": true } },
+    { "name": "linux-gcc-release", "configurePreset": "linux-gcc-release", "output": { "outputOnFailure": true } }
+  ]
+}

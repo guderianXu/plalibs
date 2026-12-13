@@ -1,0 +1,4 @@
+@PACKAGE_INIT@
+include("${CMAKE_CURRENT_LIST_DIR}/platestTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/platestDiscoverTests.cmake")
+check_required_components(platest)
