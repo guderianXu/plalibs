@@ -3,6 +3,7 @@
 #include "internal/frame_camera_math.h"
 
 #include <cmath>
+#include <numbers>
 #include <utility>
 
 namespace placamera
@@ -44,6 +45,10 @@ namespace placamera
             return "frame_stereographic_fisheye";
         case FrameProjectionModel::OrthographicFisheye:
             return "frame_orthographic_fisheye";
+        case FrameProjectionModel::Fov:
+            return "frame_fov";
+        case FrameProjectionModel::Division:
+            return "frame_division";
         }
         return "invalid_frame_projection";
     }
@@ -62,21 +67,33 @@ namespace placamera
         {
             throw CameraValidationError(CameraErrorCode::UnsupportedModel, "frame projection model is invalid");
         }
-        const auto [xi, alpha, beta, front_hemisphere_only] = intrinsics.projection;
+        const auto& shape = intrinsics.projection;
+        const auto& [xi, alpha, beta, front_hemisphere_only, omega, lambda] = shape;
         const bool valid_alpha = alpha >= 0.0 && alpha <= 1.0;
-        bool valid_projection_parameters = intrinsics.projection == FrameProjectionParameters{};
+        bool valid_projection_parameters = shape == FrameProjectionParameters{};
         switch (projectionModel)
         {
         case FrameProjectionModel::Unified:
             valid_projection_parameters =
-                std::isfinite(xi) && xi >= 0.0 && alpha == 0.0 && beta == 1.0 && !front_hemisphere_only;
+                std::isfinite(xi) && xi >= 0.0 && shape == FrameProjectionParameters{.xi = xi};
             break;
         case FrameProjectionModel::ExtendedUnified:
-            valid_projection_parameters = xi == 0.0 && valid_alpha && std::isfinite(beta) && beta > 0.0;
+            valid_projection_parameters =
+                valid_alpha && std::isfinite(beta) && beta > 0.0 &&
+                shape == FrameProjectionParameters{
+                             .alpha = alpha, .beta = beta, .frontHemisphereOnly = front_hemisphere_only};
             break;
         case FrameProjectionModel::DoubleSphere:
             valid_projection_parameters =
-                std::isfinite(xi) && xi > -1.0 && valid_alpha && beta == 1.0 && !front_hemisphere_only;
+                std::isfinite(xi) && xi > -1.0 && valid_alpha &&
+                shape == FrameProjectionParameters{.xi = xi, .alpha = alpha};
+            break;
+        case FrameProjectionModel::Fov:
+            valid_projection_parameters =
+                std::abs(omega) < std::numbers::pi && shape == FrameProjectionParameters{.omega = omega};
+            break;
+        case FrameProjectionModel::Division:
+            valid_projection_parameters = std::isfinite(lambda) && shape == FrameProjectionParameters{.lambda = lambda};
             break;
         default:
             break;
@@ -197,6 +214,8 @@ namespace placamera
         case FrameProjectionModel::DoubleSphere:
         case FrameProjectionModel::StereographicFisheye:
         case FrameProjectionModel::OrthographicFisheye:
+        case FrameProjectionModel::Fov:
+        case FrameProjectionModel::Division:
             return WideAngleParameterSchemaVersion;
         default:
             return ParameterSchemaVersion;
@@ -413,7 +432,8 @@ namespace placamera
         FrameProjectionModel projectionModel,
         SensorMountState sensorMount,
         std::optional<PrincipalPointDecomposition> principalPointDecomposition)
-        : _definitionId(std::move(definitionId)), _intrinsics(intrinsics), _distortion(distortion),
+        : _radialLimit(internal::frameRadialLimit(projectionModel, distortion)),
+          _definitionId(std::move(definitionId)), _intrinsics(intrinsics), _distortion(distortion),
           _pixelConvention(pixelConvention), _groundFrame(std::move(groundFrame)), _depthAxisFlipped(depthAxisFlipped),
           _projectionModel(projectionModel), _sensorMount(std::move(sensorMount)),
           _principalPointDecomposition(std::move(principalPointDecomposition))

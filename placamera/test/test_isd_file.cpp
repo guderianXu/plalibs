@@ -19,7 +19,8 @@ namespace
         TemporaryIsdFile(const std::string& name, std::string_view contents)
         {
             std::error_code error;
-            const std::filesystem::path directory = std::filesystem::path(PLACAMERA_TEST_TMP_ROOT) / "isd-files";
+            const std::filesystem::path directory = std::filesystem::path(PLACAMERA_TEST_TMP_ROOT) /
+                                                    "isd-files" / ::testing::UnitTest::GetInstance()->current_test_info()->name();
             std::filesystem::create_directories(directory, error);
             if (error)
             {

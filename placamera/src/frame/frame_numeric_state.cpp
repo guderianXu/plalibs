@@ -7,6 +7,7 @@
 #include <cmath>
 #include <exception>
 #include <limits>
+#include <numbers>
 #include <utility>
 
 namespace placamera
@@ -196,6 +197,7 @@ namespace placamera
                                                          _projectionModel,
                                                          _sensorMount));
         _distortion = distortion;
+        _radialLimit = internal::frameRadialLimit(_projectionModel, _distortion);
         _definitionDirty = true;
     }
 
@@ -214,6 +216,7 @@ namespace placamera
                                                                _intrinsics.projection);
         _intrinsics = definition->intrinsics();
         _distortion = definition->distortion();
+        _radialLimit = internal::frameRadialLimit(_projectionModel, _distortion);
         _principalPointDecomposition = definition->principalPointDecomposition();
         _definitionDirty = true;
     }
@@ -316,6 +319,7 @@ namespace placamera
             _distortion.tangentialP2 != normalized_distortion.tangentialP2;
         result._intrinsics = normalized_intrinsics;
         result._distortion = normalized_distortion;
+        result._acquisition = internal::normalizedAcquisition(_acquisition, axis_signs);
         result._depthAxisFlipped = false;
         return result;
     }
@@ -389,6 +393,7 @@ namespace placamera
                                            _pose,
                                            _acquisition,
                                            image,
+                                           _radialLimit,
                                            options);
     }
 
@@ -406,6 +411,7 @@ namespace placamera
                                             _acquisition,
                                             image,
                                             positiveDepth,
+                                            _radialLimit,
                                             options);
     }
 
@@ -507,10 +513,19 @@ namespace placamera
             return EvaluationResult<FramePairIntersection>::failure(
                 CameraErrorCode::OutsideModelDomain, "triangulated frame point could not be reprojected");
         }
-        const double first_error = std::hypot(first_reprojection.value().image.sample - firstImage.sample,
-                                              first_reprojection.value().image.line - firstImage.line);
-        const double second_error = std::hypot(second_reprojection.value().image.sample - secondImage.sample,
-                                               second_reprojection.value().image.line - secondImage.line);
+        const auto residual = [](const FramePinholeNumericState& camera,
+                                 const ImageCoordinate& projected, const ImageCoordinate& observed)
+        {
+            double dx = projected.sample - observed.sample;
+            if (camera.projectionModel() == FrameProjectionModel::Spherical ||
+                camera.projectionModel() == FrameProjectionModel::Cylindrical)
+            {
+                dx = std::remainder(dx, 2.0 * std::numbers::pi * camera.intrinsics().focalX);
+            }
+            return std::hypot(dx, projected.line - observed.line);
+        };
+        const double first_error = residual(first, first_reprojection.value().image, firstImage);
+        const double second_error = residual(second, second_reprojection.value().image, secondImage);
         const Vector3 first_to_ground = subtract(midpoint, first_ray.value().origin.position);
         const Vector3 second_to_ground = subtract(midpoint, second_ray.value().origin.position);
         const double first_range = std::sqrt(dot(first_to_ground, first_to_ground));
@@ -557,7 +572,8 @@ namespace placamera
           _intrinsics(intrinsics), _distortion(distortion),
           _principalPointDecomposition(std::move(principalPointDecomposition)), _pixelConvention(pixelConvention),
           _depthAxisFlipped(depthAxisFlipped), _projectionModel(projectionModel), _sensorMount(std::move(sensorMount)),
-          _acquisition(std::move(acquisition)), _pose(std::move(pose))
+          _acquisition(std::move(acquisition)), _pose(std::move(pose)),
+          _radialLimit(internal::frameRadialLimit(projectionModel, distortion))
     {
     }
 

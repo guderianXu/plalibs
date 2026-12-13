@@ -20,6 +20,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(PLACAMERA_BUILD_TESTS "Build PlaCamera unit tests" ${PROJECT_IS_TOP_LEVEL})
+option(PLACAMERA_BUILD_BENCHMARKS "Build frame inverse projection benchmark" OFF)
 option(PLACAMERA_BUILD_EXAMPLES "Build PlaCamera examples" OFF)
 option(PLACAMERA_BUILD_STATE "Build the canonical JSON camera-state component" ON)
 option(PLACAMERA_BUILD_REFERENCE "Build external camera-reference support" OFF)
@@ -53,6 +54,7 @@ add_library(placamera STATIC
     src/frame/camera_baseline.cpp
     src/frame/camera_topology.cpp
     src/frame/frame_camera_definition.cpp
+    src/frame/frame_jacobian.cpp
     src/frame/frame_camera_model.cpp
     src/frame/frame_camera_optimization.cpp
     src/frame/frame_numeric_state.cpp
@@ -100,6 +102,11 @@ set_target_properties(placamera PROPERTIES
     SOVERSION ${PROJECT_VERSION_MAJOR}
 )
 
+if(PLACAMERA_BUILD_BENCHMARKS)
+    add_executable(placamera_frame_inverse benchmarks/frame_inverse.cpp)
+    target_link_libraries(placamera_frame_inverse PRIVATE placamera::placamera)
+endif()
+
 if(PLACAMERA_BUILD_REFERENCE)
     if(NOT TARGET placoordinate::transform)
         find_package(placoordinate 0.1 CONFIG REQUIRED COMPONENTS transform)
@@ -115,7 +122,7 @@ if(PLACAMERA_BUILD_REFERENCE)
     )
     add_library(placamera::reference ALIAS placamera_reference)
     target_compile_features(placamera_reference PUBLIC cxx_std_20)
-    target_link_libraries(placamera_reference PUBLIC placamera::placamera placoordinate::transform)
+    target_link_libraries(placamera_reference PUBLIC placamera::placamera placoordinate::transform PRIVATE plamatrix::plamatrix)
     target_include_directories(placamera_reference PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)

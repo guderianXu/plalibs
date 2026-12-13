@@ -1,5 +1,6 @@
 #include "placamera/colmap.h"
 
+#include "../internal/fov_division.h"
 #include "../internal/plamatrix_rotation.h"
 #include "../internal/radial_polynomial.h"
 
@@ -7,9 +8,9 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
-#include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -48,8 +49,6 @@ namespace placamera
         using internal::radialPolynomial;
 
         constexpr double HalfPi = std::numbers::pi / 2.0;
-        constexpr double NotFinite = std::numeric_limits<double>::quiet_NaN();
-        constexpr Point InvalidPoint = {NotFinite, NotFinite};
 
         struct ModelSpec
         {
@@ -138,7 +137,7 @@ namespace placamera
                         const double denominator = radialPolynomial(parameters + 9, 3, r2);
                         if (denominator == 0.0)
                         {
-                            return InvalidPoint;
+                            return internal::invalidProjectionPoint();
                         }
                         scale = (scale + parameters[8] * r2 * r2 * r2) / denominator;
                     }
@@ -175,66 +174,20 @@ namespace placamera
             }
         }
 
-        Point projectDivision(double k, const Vector3& ray) noexcept
-        {
-            const auto [x, y, depth] = ray;
-            const double radius = std::hypot(x, y);
-            if (k == 0.0 || radius == 0.0)
-            {
-                return depth > 0.0 ? Point{x / depth, y / depth} : InvalidPoint;
-            }
-
-            const double root = 2.0 * std::sqrt(std::abs(k)) * radius;
-            double distorted_radius = 0.0;
-            if (k > 0.0)
-            {
-                constexpr double RelativeTolerance = 8.0 * std::numeric_limits<double>::epsilon();
-                if (depth <= 0.0 || root > depth * (1.0 + RelativeTolerance))
-                {
-                    return InvalidPoint;
-                }
-                const double discriminant = std::max(0.0, depth - root) * (depth + root);
-                distorted_radius = (2.0 * radius) / (depth + std::sqrt(discriminant));
-            }
-            else
-            {
-                const double discriminant = std::hypot(depth, root);
-                // Rationalize the denominator for back-facing rays near the optical axis.
-                distorted_radius = depth >= 0.0 ? (2.0 * radius) / (depth + discriminant)
-                                                 : (discriminant - depth) / (std::sqrt(-k) * root);
-            }
-            return {(x / radius) * distorted_radius, (y / radius) * distorted_radius};
-        }
-
-        double fovSlope(double omega) noexcept
-        {
-            // The exact limit prevents underflow in omega / 2 for subnormal coefficients.
-            return omega < 1.0e-8 ? 1.0 : 2.0 * std::tan(omega * 0.5) / omega;
-        }
-
         Point projectPoint(Model model, const double* parameters, const Vector3& ray) noexcept
         {
             const auto [x, y, depth] = ray;
             if (model == Model::SimpleDivision || model == Model::Division)
             {
-                return projectDivision(parameters[model == Model::SimpleDivision ? 3 : 4], ray);
-            }
-            if (depth <= 0.0)
-            {
-                return InvalidPoint;
+                return internal::projectDivision(parameters[model == Model::SimpleDivision ? 3 : 4], ray);
             }
             if (model == Model::Fov)
             {
-                const double omega = std::abs(parameters[4]);
-                const double radius = std::hypot(x, y);
-                const double slope = fovSlope(omega);
-                const double argument = (omega * slope) * radius;
-                if (omega == 0.0 || argument < 1.0e-8 * depth || radius == 0.0)
-                {
-                    return {(x / depth) * slope, (y / depth) * slope};
-                }
-                const double distorted_radius = std::atan2(argument, depth) / omega;
-                return {(x / radius) * distorted_radius, (y / radius) * distorted_radius};
+                return internal::projectFov(parameters[4], ray);
+            }
+            if (depth <= 0.0)
+            {
+                return internal::invalidProjectionPoint();
             }
             if (model == Model::Eucm)
             {
@@ -263,18 +216,30 @@ namespace placamera
                     intrinsics.focalY * point[1] + intrinsics.principalY};
         }
 
+        std::span<const double> radialFisheyeCoefficients(Model model, const double* parameters) noexcept
+        {
+            switch (model)
+            {
+                case Model::SimpleRadialFisheye:
+                    return {parameters + 3, 1};
+                case Model::RadialFisheye:
+                    return {parameters + 3, 2};
+                case Model::OpenCvFisheye:
+                    return {parameters + 4, 4};
+                default:
+                    return {};
+            }
+        }
+
         std::optional<Point>
-        undistortRadialFisheye(Model model, const double* parameters, const Point& target) noexcept
+        undistortRadialFisheye(std::span<const double> coefficients, const Point& target, double upper) noexcept
         {
             const double radius = std::hypot(target[0], target[1]);
             if (radius == 0.0)
             {
                 return target;
             }
-            const double* coefficients = parameters + (model == Model::OpenCvFisheye ? 4 : 3);
-            const std::size_t count =
-                model == Model::OpenCvFisheye ? 4 : (model == Model::RadialFisheye ? 2 : 1);
-            const auto angle = internal::invertBoundedRadial(coefficients, count, radius, HalfPi);
+            const auto angle = internal::invertRadialOnBranch(coefficients.data(), coefficients.size(), radius, upper);
             if (!angle)
             {
                 return std::nullopt;
@@ -397,39 +362,6 @@ namespace placamera
             }
             const double scale = theta > 0.0 ? std::sin(theta) / theta : 1.0;
             return Vector3{u * scale, v * scale, std::cos(theta)};
-        }
-
-        std::optional<Vector3> liftFov(double omega, const Point& point) noexcept
-        {
-            const auto [x, y] = point;
-            omega = std::abs(omega);
-            if (omega == 0.0)
-            {
-                return Vector3{x, y, 1.0};
-            }
-            const double angle = omega * std::hypot(x, y);
-            if (angle >= HalfPi)
-            {
-                return std::nullopt;
-            }
-            const double factor = (angle > 0.0 ? std::tan(angle) / angle : 1.0) / fovSlope(omega);
-            return Vector3{x * factor, y * factor, 1.0};
-        }
-
-        std::optional<Vector3> liftDivision(double k, const Point& point) noexcept
-        {
-            double radial_squared = 0.0;
-            if (k != 0.0)
-            {
-                const double radius = std::sqrt(std::abs(k)) * std::hypot(point[0], point[1]);
-                constexpr double RelativeTolerance = 8.0 * std::numeric_limits<double>::epsilon();
-                if (k > 0.0 && radius > 1.0 + RelativeTolerance)
-                {
-                    return std::nullopt;
-                }
-                radial_squared = std::copysign(radius * radius, k);
-            }
-            return Vector3{point[0], point[1], 1.0 + radial_squared};
         }
 
         std::optional<Vector3> liftEucm(double alpha, double beta, const Point& point) noexcept
@@ -720,6 +652,11 @@ namespace placamera
     ColmapProjector::ColmapProjector(ColmapCamera camera, FrameIntrinsics intrinsics, internal::ColmapModel model)
         : _camera(std::move(camera)), _intrinsics(intrinsics), _model(model)
     {
+        const auto coefficients = radialFisheyeCoefficients(_model, _camera.parameters.data());
+        if (!coefficients.empty())
+        {
+            _radialBranchLimit = internal::radialBranchLimit(coefficients.data(), coefficients.size(), HalfPi);
+        }
     }
 
     const FrameIntrinsics& ColmapProjector::rasterIntrinsics() const noexcept
@@ -760,11 +697,11 @@ namespace placamera
             switch (_model)
             {
                 case Model::Fov:
-                    direction = liftFov(parameters[4], point);
+                    direction = internal::liftFov(parameters[4], point);
                     break;
                 case Model::SimpleDivision:
                 case Model::Division:
-                    direction = liftDivision(parameters[_model == Model::SimpleDivision ? 3 : 4], point);
+                    direction = internal::liftDivision(parameters[_model == Model::SimpleDivision ? 3 : 4], point);
                     break;
                 case Model::Eucm:
                     direction = liftEucm(parameters[4], parameters[5], point);
@@ -772,7 +709,8 @@ namespace placamera
                 case Model::SimpleRadialFisheye:
                 case Model::RadialFisheye:
                 case Model::OpenCvFisheye:
-                    if (const auto undistorted = undistortRadialFisheye(_model, parameters, point))
+                    if (const auto undistorted = undistortRadialFisheye(
+                            radialFisheyeCoefficients(_model, parameters), point, _radialBranchLimit))
                     {
                         direction = liftFisheye(*undistorted);
                     }

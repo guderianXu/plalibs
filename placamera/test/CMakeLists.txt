@@ -29,6 +29,7 @@ add_executable(test_placamera
     public_header_tsai.cpp
     public_header_version.cpp
     test_frame_camera.cpp
+    test_frame_jacobian.cpp
     test_camera_baseline.cpp
     test_camera_topology.cpp
     test_colmap.cpp

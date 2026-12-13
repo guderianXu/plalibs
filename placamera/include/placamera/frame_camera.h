@@ -33,6 +33,8 @@ namespace placamera
         DoubleSphere,
         StereographicFisheye,
         OrthographicFisheye,
+        Fov,
+        Division,
     };
 
     std::string_view frameProjectionModelName(FrameProjectionModel model) noexcept;
@@ -50,7 +52,7 @@ namespace placamera
         Metashape,
     };
 
-    /** Shape coefficients for Unified (xi), ExtendedUnified (alpha, beta), or DoubleSphere (xi, alpha). */
+    /** Shape coefficients for sphere, FOV and division projections. Unused coefficients retain their defaults. */
     struct FrameProjectionParameters
     {
         double xi = 0.0;
@@ -58,6 +60,8 @@ namespace placamera
         double beta = 1.0;
         /** Restrict Extended Unified to z > 0 when preserving COLMAP camera semantics. */
         bool frontHemisphereOnly = false;
+        double omega = 0.0;
+        double lambda = 0.0;
 
         bool operator==(const FrameProjectionParameters&) const = default;
     };
@@ -108,6 +112,11 @@ namespace placamera
         P4,
         RollingRotation,
         RollingTranslation,
+        Xi,
+        Alpha,
+        Beta,
+        Omega,
+        Lambda,
         Count,
     };
 
@@ -192,6 +201,8 @@ namespace placamera
 
         static void validate(const FrameIntrinsics& intrinsics, const BrownConradyDistortion& distortion);
 
+        friend class FramePinholeModel;
+        double _radialLimit;
         CameraDefinitionId _definitionId;
         FrameIntrinsics _intrinsics;
         BrownConradyDistortion _distortion;
@@ -219,6 +230,26 @@ namespace placamera
         std::optional<TimeReference> captureTime;
         CameraAcquisitionState acquisition;
     };
+
+    using FramePoseJacobian = std::array<std::array<double, 6>, 2>;
+    using FrameIntrinsicsJacobian = std::array<std::array<double, 5>, 2>;
+    using FrameDistortionJacobian = std::array<std::array<double, 8>, 2>;
+
+    /** Rows are sample and line. Columns follow the explicit FrameOptimizationSelection convention.
+     *  Inactive shape and motion columns are zero. Pose rotations are left increments in world axes.
+     */
+    struct FrameProjectionJacobian
+    {
+        std::array<Vector3, 2> ground{};
+        FramePoseJacobian pose{};                              // rotation, camera center
+        FrameIntrinsicsJacobian intrinsics{};                  // f, cx, cy, b1, b2
+        FrameDistortionJacobian distortion{};                  // k1..k4, Metashape p1..p4
+        std::array<std::array<double, 5>, 2> shape{};          // xi, alpha, beta, omega, lambda
+        std::array<std::array<double, 6>, 2> rollingShutter{}; // rotation vector, translation
+    };
+
+    /** World unit direction derivatives with respect to sample and line, respectively. */
+    using FrameBearingJacobian = std::array<std::array<double, 2>, 3>;
 
     class FramePinholeModel final : public RasterModel
     {
@@ -257,6 +288,18 @@ namespace placamera
 
         EvaluationResult<Projection> groundToImage(const GroundCoordinate& ground,
                                                    const EvaluationOptions& options = {}) const override;
+
+        /** Analytic derivatives of groundToImage, including scan-line feedback. */
+        EvaluationResult<FrameProjectionJacobian> groundToImageJacobian(const GroundCoordinate& point,
+                                                                        const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameBearingJacobian> imageToBearingJacobian(const ImageCoordinate& point,
+                                                                      const EvaluationOptions& options = {}) const;
+        EvaluationResult<FramePoseJacobian> poseJacobian(const GroundCoordinate& point,
+                                                         const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameIntrinsicsJacobian> intrinsicsJacobian(const GroundCoordinate& point,
+                                                                     const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameDistortionJacobian> distortionJacobian(const GroundCoordinate& point,
+                                                                     const EvaluationOptions& options = {}) const;
 
         EvaluationResult<Projection> groundToImageAtLine(const GroundCoordinate& ground,
                                                          double observationLine,

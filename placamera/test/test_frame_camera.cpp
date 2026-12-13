@@ -393,7 +393,9 @@ namespace
             double sample;
             double line;
         };
-        const std::array<Sample, 5> samples{{
+        const std::array<Sample, 7> samples{{
+            {FrameProjectionModel::Fov, {.omega = 0.8}, 466.4125, 215.475},
+            {FrameProjectionModel::Division, {.lambda = 0.2}, 470.16343204768737, 210.7010864847615},
             {FrameProjectionModel::Unified, {.xi = 0.35}, 447.5904044374942, 239.4303943522801},
             {FrameProjectionModel::ExtendedUnified, {.alpha = 0.7, .beta = 1.2}, 460.41407734932994, 223.10935610085278},
             {FrameProjectionModel::DoubleSphere, {.xi = -0.2, .alpha = 0.65}, 476.3111323781232, 202.87674060966134},
@@ -570,6 +572,133 @@ namespace
             CameraErrorCode::OutsideModelDomain);
     }
 
+    FramePinholeModel motionCamera(CameraAcquisitionState acquisition, bool flipped = false)
+    {
+        const auto definition = FramePinholeDefinition::create(CameraDefinitionId("motion"),
+                                                               FrameIntrinsics{1000, 1000, 500, 300, 1, -1, -1}, {},
+                                                               PixelConvention::PixelCenter, FrameId("world"), flipped);
+        return FramePinholeModel::create(CameraInstanceId("motion"), ImageId("image"), definition, {1000, 600},
+                                         makeModel(definition).pose(), std::nullopt, acquisition);
+    }
+
+    TEST(FrameInverse, InvertsBrownWhenFiniteDifferencesAreBelowPixelResolution)
+    {
+        // With this principal point, a 1e-7 step in normalized coordinates rounds to zero in pixels.
+        const auto definition =
+            FramePinholeDefinition::create(CameraDefinitionId("offset"), FrameIntrinsics{1, 1, 1e11, 1e11},
+                                           BrownConradyDistortion{0.5}, PixelConvention::PixelCenter, FrameId("world"));
+        const auto result = definition->undistortPixel({1e11 + 0.5625, 1e11});
+        ASSERT_TRUE(result) << result.message();
+        EXPECT_NEAR(result.value()[0], 0.5, 1e-5);
+        EXPECT_DOUBLE_EQ(result.value()[1], 0);
+    }
+
+    TEST(FrameDerivatives, AxisLimitsAndErrors)
+    {
+        for (auto kind :
+             {FrameProjectionModel::Fisheye, FrameProjectionModel::EquidistantFisheye,
+              FrameProjectionModel::EquisolidFisheye, FrameProjectionModel::StereographicFisheye,
+              FrameProjectionModel::OrthographicFisheye, FrameProjectionModel::Fov, FrameProjectionModel::Division})
+        {
+            const auto model = makeModel(
+                FramePinholeDefinition::create(CameraDefinitionId("lens"), FrameIntrinsics{200, 250, 0, 0}, {},
+                                               PixelConvention::PixelCenter, FrameId("world"), false, kind));
+            const GroundCoordinate point{FrameId("world"), {0, 0, 2}};
+            auto jac = model.groundToImageJacobian(point);
+            ASSERT_TRUE(jac);
+            EXPECT_DOUBLE_EQ(jac.value().ground[0][0], 100);
+            EXPECT_DOUBLE_EQ(jac.value().ground[1][1], 125);
+            EXPECT_EQ(model.poseJacobian(point).value(), jac.value().pose);
+            EXPECT_EQ(model.distortionJacobian(point).value(), jac.value().distortion);
+            EXPECT_EQ(model.intrinsicsJacobian(point).value(), jac.value().intrinsics);
+            const auto inverse = model.imageToBearingJacobian({0, 0});
+            ASSERT_TRUE(inverse);
+            EXPECT_NEAR(inverse.value()[0][0], 0.005, 1e-15);
+            EXPECT_NEAR(inverse.value()[1][1], 0.004, 1e-15);
+            EXPECT_EQ(model.poseJacobian({FrameId("wrong"), {0, 0, 2}}).errorCode(), CameraErrorCode::FrameMismatch);
+            if (kind == FrameProjectionModel::OrthographicFisheye)
+            {
+                EXPECT_FALSE(model.imageToBearingJacobian({200, 0}));
+            }
+        }
+    }
+
+    TEST(FrameInverse, RecomputesBranchWhenCalibrationChanges)
+    {
+        const auto def = FramePinholeDefinition::create(CameraDefinitionId("lens"), FrameIntrinsics{100, 100, 0, 0},
+                                                        BrownConradyDistortion{-1.0}, PixelConvention::PixelCenter,
+                                                        FrameId("world"), false, FrameProjectionModel::Fisheye);
+        auto state = FramePinholeNumericState::fromModel(makeModel(def));
+        EXPECT_FALSE(state.imageToImagingLocus({80, 0}));
+        state.setDistortion({0.01});
+        EXPECT_TRUE(state.imageToImagingLocus({80, 0}));
+        auto calibration = state.calibration();
+        calibration.k1 = -1;
+        state.setCalibration(calibration);
+        EXPECT_FALSE(state.imageToImagingLocus({80, 0}));
+    }
+
+    TEST(FrameMotion, EnforcesPrecisionAndIterationBudget)
+    {
+        CameraAcquisitionState acquisition;
+        acquisition.rollingShutterMode = RollingShutterMode::Full;
+        acquisition.rollingShutter.translation = {0, 0.06, 0};
+        const auto camera = motionCamera(acquisition);
+        const GroundCoordinate ground{FrameId("world"), {0.25, 0.1, 1.0}};
+        EXPECT_EQ(camera.groundToImage(ground, {1e-7, 1}).errorCode(), CameraErrorCode::NonConvergence);
+        const auto result = camera.groundToImage(ground);
+        ASSERT_TRUE(result);
+        EXPECT_NEAR(result.value().image.line, 175.0, 1.3e-7);
+        const auto check = camera.groundToImageAtLine(ground, result.value().image.line);
+        ASSERT_TRUE(check);
+        EXPECT_LE(std::abs(result.value().image.line - check.value().image.line),
+                  result.achievedPrecisionPixels() + 1e-12);
+        EXPECT_LE(result.achievedPrecisionPixels(), 1e-7);
+    }
+
+    TEST(FrameMotion, PreservesLocalMotionWhenChangingAxes)
+    {
+        CameraAcquisitionState acquisition;
+        acquisition.rollingShutterMode = RollingShutterMode::Full;
+        acquisition.rollingShutter.translation = {0.05, -0.01, 0.02};
+        acquisition.rollingShutter.rotationVector = {0.004, 0.003, 0.001};
+        const auto camera = motionCamera(acquisition, true);
+        const GroundCoordinate ground{FrameId("world"), {0.25, -0.1, -1}};
+        const auto original = camera.groundToImage(ground);
+        ASSERT_TRUE(original);
+        const auto normalized = camera.normalizedForPositiveDepth(CameraDefinitionId("new"), CameraInstanceId("new"));
+        const auto numeric = FramePinholeNumericState::fromModel(camera).normalizedForPositiveDepth();
+        for (const auto& result : {normalized.groundToImage(ground), numeric.groundToImage(ground)})
+        {
+            ASSERT_TRUE(result);
+            EXPECT_NEAR(result.value().image.sample, original.value().image.sample, 1e-9);
+            EXPECT_NEAR(result.value().image.line, original.value().image.line, 1e-9);
+        }
+    }
+
+    TEST(FrameMotion, WrapsPanoramaResidualAcrossLongitudeSeam)
+    {
+        for (auto kind : {FrameProjectionModel::Spherical, FrameProjectionModel::Cylindrical})
+        {
+            const double f = 500.0 / std::acos(-1.0);
+            const auto definition =
+                FramePinholeDefinition::create(CameraDefinitionId("panorama"), FrameIntrinsics{f, f, 500, 300}, {},
+                                               PixelConvention::PixelCenter, FrameId("world"), false, kind);
+            auto left = FramePinholeNumericState::fromModel(makeModel(definition));
+            auto right = left;
+            auto pose = right.pose();
+            pose.center[1] = 1;
+            right.setPose(pose);
+            auto a = left.groundToImage({FrameId("world"), {0.00001, 0, -5}});
+            auto b = right.groundToImage({FrameId("world"), {-0.001, 0, -5}});
+            ASSERT_TRUE(a && b);
+            auto hit = FramePinholeNumericState::triangulatePair(left, a.value().image, right, b.value().image);
+            ASSERT_TRUE(hit);
+            EXPECT_NEAR(hit.value().firstReprojectionPixels, 0.016075, 1e-5);
+            EXPECT_LT(hit.value().rmsReprojectionPixels, 0.02);
+        }
+    }
+
     TEST(FramePinholeModelTest, MatchesMetashapeRollingShutterProjectionAndInverseRay)
     {
         FrameCalibration calibration;
@@ -594,9 +723,28 @@ namespace
 
         const auto projected = model.groundToImage(ground);
         ASSERT_TRUE(projected) << projected.message();
-        EXPECT_NEAR(projected.value().image.sample, 581.4944620108606, 1.0e-10);
-        EXPECT_NEAR(projected.value().image.line, 226.09080567129956, 1.0e-10);
-        const auto restored = model.imageToGroundAtDepth(projected.value().image, 1.0);
+        // Keep the original five-step Metashape reference independent of the convergence policy.
+        double line = 230.0;
+        ImageCoordinate fifth{};
+        for (int i = 0; i < 5; ++i)
+        {
+            const auto step = model.groundToImageAtLine(ground, line);
+            ASSERT_TRUE(step);
+            fifth = step.value().image;
+            line = fifth.line;
+        }
+        EXPECT_NEAR(fifth.sample, 581.4944620108606, 1.0e-10);
+        EXPECT_NEAR(fifth.line, 226.09080567129956, 1.0e-10);
+
+        // Converged Rodrigues projection, independently evaluated to double precision.
+        EXPECT_NEAR(projected.value().image.sample, 581.4944646611972, 1.1e-7);
+        EXPECT_NEAR(projected.value().image.line, 226.09080407586305, 1.1e-7);
+        ASSERT_TRUE(projected.value().positiveDepth);
+        EXPECT_DOUBLE_EQ(*projected.value().positiveDepth, 1.0);
+        const auto at_line = model.groundToImageAtLine(ground, projected.value().image.line);
+        ASSERT_TRUE(at_line);
+        EXPECT_EQ(at_line.value().positiveDepth, projected.value().positiveDepth);
+        const auto restored = model.imageToGroundAtDepth(projected.value().image, *projected.value().positiveDepth);
         ASSERT_TRUE(restored) << restored.message();
         EXPECT_NEAR(restored.value().position[0], ground.position[0], 1.0e-8);
         EXPECT_NEAR(restored.value().position[1], ground.position[1], 1.0e-8);

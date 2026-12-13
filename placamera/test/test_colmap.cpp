@@ -189,6 +189,47 @@ TEST(PlaCameraColmap, SelectsTheIncreasingBranchOfARadialFisheye)
     EXPECT_NEAR(recovered.value()[2], 0.8185699653031027, 1.0e-11);
 }
 
+TEST(PlaCameraColmap, ResolvesRadialFisheyeAnglesCloseToTheOpticalAxis)
+{
+    const char* rows[] = {
+        "1 SIMPLE_RADIAL_FISHEYE 100 80 1 0.5 0.5 -0.03",
+        "2 RADIAL_FISHEYE 100 80 1 0.5 0.5 0.06 -0.01",
+        "3 OPENCV_FISHEYE 100 80 1 1 0.5 0.5 0.07 -0.01 0.012 -0.003",
+    };
+    for (const auto* row : rows)
+    {
+        SCOPED_TRACE(row);
+        const auto camera = placamera::parseColmapCameraLine(row);
+        ASSERT_TRUE(camera) << camera.message();
+        const auto recovered = placamera::unprojectColmapPixel(camera.value(), 1.0e-30, 0.0);
+        ASSERT_TRUE(recovered) << recovered.message();
+        EXPECT_DOUBLE_EQ(recovered.value()[0], 1.0e-30);
+    }
+}
+
+TEST(PlaCameraColmap, InvertsFiniteFisheyeCoordinatesWhenTheTrialSlopeOverflows)
+{
+    const placamera::ColmapCamera camera{"SIMPLE_RADIAL_FISHEYE", 100, 80, {1.0, 0.5, 0.5, 1.0e308}};
+    // At theta = 0.5 the cubic term is finite, even though the slope at pi/4 overflows.
+    const auto recovered = placamera::unprojectColmapPixel(camera, 1.25e307, 0.0);
+    ASSERT_TRUE(recovered) << recovered.message();
+    EXPECT_NEAR(std::atan2(recovered.value()[0], recovered.value()[2]), 0.5, 1.0e-14);
+}
+
+TEST(PlaCameraColmap, ResolvesAnglesJustInsideTheFirstFisheyeFoldAndRejectsLaterBranches)
+{
+    // r(theta) = theta * (1 - theta^2)^2 peaks at theta = 1/sqrt(5), then rises again past 1.
+    const auto camera = placamera::parseColmapCameraLine("1 RADIAL_FISHEYE 100 80 1 0.5 0.5 -2 1");
+    ASSERT_TRUE(camera) << camera.message();
+    const auto projector = placamera::ColmapProjector::create(camera.value());
+    ASSERT_TRUE(projector) << projector.message();
+    const auto recovered = projector.value().unproject(0.2862167011189731, 0.0);
+    ASSERT_TRUE(recovered) << recovered.message();
+    EXPECT_NEAR(std::atan2(recovered.value()[0], recovered.value()[2]), 0.4472128478426885, 1.0e-10);
+    EXPECT_EQ(projector.value().unproject(0.2862167011209731, 0.0).errorCode(),
+              placamera::CameraErrorCode::OutsideModelDomain);
+}
+
 TEST(PlaCameraColmap, HandlesDivisionHorizonAndRejectsOutOfDomainAndNonfiniteInputs)
 {
     const auto division = placamera::parseColmapCameraLine("1 DIVISION 100 80 50 51 49.5 39.5 -0.25");

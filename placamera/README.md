@@ -21,7 +21,7 @@ Version 0.2 contains:
 - projection-neutral central-camera definitions and instances, with compatibility aliases for the original
   frame-pinhole names;
 - Perspective, equidistant/equisolid/stereographic/orthographic fisheye,
-  Unified, Extended Unified, Double Sphere, Spherical, and Cylindrical
+  Unified, Extended Unified, Double Sphere, FOV, Division, Spherical, and Cylindrical
   projections with matched image-to-ray domain checks;
 - lossless Metashape frame and line-scan calibration
   (`f/cx/cy/b1/b2/k1..k4/p1..p4`), exact image-centre/principal-offset
@@ -29,6 +29,8 @@ Version 0.2 contains:
 - rolling-shutter motion, keyframe/capture/master/layer acquisition topology, and sensor-to-master mount state;
 - definition-only pixel undistortion for calibration-driven solvers, without requiring an image instance or pose;
 - ground-to-image, image-to-locus, and image-to-ground-at-depth operations;
+- analytic frame derivatives for world points, pose, intrinsics, Brown distortion,
+  projection shape, rolling motion, and image-to-bearing conversion;
 - frame-pinhole signed optical-axis depth and diagnostic signed projection; behind-camera projection leaves
   `positiveDepth` unset and never changes the strict `groundToImage` contract;
 - physical camera-center baseline, triangulation angle, front-of-camera checks, and depth-to-baseline ratio;
@@ -259,7 +261,9 @@ source-compatible aliases or forwarding entry points.
 | `EquisolidFisheye` | Full sphere, excluding the non-invertible radius-two boundary | pose + full frame calibration |
 | `StereographicFisheye` | Full sphere except the rear optical axis | pose + pixel and Brown calibration |
 | `OrthographicFisheye` | Front hemisphere, including the horizon | pose + pixel and Brown calibration |
-| `Unified`, `ExtendedUnified`, `DoubleSphere` | Forward branch determined by the projection coefficients | pose + pixel and Brown calibration |
+| `Unified`, `ExtendedUnified`, `DoubleSphere` | Forward branch determined by the projection coefficients | pose + pixel, Brown and model-specific shape |
+| `Fov` | Positive depth, `abs(omega) < pi` | pose + pixel, Brown and omega |
+| `Division` | Principal division branch, including rear rays for negative lambda | pose + pixel, Brown and lambda |
 | `Spherical` | Longitude/latitude panorama | pose |
 | `Cylindrical` | Longitude and unbounded cylindrical height | pose |
 

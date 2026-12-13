@@ -88,6 +88,48 @@ namespace
                   placamera::CameraErrorCode::OutsideModelDomain);
     }
 
+    TEST(PlaCameraProjectImport, ColmapPromotesFovAndBothDivisionVariantsLosslessly)
+    {
+        using namespace placamera;
+        TestFiles files("project_import_colmap_radial");
+        files.write("cameras.txt", "1 FOV 800 600 500 501 400 300 -0.75\n"
+                                   "2 DIVISION 800 600 500 501 400 300 0.2\n"
+                                   "3 SIMPLE_DIVISION 800 600 510 400 300 -0.125\n");
+        files.write("images.txt", "1 1 0 0 0 0 0 0 1 a.jpg\n\n"
+                                  "2 1 0 0 0 0 0 0 2 b.jpg\n\n"
+                                  "3 1 0 0 0 0 0 0 3 c.jpg\n\n");
+        const auto project = importCameraProject(files.path);
+        ASSERT_TRUE(project) << project.message();
+        ASSERT_EQ(project.value().cameras.size(), 3U);
+        for (const auto& camera : project.value().cameras)
+        {
+            ASSERT_TRUE(camera.sourceColmapCamera);
+            const auto& original = *camera.sourceColmapCamera;
+            SCOPED_TRACE(original.model);
+            ASSERT_TRUE(camera.compatibility.isExactlyRepresentable());
+            const auto geometry = makeCentralCameraGeometry(camera, CameraDefinitionId("radial"), FrameId("world"));
+            ASSERT_TRUE(geometry) << geometry.message();
+            const auto& definition = geometry.value().definition;
+            const bool fov = original.model == "FOV";
+            EXPECT_EQ(definition->projectionModel(), fov ? FrameProjectionModel::Fov : FrameProjectionModel::Division);
+            const auto& shape = definition->intrinsics().projection;
+            EXPECT_EQ(fov ? shape.omega : shape.lambda, original.parameters.back());
+            const auto model = CentralCameraModel::create(
+                CameraInstanceId("instance"), ImageId("image"), definition, {800, 600}, geometry.value().pose);
+            const auto pixel = projectColmapNormalized(original, 0.4, -0.25);
+            ASSERT_TRUE(pixel) << pixel.message();
+            const auto projected = model.groundToImage({FrameId("world"), {0.4, -0.25, 1.0}});
+            ASSERT_TRUE(projected) << projected.message();
+            EXPECT_NEAR(projected.value().image.sample, pixel.value()[0], 1.0e-10);
+            EXPECT_NEAR(projected.value().image.line, pixel.value()[1], 1.0e-10);
+            const auto ray = model.imageToImagingLocus({pixel.value()[0], pixel.value()[1]});
+            ASSERT_TRUE(ray) << ray.message();
+            const auto& direction = ray.value().direction;
+            EXPECT_NEAR(direction[0] / direction[2], 0.4, 1.0e-12);
+            EXPECT_NEAR(direction[1] / direction[2], -0.25, 1.0e-12);
+        }
+    }
+
     TEST(PlaCameraProjectImport, ColmapPublishesExactBrownDistortionWhenRepresentable)
     {
         TestFiles files("project_import_colmap_brown");

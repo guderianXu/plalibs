@@ -57,6 +57,26 @@ namespace placamera
                     selection.set(parameter, false);
                 }
             }
+            if (projection != FrameProjectionModel::Unified && projection != FrameProjectionModel::DoubleSphere)
+            {
+                selection.set(FrameOptimizationParameter::Xi, false);
+            }
+            if (projection != FrameProjectionModel::ExtendedUnified && projection != FrameProjectionModel::DoubleSphere)
+            {
+                selection.set(FrameOptimizationParameter::Alpha, false);
+            }
+            if (projection != FrameProjectionModel::ExtendedUnified)
+            {
+                selection.set(FrameOptimizationParameter::Beta, false);
+            }
+            if (projection != FrameProjectionModel::Fov)
+            {
+                selection.set(FrameOptimizationParameter::Omega, false);
+            }
+            if (projection != FrameProjectionModel::Division)
+            {
+                selection.set(FrameOptimizationParameter::Lambda, false);
+            }
             const CameraAcquisitionState& acquisition = model.acquisition();
             if (acquisition.rollingShutterMode == RollingShutterMode::Disabled)
             {
@@ -259,6 +279,16 @@ namespace placamera
                             "normalized",
                             1,
                             true);
+        const auto appendProjection = [&](FrameOptimizationParameter parameter, const char* name, const char* unit)
+        {
+            appendSelectedBlock(
+                &layout, effective, parameter, name, OptimizationParameterKind::Intrinsics, unit, 1, true);
+        };
+        appendProjection(FrameOptimizationParameter::Xi, "projection.xi", "1");
+        appendProjection(FrameOptimizationParameter::Alpha, "projection.alpha", "1");
+        appendProjection(FrameOptimizationParameter::Beta, "projection.beta", "1");
+        appendProjection(FrameOptimizationParameter::Omega, "projection.omega", "rad");
+        appendProjection(FrameOptimizationParameter::Lambda, "projection.lambda", "1");
         appendSelectedBlock(&layout,
                             effective,
                             FrameOptimizationParameter::RollingRotation,
@@ -435,6 +465,12 @@ namespace placamera
         calibration.p2 += scalar(FrameOptimizationParameter::P2);
         calibration.p3 += scalar(FrameOptimizationParameter::P3);
         calibration.p4 += scalar(FrameOptimizationParameter::P4);
+        FrameProjectionParameters shape = _definition->intrinsics().projection;
+        shape.xi += scalar(FrameOptimizationParameter::Xi);
+        shape.alpha += scalar(FrameOptimizationParameter::Alpha);
+        shape.beta += scalar(FrameOptimizationParameter::Beta);
+        shape.omega += scalar(FrameOptimizationParameter::Omega);
+        shape.lambda += scalar(FrameOptimizationParameter::Lambda);
 
         CameraAcquisitionState acquisition = _acquisition;
         if (effective.enabled(FrameOptimizationParameter::RollingRotation))
@@ -488,7 +524,7 @@ namespace placamera
                                                             _definition->intrinsics().vAxisSign,
                                                             _definition->projectionModel(),
                                                             _definition->sensorMount(),
-                                                            _definition->intrinsics().projection);
+                                                            shape);
             }
             const RotationMatrix rotation =
                 internal::multiply(internal::angleAxisRotation({rotation_x, rotation_y, rotation_z}),

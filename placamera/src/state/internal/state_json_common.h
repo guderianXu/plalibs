@@ -30,6 +30,8 @@ namespace placamera::state_detail
         FrameProjectionModel::DoubleSphere,
         FrameProjectionModel::StereographicFisheye,
         FrameProjectionModel::OrthographicFisheye,
+        FrameProjectionModel::Fov,
+        FrameProjectionModel::Division,
     };
 
     inline constexpr std::string_view DefinitionParametersJsonMediaType =

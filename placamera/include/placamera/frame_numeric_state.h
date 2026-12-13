@@ -64,6 +64,18 @@ namespace placamera
         EvaluationResult<Projection> groundToImage(const GroundCoordinate& ground,
                                                    const EvaluationOptions& options = {}) const;
 
+        /** Analytic derivatives of groundToImage, including scan-line feedback. */
+        EvaluationResult<FrameProjectionJacobian> groundToImageJacobian(const GroundCoordinate& point,
+                                                                        const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameBearingJacobian> imageToBearingJacobian(const ImageCoordinate& point,
+                                                                      const EvaluationOptions& options = {}) const;
+        EvaluationResult<FramePoseJacobian> poseJacobian(const GroundCoordinate& point,
+                                                         const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameIntrinsicsJacobian> intrinsicsJacobian(const GroundCoordinate& point,
+                                                                     const EvaluationOptions& options = {}) const;
+        EvaluationResult<FrameDistortionJacobian> distortionJacobian(const GroundCoordinate& point,
+                                                                     const EvaluationOptions& options = {}) const;
+
         EvaluationResult<Projection> groundToImageAtLine(const GroundCoordinate& ground,
                                                          double observationLine,
                                                          const EvaluationOptions& options = {}) const;
@@ -116,6 +128,7 @@ namespace placamera
         SensorMountState _sensorMount;
         CameraAcquisitionState _acquisition;
         Pose _pose;
+        double _radialLimit;
         bool _definitionDirty = false;
     };
 

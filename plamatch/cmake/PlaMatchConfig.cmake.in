@@ -1,0 +1,8 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+if(@PLAMATCH_WITH_PLAMATRIX@)
+    find_dependency(plamatrix CONFIG)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/PlaMatchTargets.cmake")
+check_required_components(PlaMatch)

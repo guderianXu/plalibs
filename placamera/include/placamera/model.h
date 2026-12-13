@@ -22,6 +22,7 @@ namespace placamera
     struct Projection
     {
         ImageCoordinate image;
+        /** For central cameras, optical-axis depth at the reference pose, including during rolling exposure. */
         std::optional<double> positiveDepth;
         std::optional<TimeReference> acquisitionTime;
     };

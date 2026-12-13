@@ -307,6 +307,11 @@ namespace
                                                                FrameProjectionModel::DoubleSphere,
                                                                {},
                                                                parameters);
+        const auto encoded = encodeCameraDefinitionJson(*definition);
+        ASSERT_TRUE(encoded);
+        EXPECT_NE(encoded.value().find("\"parameter_schema\":5"), std::string::npos);
+        EXPECT_EQ(encoded.value().find("\"omega\""), std::string::npos);
+        EXPECT_EQ(encoded.value().find("\"lambda\""), std::string::npos);
         const auto source = FramePinholeModel::create(
             CameraInstanceId("double-sphere-instance"),
             ImageId("double-sphere-image"),
@@ -322,6 +327,45 @@ namespace
         const auto projected = restored->groundToImage({FrameId("world"), {0.3, -0.4, 1.0}});
         ASSERT_TRUE(projected) << projected.message();
         EXPECT_NEAR(projected.value().image.sample, 475.6889893130453, 1.0e-11);
+    }
+
+    TEST(CameraStateCodecTest, RoundTripsFovAndDivisionWithBrownAndRejectsMismatchedShape)
+    {
+        const auto base = makeFrameModel();
+        for (const auto model : {FrameProjectionModel::Fov, FrameProjectionModel::Division})
+        {
+            const bool fov = model == FrameProjectionModel::Fov;
+            const auto shape = fov ? FrameProjectionParameters{.omega = -0.75}
+                                   : FrameProjectionParameters{.lambda = 0.125};
+            auto intrinsics = base.pinholeDefinition().intrinsics();
+            intrinsics.projection = shape;
+            const auto definition = FramePinholeDefinition::create(
+                CameraDefinitionId("radial-definition"), intrinsics, base.pinholeDefinition().distortion(),
+                PixelConvention::PixelCenter, base.groundFrame(), false, model);
+            EXPECT_EQ(definition->modelType(), fov ? "frame_fov" : "frame_division");
+            const auto source = FramePinholeModel::create(
+                base.instanceId(), base.imageId(), definition, base.imageSize(), base.pose());
+            const auto restored_base = roundTrip(source);
+            const auto* restored = dynamic_cast<const FramePinholeModel*>(restored_base.get());
+            ASSERT_NE(restored, nullptr);
+            EXPECT_EQ(restored->pinholeDefinition().projectionModel(), model);
+            EXPECT_EQ(restored->pinholeDefinition().intrinsics().projection, shape);
+            EXPECT_EQ(restored->pinholeDefinition().distortion().radialK4,
+                      base.pinholeDefinition().distortion().radialK4);
+
+            auto encoded = encodeCameraDefinitionJson(*definition);
+            ASSERT_TRUE(encoded);
+            const std::string key = fov ? "\"omega\"" : "\"lambda\"";
+            const auto pos = encoded.value().find(key);
+            ASSERT_NE(pos, std::string::npos);
+            auto malformed = encoded.value();
+            malformed.replace(pos, key.size(), fov ? "\"lambda\"" : "\"omega\"");
+            const auto state = decodeCameraDefinitionJson(malformed);
+            ASSERT_TRUE(state);
+            ModelRegistry registry;
+            ASSERT_TRUE(registerBuiltinJsonModelFactories(registry));
+            EXPECT_FALSE(registry.createDefinition(state.value()));
+        }
     }
 
     TEST(CameraStateCodecTest, MigratesPoseOnlyFrameInstanceToDefaultAcquisition)

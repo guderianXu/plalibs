@@ -230,6 +230,18 @@ namespace placamera
             const auto& model = source.model;
             const auto& parameters = source.parameters;
             auto& calibration = geometry.calibration;
+            if (model == "FOV")
+            {
+                calibration.projectionModel = FrameProjectionModel::Fov;
+                calibration.projectionParameters = {.omega = parameters[4]};
+                return;
+            }
+            if (model == "DIVISION" || model == "SIMPLE_DIVISION")
+            {
+                calibration.projectionModel = FrameProjectionModel::Division;
+                calibration.projectionParameters = {.lambda = parameters.back()};
+                return;
+            }
             if (model == "EUCM")
             {
                 calibration.projectionModel = FrameProjectionModel::ExtendedUnified;

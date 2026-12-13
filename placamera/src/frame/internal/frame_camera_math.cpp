@@ -1,5 +1,6 @@
 #include "frame_camera_math.h"
 
+#include "../../internal/fov_division.h"
 #include "../../internal/radial_polynomial.h"
 
 #include <algorithm>
@@ -7,7 +8,7 @@
 
 namespace placamera::internal
 {
-    namespace
+    namespace frame_detail
     {
 
         constexpr double MinimumDirectionNorm = 1.0e-28;
@@ -213,6 +214,12 @@ namespace placamera::internal
             const double x = camera[0];
             const double y = camera[1];
             const double z = camera[2];
+            if (model == FrameProjectionModel::Fov || model == FrameProjectionModel::Division)
+            {
+                *plane = model == FrameProjectionModel::Fov ? projectFov(shape.omega, camera)
+                                                           : projectDivision(shape.lambda, camera);
+                return std::isfinite((*plane)[0]) && std::isfinite((*plane)[1]);
+            }
             if (model == FrameProjectionModel::Perspective)
             {
                 if (!std::isfinite(z) || std::abs(z) < 1.0e-9)
@@ -325,10 +332,11 @@ namespace placamera::internal
                       FrameProjectionModel model,
                       bool depthAxisFlipped,
                       const ImageCoordinate& image,
+                      double radialLimit,
                       const EvaluationOptions& options)
         {
             const auto plane_result =
-                undistort(intrinsics, distortion, model, principalPointDecomposition, image, options, true);
+                undistort(intrinsics, distortion, model, principalPointDecomposition, image, options, radialLimit);
             if (!plane_result)
             {
                 return EvaluationResult<Vector3>::failure(plane_result.errorCode(), plane_result.message());
@@ -341,6 +349,17 @@ namespace placamera::internal
             {
                 const double z = depthAxisFlipped ? -1.0 : 1.0;
                 bearing = {x * z, y * z, z};
+            }
+            else if (model == FrameProjectionModel::Fov || model == FrameProjectionModel::Division)
+            {
+                const auto ray = model == FrameProjectionModel::Fov ? liftFov(intrinsics.projection.omega, {x, y})
+                                                                    : liftDivision(intrinsics.projection.lambda, {x, y});
+                if (!ray)
+                {
+                    return EvaluationResult<Vector3>::failure(CameraErrorCode::OutsideModelDomain,
+                                                              "pixel is outside the invertible radial domain");
+                }
+                bearing = *ray;
             }
             else if (model == FrameProjectionModel::OrthographicFisheye)
             {
@@ -457,7 +476,20 @@ namespace placamera::internal
             return EvaluationResult<Vector3>::success(bearing, achieved_precision);
         }
 
-    } // namespace
+    } // namespace frame_detail
+
+    using namespace frame_detail;
+
+    double frameRadialLimit(FrameProjectionModel model, const BrownConradyDistortion& distortion) noexcept
+    {
+        if (model != FrameProjectionModel::Fisheye || distortion.tangentialP1 != 0.0 || distortion.tangentialP2 != 0.0)
+        {
+            return 0.0;
+        }
+        const double coefficients[] = {
+            distortion.radialK1, distortion.radialK2, distortion.radialK3, distortion.radialK4};
+        return radialBranchLimit(coefficients, std::size(coefficients), HalfPi);
+    }
 
     bool finiteVector(const Vector3& value) noexcept
     {
@@ -479,6 +511,26 @@ namespace placamera::internal
     {
         return std::isfinite(options.desiredPrecisionPixels) && options.desiredPrecisionPixels > 0.0 &&
                options.maximumIterations > 0;
+    }
+
+    std::array<NormalizedCoordinate, 2>
+    brownJacobian(const BrownConradyDistortion& d, double x, double y) noexcept
+    {
+        // The decentering field is r² p + 2 (p . v) v, with v = (x,y).
+        const bool meta = d.tangentialConvention == BrownTangentialConvention::Metashape;
+        const double px = meta ? d.tangentialP1 : d.tangentialP2;
+        const double py = meta ? d.tangentialP2 : d.tangentialP1;
+        const double s = x * x + y * y;
+        const double radial = 1 + s * (d.radialK1 + s * (d.radialK2 + s * (d.radialK3 + s * d.radialK4)));
+        const double dr = 2 * (d.radialK1 + s * (2 * d.radialK2 + s * (3 * d.radialK3 + 4 * s * d.radialK4)));
+        const double scale = 1 + s * (d.tangentialP3 + s * d.tangentialP4);
+        const double ds = 2 * (d.tangentialP3 + 2 * s * d.tangentialP4);
+        const double dot2 = 2 * (px * x + py * y);
+        const double tx = ds * (px * s + dot2 * x);
+        const double ty = ds * (py * s + dot2 * y);
+        const double off = dr * x * y + 2 * scale * (py * x + px * y);
+        return {{{radial + dr * x * x + scale * (dot2 + 4 * px * x) + tx * x, off + tx * y},
+                 {off + ty * x, radial + dr * y * y + scale * (dot2 + 4 * py * y) + ty * y}}};
     }
 
     void distort(
@@ -559,6 +611,17 @@ namespace placamera::internal
         return EvaluationResult<double>::success(depth);
     }
 
+    CameraAcquisitionState normalizedAcquisition(CameraAcquisitionState acquisition, const Vector3& signs)
+    {
+        // The axis change is a proper rotation, so both local vectors change basis together.
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            acquisition.rollingShutter.translation[i] *= signs[i];
+            acquisition.rollingShutter.rotationVector[i] *= signs[i];
+        }
+        return acquisition;
+    }
+
     RotationMatrix normalizedCameraToWorldRotation(const RotationMatrix& cameraToWorld,
                                                    const std::array<double, 3>& axisSigns) noexcept
     {
@@ -592,7 +655,7 @@ namespace placamera::internal
               const std::optional<PrincipalPointDecomposition>& principalPointDecomposition,
               const ImageCoordinate& image,
               const EvaluationOptions& options,
-              bool restrictToProjectionDomain)
+              double radialLimit)
     {
         if (!validOptions(options) || !finiteImage(image))
         {
@@ -614,13 +677,12 @@ namespace placamera::internal
         {
             return EvaluationResult<NormalizedCoordinate>::success({x, y}, 0.0);
         }
-        if (restrictToProjectionDomain && projectionModel == FrameProjectionModel::Fisheye &&
-            distortion.tangentialP1 == 0.0 && distortion.tangentialP2 == 0.0)
+        if (radialLimit > 0.0)
         {
             const double coefficients[] = {
                 distortion.radialK1, distortion.radialK2, distortion.radialK3, distortion.radialK4};
             const double radius = std::hypot(x, y);
-            const auto angle = invertBoundedRadial(coefficients, std::size(coefficients), radius, HalfPi);
+            const auto angle = invertRadialOnBranch(coefficients, std::size(coefficients), radius, radialLimit);
             if (!angle)
             {
                 return EvaluationResult<NormalizedCoordinate>::failure(
@@ -660,25 +722,19 @@ namespace placamera::internal
                 return EvaluationResult<NormalizedCoordinate>::success({x, y}, achieved_precision);
             }
 
-            constexpr double step = 1.0e-7;
-            double shifted_x = 0.0;
-            double shifted_y = 0.0;
-            distort(distortion, x + step, y, &shifted_x, &shifted_y);
-            const ImageCoordinate shifted_pixel_x = pixelFromPlane(intrinsics, shifted_x, shifted_y);
-            const double j00 = (shifted_pixel_x.sample - current.sample) / step;
-            const double j10 = (shifted_pixel_x.line - current.line) / step;
-            distort(distortion, x, y + step, &shifted_x, &shifted_y);
-            const ImageCoordinate shifted_pixel_y = pixelFromPlane(intrinsics, shifted_x, shifted_y);
-            const double j01 = (shifted_pixel_y.sample - current.sample) / step;
-            const double j11 = (shifted_pixel_y.line - current.line) / step;
+            const auto jacobian = brownJacobian(distortion, x, y);
+            const auto& [j00, j01] = jacobian[0];
+            const auto& [j10, j11] = jacobian[1];
             const double determinant = j00 * j11 - j01 * j10;
             if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-15)
             {
                 return EvaluationResult<NormalizedCoordinate>::failure(
-                    CameraErrorCode::NonConvergence, "frame distortion inverse has a singular numerical Jacobian");
+                    CameraErrorCode::NonConvergence, "frame distortion inverse has a singular Jacobian");
             }
-            x -= (j11 * residual_sample - j01 * residual_line) / determinant;
-            y -= (-j10 * residual_sample + j00 * residual_line) / determinant;
+            const double dx = distorted_x - initial[0];
+            const double dy = distorted_y - initial[1];
+            x -= (j11 * dx - j01 * dy) / determinant;
+            y -= (-j10 * dx + j00 * dy) / determinant;
             if (!std::isfinite(x) || !std::isfinite(y))
             {
                 return EvaluationResult<NormalizedCoordinate>::failure(
@@ -756,6 +812,7 @@ namespace placamera::internal
 
         const Vector3 base_camera = worldToCamera(pose, ground.position);
         Vector3 effective_camera = base_camera;
+        double precision = 0.0;
         ImageCoordinate image{};
         if (!projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, &image))
         {
@@ -764,7 +821,7 @@ namespace placamera::internal
         }
         if (acquisition.rollingShutterMode != RollingShutterMode::Disabled && !acquisition.rollingShutter.isIdentity())
         {
-            for (std::size_t iteration = 0; iteration < 5; ++iteration)
+            for (int iteration = 0; iteration < options.maximumIterations; ++iteration)
             {
                 effective_camera =
                     applyRollingMotion(acquisition.rollingShutter, base_camera, rollingScan(image.line, imageSize));
@@ -775,15 +832,18 @@ namespace placamera::internal
                         CameraErrorCode::OutsideModelDomain,
                         "rolling-shutter motion moved the coordinate outside the projection domain");
                 }
-                const double change_squared = (next.sample - image.sample) * (next.sample - image.sample) +
-                                              (next.line - image.line) * (next.line - image.line);
-                image = next;
-                if (iteration == 4 && change_squared > 1.0)
+                // Evaluate the fixed-point residual at the returned pixel.
+                precision = std::max(std::abs(next.sample - image.sample), std::abs(next.line - image.line));
+                if (precision <= options.desiredPrecisionPixels)
                 {
-                    return EvaluationResult<Projection>::failure(
-                        CameraErrorCode::NonConvergence,
-                        "rolling-shutter projection did not stabilize within five iterations");
+                    break;
                 }
+                image = next;
+            }
+            if (precision > options.desiredPrecisionPixels)
+            {
+                return EvaluationResult<Projection>::failure(
+                    CameraErrorCode::NonConvergence, "rolling-shutter projection did not reach the requested precision");
             }
         }
         if (options.requireInsideImage && !insideImage(image, imageSize))
@@ -791,11 +851,14 @@ namespace placamera::internal
             return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
                                                          "projected coordinate lies outside the image");
         }
-        const double forward_depth = depthAxisFlipped ? -effective_camera[2] : effective_camera[2];
+        // Depth uses the reference pose, matching signedDepth and imageToGroundAtDepth.
+        const double forward_depth = depthAxisFlipped ? -base_camera[2] : base_camera[2];
+        const double line_depth = depthAxisFlipped ? -effective_camera[2] : effective_camera[2];
+        const bool in_front = forward_depth > 1.0e-9 && line_depth > 1.0e-9;
         return EvaluationResult<Projection>::success(
             Projection{
-                image, forward_depth > 1.0e-9 ? std::optional<double>(forward_depth) : std::nullopt, captureTime},
-            0.0);
+                image, in_front ? std::optional<double>(forward_depth) : std::nullopt, captureTime},
+            precision);
     }
 
     EvaluationResult<Projection> projectFrameAtLine(const FrameId& groundFrame,
@@ -821,7 +884,8 @@ namespace placamera::internal
             return EvaluationResult<Projection>::failure(CameraErrorCode::FrameMismatch,
                                                          "ground coordinate frame does not match the camera model");
         }
-        Vector3 effective_camera = worldToCamera(pose, ground.position);
+        const Vector3 base_camera = worldToCamera(pose, ground.position);
+        Vector3 effective_camera = base_camera;
         if (acquisition.rollingShutterMode != RollingShutterMode::Disabled && !acquisition.rollingShutter.isIdentity())
         {
             effective_camera = applyRollingMotion(acquisition.rollingShutter,
@@ -839,14 +903,17 @@ namespace placamera::internal
             return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
                                                          "projected coordinate lies outside the image");
         }
-        const double forward_depth = depthAxisFlipped ? -effective_camera[2] : effective_camera[2];
-        if (requiresPositiveDepth(projectionModel) && forward_depth <= 1.0e-9)
+        // Depth uses the reference pose, matching signedDepth and imageToGroundAtDepth.
+        const double forward_depth = depthAxisFlipped ? -base_camera[2] : base_camera[2];
+        const double line_depth = depthAxisFlipped ? -effective_camera[2] : effective_camera[2];
+        const bool in_front = forward_depth > 1.0e-9 && line_depth > 1.0e-9;
+        if (requiresPositiveDepth(projectionModel) && !in_front)
         {
             return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
                                                          "ground coordinate is outside the forward projection domain");
         }
         return EvaluationResult<Projection>::success(
-            Projection{image, forward_depth > 1.0e-9 ? std::optional<double>(forward_depth) : std::nullopt, captureTime});
+            Projection{image, in_front ? std::optional<double>(forward_depth) : std::nullopt, captureTime});
     }
 
     EvaluationResult<ImagingLocus>
@@ -861,6 +928,7 @@ namespace placamera::internal
                       const Pose& pose,
                       const CameraAcquisitionState& acquisition,
                       const ImageCoordinate& image,
+                      double radialLimit,
                       const EvaluationOptions& options)
     {
         if (options.requireInsideImage && (!finiteImage(image) || !insideImage(image, imageSize)))
@@ -869,7 +937,7 @@ namespace placamera::internal
                                                            "image coordinate lies outside the image");
         }
         const auto adjusted_bearing = cameraBearing(
-            intrinsics, distortion, principalPointDecomposition, projectionModel, depthAxisFlipped, image, options);
+            intrinsics, distortion, principalPointDecomposition, projectionModel, depthAxisFlipped, image, radialLimit, options);
         if (!adjusted_bearing)
         {
             return EvaluationResult<ImagingLocus>::failure(adjusted_bearing.errorCode(), adjusted_bearing.message());
@@ -918,6 +986,7 @@ namespace placamera::internal
                        const CameraAcquisitionState& acquisition,
                        const ImageCoordinate& image,
                        double positiveDepth,
+                       double radialLimit,
                        const EvaluationOptions& options)
     {
         if (!std::isfinite(positiveDepth) || positiveDepth <= 0.0)
@@ -936,6 +1005,7 @@ namespace placamera::internal
                                              pose,
                                              acquisition,
                                              image,
+                                             radialLimit,
                                              options);
         if (!locus)
         {

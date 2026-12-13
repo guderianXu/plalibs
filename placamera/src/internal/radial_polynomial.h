@@ -105,18 +105,9 @@ namespace placamera::internal
         }
     } // namespace radial_detail
 
-    /** Invert the radial polynomial from the optical axis up to its first stationary point or the projection limit. */
-    inline std::optional<double>
-    invertBoundedRadial(const double* coefficients, std::size_t count, double radius, double maximum_radius) noexcept
+    /** End of the principal branch for a radial model with up to four coefficients. */
+    inline double radialBranchLimit(const double* coefficients, std::size_t count, double maximum_radius) noexcept
     {
-        if (!std::isfinite(radius))
-        {
-            return std::nullopt;
-        }
-        if (radius == 0.0)
-        {
-            return 0.0;
-        }
         double scale = 1.0;
         for (std::size_t order = 0; order < count; ++order)
         {
@@ -128,7 +119,21 @@ namespace placamera::internal
             derivative[order + 1] = static_cast<double>(2 * order + 3) * (coefficients[order] / scale);
         }
         const auto turning_points = radial_detail::polynomialZeros(derivative, count, maximum_radius * maximum_radius);
-        const double upper = turning_points.count > 0 ? std::sqrt(turning_points.values[0]) : maximum_radius;
+        return turning_points.count > 0 ? std::sqrt(turning_points.values[0]) : maximum_radius;
+    }
+
+    /** Invert r * P(r^2) on the increasing interval [0, upper] returned by radialBranchLimit. */
+    inline std::optional<double>
+    invertRadialOnBranch(const double* coefficients, std::size_t count, double radius, double upper) noexcept
+    {
+        if (!std::isfinite(radius) || radius < 0.0)
+        {
+            return std::nullopt;
+        }
+        if (radius == 0.0)
+        {
+            return 0.0;
+        }
         const auto residual = [&](double value)
         { return value * radialPolynomial(coefficients, count, value * value) - radius; };
         const double at_upper = residual(upper);
@@ -136,6 +141,53 @@ namespace placamera::internal
         {
             return std::nullopt;
         }
-        return at_upper == 0.0 ? upper : radial_detail::bracketedZero(residual, 0.0, upper, -radius);
+        if (at_upper == 0.0)
+        {
+            return upper;
+        }
+
+        double lower = 0.0;
+        double value = radius < upper ? radius : 0.5 * upper;
+        for (int iteration = 0; iteration < 12; ++iteration)
+        {
+            // Horner evaluation of P and its derivative at s = r^2.
+            const double s = value * value;
+            double polynomial = coefficients[count - 1];
+            double derivative = 0.0;
+            for (std::size_t i = count - 1; i > 0; --i)
+            {
+                derivative = derivative * s + polynomial;
+                polynomial = polynomial * s + coefficients[i - 1];
+            }
+            derivative = derivative * s + polynomial;
+            polynomial = polynomial * s + 1.0;
+            const double error = value * polynomial - radius;
+            if (error == 0.0)
+            {
+                return value;
+            }
+            if (error < 0.0)
+            {
+                lower = value;
+            }
+            else
+            {
+                upper = value;
+            }
+
+            const double slope = polynomial + 2.0 * s * derivative;
+            if (!(slope > 0.0) || !std::isfinite(slope))
+            {
+                break;
+            }
+            const double next = value - error / slope;
+            if (next == value)
+            {
+                return value;
+            }
+            value = next > lower && next < upper ? next : std::midpoint(lower, upper);
+        }
+        // Near a stationary point a tiny residual can still hide a large angular error.
+        return radial_detail::bracketedZero(residual, lower, upper, -radius);
     }
 } // namespace placamera::internal

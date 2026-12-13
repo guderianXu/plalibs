@@ -4,6 +4,11 @@
 
 ### Added
 
+- Native FOV and Division cameras with exact COLMAP import and state persistence.
+- Selectable projection coefficients and analytic frame projection and bearing
+  Jacobians for both immutable models and numeric states.
+- An optional frame inverse benchmark. Radial fisheye inversion now caches the
+  branch limit and uses safeguarded Newton steps. Brown inversion uses analytic derivatives.
 - File and directory camera-project import for Middlebury, EPFL/Strecha,
   COLMAP text, expanded Metashape XML, and raw Metashape reference text.
 - Exact COLMAP to Brown-Conrady mapping for pinhole, radial, OPENCV, and
@@ -40,6 +45,12 @@
 - Analytic RPC projection Jacobians, Jacobian-backed fixed-height inversion,
   and an analytic-derivative path for RPC stereo intersection with an explicit
   finite-difference fallback.
+
+### Fixed
+
+- Rolling-shutter projection respects the iteration and precision options, reports
+  its residual and returns reference-pose depth. Axis normalization transforms local motion.
+- Triangulation wraps longitude residuals at panorama seams.
 
 ### Changed
 

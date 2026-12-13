@@ -1,0 +1,26 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-msvc-release",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/../../build/tmp/hct-sift/consumer",
+      "cacheVariables": {"CMAKE_PREFIX_PATH": "${sourceDir}/../../build/tmp/hct-sift/install"}
+    },
+    {
+      "name": "windows-plamatrix-release",
+      "inherits": "windows-msvc-release",
+      "binaryDir": "${sourceDir}/../../build/tmp/hct-sift/consumer-matrix",
+      "cacheVariables": {"CMAKE_PREFIX_PATH": "${sourceDir}/../../build/tmp/hct-sift/install-matrix", "PLAMATCH_CONSUMER_TEST_TENSOR": "ON"}
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows-plamatrix-release", "configurePreset": "windows-plamatrix-release", "configuration": "Release"},
+    {"name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release"}
+  ],
+  "testPresets": [
+    {"name": "windows-plamatrix-release", "configurePreset": "windows-plamatrix-release", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release", "output": {"outputOnFailure": true}}
+  ]
+}

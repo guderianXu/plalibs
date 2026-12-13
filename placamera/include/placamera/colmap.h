@@ -73,6 +73,7 @@ namespace placamera
         ColmapCamera _camera;
         FrameIntrinsics _intrinsics;
         internal::ColmapModel _model;
+        double _radialBranchLimit = 0.0;
     };
 
     /** Project an undistorted normalized ray to the source raster, including fisheye distortion. */

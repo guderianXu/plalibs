@@ -184,6 +184,7 @@ namespace placamera
                                            _pose,
                                            _acquisition,
                                            image,
+                                           _definition->_radialLimit,
                                            options);
     }
 
@@ -202,6 +203,7 @@ namespace placamera
                                             _acquisition,
                                             image,
                                             positiveDepth,
+                                            _definition->_radialLimit,
                                             options);
     }
 
@@ -241,7 +243,7 @@ namespace placamera
                       _imageSize,
                       normalized_pose,
                       _captureTime,
-                      _acquisition);
+                      internal::normalizedAcquisition(_acquisition, axis_signs));
     }
 
     FramePinholeModel::FramePinholeModel(CameraInstanceId instanceId,

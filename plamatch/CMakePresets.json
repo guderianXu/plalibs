@@ -1,0 +1,78 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "windows-msvc-release",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "x64",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows"},
+      "cacheVariables": {"PLAMATCH_BUILD_TESTS": "ON", "PLAMATCH_WITH_PLAMATRIX": "OFF"}
+    },
+    {
+      "name": "linux-gcc-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux"},
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "CMAKE_CXX_COMPILER": "g++", "PLAMATCH_BUILD_TESTS": "ON"}
+    },
+    {
+      "name": "macos-clang-release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin"},
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "CMAKE_CXX_COMPILER": "clang++", "PLAMATCH_BUILD_TESTS": "ON"}
+    },
+    {
+      "name": "windows-msvc-asan",
+      "inherits": "windows-msvc-release",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"PLAMATCH_ENABLE_ASAN": "ON"}
+    },
+    {
+      "name": "windows-plamatrix-cuda-release",
+      "inherits": "windows-plamatrix-release",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "PLAMATRIX_WITH_CUDA": "ON", "PLAMATCH_TEST_REQUIRE_GPU": "ON",
+        "PLAMATCH_BUILD_BENCHMARKS": "ON", "CMAKE_CUDA_ARCHITECTURES": "native"
+      }
+    },
+    {
+      "name": "windows-plamatrix-vulkan-release",
+      "inherits": "windows-plamatrix-release",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {"PLAMATRIX_WITH_VULKAN": "ON", "PLAMATCH_TEST_REQUIRE_GPU": "ON"}
+    },
+    {
+      "name": "windows-plamatrix-release",
+      "inherits": "windows-msvc-release",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "PLAMATCH_WITH_PLAMATRIX": "ON",
+        "PLAMATCH_PLAMATRIX_SOURCE_DIR": "${sourceDir}/../plamatrix",
+        "PLAMATRIX_WITH_CUDA": "OFF", "PLAMATRIX_WITH_OPENCL": "OFF", "PLAMATRIX_WITH_VULKAN": "OFF",
+        "PLAMATRIX_BUILD_TESTS": "OFF", "PLAMATRIX_BUILD_BENCHMARKS": "OFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "windows-plamatrix-cuda-release", "configurePreset": "windows-plamatrix-cuda-release", "configuration": "Release"},
+    {"name": "windows-plamatrix-vulkan-release", "configurePreset": "windows-plamatrix-vulkan-release", "configuration": "Release"},
+    {"name": "windows-msvc-asan", "configurePreset": "windows-msvc-asan", "configuration": "RelWithDebInfo"},
+    {"name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release"},
+    {"name": "windows-plamatrix-release", "configurePreset": "windows-plamatrix-release", "configuration": "Release"},
+    {"name": "linux-gcc-release", "configurePreset": "linux-gcc-release"},
+    {"name": "macos-clang-release", "configurePreset": "macos-clang-release"}
+  ],
+  "testPresets": [
+    {"name": "windows-plamatrix-cuda-release", "configurePreset": "windows-plamatrix-cuda-release", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "windows-plamatrix-vulkan-release", "configurePreset": "windows-plamatrix-vulkan-release", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "windows-msvc-asan", "configurePreset": "windows-msvc-asan", "configuration": "RelWithDebInfo", "output": {"outputOnFailure": true}},
+    {"name": "windows-msvc-release", "configurePreset": "windows-msvc-release", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "windows-plamatrix-release", "configurePreset": "windows-plamatrix-release", "configuration": "Release", "output": {"outputOnFailure": true}},
+    {"name": "linux-gcc-release", "configurePreset": "linux-gcc-release", "output": {"outputOnFailure": true}},
+    {"name": "macos-clang-release", "configurePreset": "macos-clang-release", "output": {"outputOnFailure": true}}
+  ]
+}

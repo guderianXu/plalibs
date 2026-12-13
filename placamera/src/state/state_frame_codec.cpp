@@ -316,6 +316,14 @@ namespace placamera::state_detail
                                                        {"alpha", shape.alpha},
                                                        {"beta", shape.beta},
                                                        {"front_hemisphere_only", shape.frontHemisphereOnly}};
+            if (frame->projectionModel() == FrameProjectionModel::Fov)
+            {
+                parameters["projection_parameters"]["omega"] = shape.omega;
+            }
+            else if (frame->projectionModel() == FrameProjectionModel::Division)
+            {
+                parameters["projection_parameters"]["lambda"] = shape.lambda;
+            }
         }
         return parameters;
     }
@@ -457,7 +465,12 @@ namespace placamera::state_detail
         if (projection_parameters_schema)
         {
             const Json& parameters = root.at("projection_parameters");
-            if (!hasObjectKeys(parameters, {"xi", "alpha", "beta", "front_hemisphere_only"}) ||
+            const bool fov = projection_model == FrameProjectionModel::Fov;
+            const bool division = projection_model == FrameProjectionModel::Division;
+            if (!hasObjectKeys(parameters, {"xi", "alpha", "beta", "front_hemisphere_only"}, {"omega", "lambda"}) ||
+                parameters.contains("omega") != fov || parameters.contains("lambda") != division ||
+                (fov && !readFinite(parameters, "omega", &intrinsics.projection.omega)) ||
+                (division && !readFinite(parameters, "lambda", &intrinsics.projection.lambda)) ||
                 !readFinite(parameters, "xi", &intrinsics.projection.xi) ||
                 !readFinite(parameters, "alpha", &intrinsics.projection.alpha) ||
                 !readFinite(parameters, "beta", &intrinsics.projection.beta) ||

@@ -156,10 +156,13 @@ offset optimization update the two terms separately, avoiding a lossy
 | `Unified` | divide by `z + xi * norm(ray)` | invertible branch connected to the forward optical axis |
 | `ExtendedUnified` | divide by `alpha * sqrt(beta * (x*x + y*y) + z*z) + (1-alpha) * z` | invertible branch connected to the forward optical axis |
 | `DoubleSphere` | apply the Extended Unified denominator with `beta = 1` to the ray shifted by `xi * norm(ray)` along z | invertible branch connected to the forward optical axis |
+| `Fov` | `rho = atan(2 tan(omega/2) r/z) / omega`, pinhole limit at zero | `abs(omega) rho < pi/2` |
+| `Division` | principal solution of `rho z = r (1 + lambda rho²)` | `lambda rho² <= 1` for positive lambda, otherwise unbounded |
 | `Spherical` | longitude/latitude | longitude `[-pi, pi]`, latitude `[-pi/2, pi/2]` |
 | `Cylindrical` | longitude and `y/horizontal` | longitude `[-pi, pi]` |
 
-Perspective, all fisheye families, Unified, Extended Unified, and Double Sphere
+Here `r = hypot(x, y)` and `rho` is the projected radius before Brown distortion.
+Perspective, all fisheye families, the sphere-based models, FOV and Division
 apply optional Brown distortion after the projection. Spherical and Cylindrical
 use their pixel calibration and refine pose only.
 
@@ -176,7 +179,10 @@ auto definition = placamera::CentralCameraDefinition::create(
 
 Unified uses `xi >= 0`. Extended Unified uses `alpha` in `[0, 1]` and
 `beta > 0`. Double Sphere uses `xi > -1` and `alpha` in `[0, 1]`.
-The existing optimization layout holds these projection shape coefficients fixed.
+FOV accepts `abs(omega) < pi` in radians. Division accepts any finite `lambda`.
+Negative lambda permits some rays with negative optical-axis depth.
+Unused fields must retain their defaults. A shape update outside the domain
+returns an error and leaves the original model unchanged.
 
 ## Rolling shutter and capture topology
 
@@ -200,6 +206,15 @@ Translation and Rodrigues rotation are scaled by that value. `Disabled` adds
 no rolling parameters; `Regularized` exposes x/y translation; `Full` exposes
 three-axis translation and rotation. `rollingShutterInitialized` records the
 initialization lifecycle and does not freeze the parameters.
+
+`groundToImage` solves for the exposure line up to `maximumIterations`.
+The reported precision is the maximum absolute sample or line change after
+projecting at the returned line. Failure to reach `desiredPrecisionPixels`
+returns `NonConvergence`. A present `positiveDepth` is measured in the reference
+pose and can be passed directly to `imageToGroundAtDepth`. Normalizing camera
+axes transforms the rolling translation and rotation vector into the new basis.
+Spherical and cylindrical pair triangulation wraps the horizontal residual
+by the longitude period `2 pi focalX`, independent of raster cropping.
 
 `masterCameraId` must differ from the current instance ID. Sensor mount and
 acquisition validation fail closed for non-finite transforms or inconsistent
@@ -291,10 +306,10 @@ See `examples/project_import.cpp` for a complete executable that binds imported
 frames and keeps the resulting models in caller-owned storage.
 
 For COLMAP, `makeCentralCameraGeometry` can bind the equidistant and radial
-fisheye variants, `OPENCV_FISHEYE`, and `EUCM` as native cameras, with the
-source model's positive-depth domain. Use
+fisheye variants, `OPENCV_FISHEYE`, `EUCM`, `FOV`, `SIMPLE_DIVISION`, and
+`DIVISION` as native cameras, preserving their source projection domains. Use
 `ColmapProjector::create(*camera.sourceColmapCamera)` for source-model geometry
-such as `FOV`, division, thin-prism, and rational `FULL_OPENCV`. Its
+such as thin-prism and rational `FULL_OPENCV`. Its
 `projectRay` and `unproject` methods use a camera-coordinate ray and PlaCamera
 zero-based pixel coordinates.
 
@@ -314,6 +329,8 @@ selection.set(placamera::FrameOptimizationParameter::PoseRotation)
     .set(placamera::FrameOptimizationParameter::K4)
     .set(placamera::FrameOptimizationParameter::P3)
     .set(placamera::FrameOptimizationParameter::P4)
+    .set(placamera::FrameOptimizationParameter::Xi)
+    .set(placamera::FrameOptimizationParameter::Alpha)
     .set(placamera::FrameOptimizationParameter::RollingRotation)
     .set(placamera::FrameOptimizationParameter::RollingTranslation);
 
@@ -333,6 +350,47 @@ if (!refined)
 The layout removes parameters that the selected projection or rolling-shutter
 mode cannot use. A nonzero calibration delta requires a new definition ID;
 instance-only pose and rolling updates can omit it.
+
+The explicit layout places shape parameters after `P4` and before rolling
+motion. Unified selects `Xi`, Extended Unified selects `Alpha` and `Beta`,
+Double Sphere selects `Xi` and `Alpha`, FOV selects `Omega`, and Division
+selects `Lambda`. Omit a parameter from the selection to keep it fixed.
+The default wide-angle layout includes the applicable shape parameters.
+Rebuild consumers and use the returned block offsets when migrating solvers
+that previously assumed a constant number of wide-angle parameters.
+
+## Analytic frame derivatives
+
+Both `CentralCameraModel` and `CentralCameraNumericState` expose
+`groundToImageJacobian(ground, options)`. Check the returned `EvaluationResult`
+before accessing its value. Each block has two rows, sample then line.
+
+| Block | Columns |
+|---|---|
+| `ground` | world X, Y, Z |
+| `pose` | left rotation increment in world axes (radians), then camera center X, Y, Z |
+| `intrinsics` | f, cx, cy, b1, b2 |
+| `distortion` | k1 through k4, then Metashape p1 through p4 |
+| `shape` | xi, alpha, beta, omega, lambda |
+| `rollingShutter` | Rodrigues vector, then camera-local translation |
+
+The columns follow the explicit selection convention. OpenCV p1 and p2 swap
+places when converted to the Metashape convention. Use only the selected
+columns when assembling a solver matrix. The legacy 15-parameter perspective
+layout uses separate fx and fy and its original tangential order.
+`poseJacobian`, `intrinsicsJacobian` and `distortionJacobian` return individual
+blocks. For several blocks, evaluate the full Jacobian once.
+
+`imageToBearingJacobian(image, options)` gives the 3 by 2 derivative of the
+world unit direction with respect to sample and line. It excludes ray-origin
+motion. Both APIs account for rolling rotation, and forward derivatives account
+for implicit exposure-line feedback. At singularities such as an orthographic
+horizon the inverse derivative can fail even when the ray itself is defined.
+
+For a standalone performance check, configure with
+`-DPLACAMERA_BUILD_BENCHMARKS=ON` and build and run `placamera_frame_inverse`
+in Release mode. It reports median time over five passes of 150,000 rays for
+ideal, purely radial and combined Brown fisheye calibration.
 
 ## Optimize a line-scan trajectory
 

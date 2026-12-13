@@ -270,15 +270,6 @@ namespace placv
         }
         try
         {
-            ImageReader reader(source, options.readOptions);
-            if (reader.metadata().format != "TIFF" && reader.metadata().format != "BigTIFF")
-            {
-                throw ImageReadError(IoErrorCode::UnsupportedFormat, source, "Pyramid input must be TIFF");
-            }
-            if (reader.info().width > UINT32_MAX || reader.info().height > UINT32_MAX)
-            {
-                throw ImageReadError(IoErrorCode::ResourceLimit, source, "Pyramid dimensions exceed 32 bits");
-            }
             auto dir = destination;
             dir += ".building";
             if (std::filesystem::exists(destination) || !std::filesystem::create_directory(dir))
@@ -288,6 +279,16 @@ namespace placv
             Staging staging{std::move(dir)};
             const auto path = staging.directory / "levels.tif";
             {
+                // Release both streams before publishing or deleting the temporary file on Windows.
+                ImageReader reader(source, options.readOptions);
+                if (reader.metadata().format != "TIFF" && reader.metadata().format != "BigTIFF")
+                {
+                    throw ImageReadError(IoErrorCode::UnsupportedFormat, source, "Pyramid input must be TIFF");
+                }
+                if (reader.info().width > UINT32_MAX || reader.info().height > UINT32_MAX)
+                {
+                    throw ImageReadError(IoErrorCode::ResourceLimit, source, "Pyramid dimensions exceed 32 bits");
+                }
                 WriteSink sink(path);
                 sink.text("II");
                 sink.integer(43, 2, true);
