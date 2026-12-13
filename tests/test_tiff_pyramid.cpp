@@ -44,6 +44,7 @@ PT_TEST(TiffPyramid, tiled_levels_and_window_reuse)
     std::filesystem::remove(target);
     PT_ASSERT_TRUE(buildTiffPyramid(source, target, options));
     PT_ASSERT_EQ(1.0, last);
+    PT_ASSERT_FALSE(std::filesystem::exists(dir / "input.tif.ovr.building"));
     const auto levels = readTiffOverviews(target);
     PT_ASSERT_TRUE((levels == std::vector<Size>{{258, 131}, {129, 66}}));
     ImageReader base(target);
@@ -86,6 +87,10 @@ PT_TEST(TiffPyramid, cancellation_and_partial_output)
     writeImage(input, Image(1024, 512, PixelType::Float32));
     TiffPyramidOptions options;
     options.progress = [](double fraction) { return fraction < 0.25; };
+    PT_ASSERT_FALSE(buildTiffPyramid(input, output, options));
+    PT_ASSERT_FALSE(std::filesystem::exists(output));
+    PT_ASSERT_FALSE(std::filesystem::exists(dir / "out.tif.building"));
+    options.progress = [](double fraction) { return fraction < 1; };
     PT_ASSERT_FALSE(buildTiffPyramid(input, output, options));
     PT_ASSERT_FALSE(std::filesystem::exists(output));
     PT_ASSERT_FALSE(std::filesystem::exists(dir / "out.tif.building"));
