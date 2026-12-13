@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -45,4 +46,17 @@ namespace placv
     void writeImage(const std::filesystem::path& path, ConstImageView image, ImageWriteOptions options = {});
     /// Preserve GeoTIFF/GDAL metadata by default, without copying image pixels.
     void writeImage(const std::filesystem::path& path, const Image& image, ImageWriteOptions options = {});
+
+    struct TiffPyramidOptions
+    {
+        std::size_t maxLastEdge = 256;
+        ImageReadOptions readOptions;
+        /// Synchronous, monotone fraction in [0, 1]. Return false to cancel and discard the cache.
+        std::function<bool(double)> progress;
+    };
+
+    /// Build a separate tiled BigTIFF cache from a TIFF, starting at half resolution.
+    /// Never replace the source or an existing destination. False means cancelled.
+    bool buildTiffPyramid(const std::filesystem::path& source, const std::filesystem::path& destination,
+                          const TiffPyramidOptions& options = {});
 } // namespace placv

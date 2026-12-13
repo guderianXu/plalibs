@@ -3,6 +3,7 @@
 #include <cstring>
 #include <limits>
 
+#include "../imgproc/detail.h"
 #include "codecs/tiff.h"
 #include "detail/raster.h"
 #include "detail/tiff_directory.h"
@@ -89,7 +90,17 @@ namespace placv::detail
 
     Raster parseTiff(File& file, const ImageReadOptions& options)
     {
-        TiffDirectory directory(file, options);
+        std::uint64_t offset = 0;
+        if (options.tiffOverview)
+        {
+            const auto levels = overviewDirectories(file, options);
+            if (options.tiffOverview > levels.size())
+            {
+                file.fail(IoErrorCode::InvalidData, "TIFF overview index out of range");
+            }
+            offset = levels[options.tiffOverview - 1].offset;
+        }
+        TiffDirectory directory(file, options, offset);
         Raster result;
         result.kind = RasterKind::Tiff;
         result.metadata.format = directory.big() ? "BigTIFF" : "TIFF";
@@ -184,6 +195,10 @@ namespace placv::detail
         }
         for (std::size_t i = 0; i < plan.offsets.size(); ++i)
         {
+            if ((plan.offsets[i] == 0) != (plan.counts[i] == 0))
+            {
+                file.fail(IoErrorCode::InvalidData, "Incomplete sparse TIFF block entry");
+            }
             file.require(plan.offsets[i], plan.counts[i]);
         }
         if (plan.palette)
@@ -195,6 +210,10 @@ namespace placv::detail
                 file.fail(IoErrorCode::InvalidData, "Invalid TIFF color map");
             }
         }
+        result.metadata.attributes["tiff.blockWidth"] = std::to_string(plan.blockWidth);
+        result.metadata.attributes["tiff.blockHeight"] = std::to_string(plan.blockHeight);
+        result.metadata.attributes["tiff.compression"] = std::to_string(compression);
+        result.metadata.attributes["tiff.bits"] = std::to_string(plan.bits);
         result.metadata.attributes["tiff.photometric"] = std::to_string(photo);
         result.metadata.attributes["tiff.orientation"] = "1";
         readTiffMetadata(directory, result.metadata);
@@ -223,6 +242,51 @@ namespace placv::detail
             }
         }
         return result;
+    }
+
+    // Unwritten sparse blocks use the dataset NoData value, or zero. A reused destination
+    // may still contain pixels from the previous window, so explicitly fill the intersection.
+    static void fillSparseBlock(const Raster& raster, Image& image, ImageRegion region,
+                                std::size_t x0, std::size_t y0, std::size_t plane)
+    {
+        const auto& plan = *raster.tiff;
+        const auto right = std::min(region.x + region.width, x0 + std::min(plan.blockWidth, raster.info.width - x0));
+        const auto bottom = std::min(region.y + region.height, y0 + std::min(plan.blockHeight, raster.info.height - y0));
+        const auto value = raster.metadata.bands.empty() ? 0.0 : raster.metadata.bands.front().noData.value_or(0);
+        dispatch(image.pixelType(), [&]<typename T>()
+        {
+            if constexpr (std::is_integral_v<T>)
+            {
+                if (!(value >= std::numeric_limits<T>::lowest() && value <= std::numeric_limits<T>::max()))
+                {
+                    throw ComputationError("Sparse TIFF NoData outside sample range");
+                }
+            }
+            for (auto y = std::max(y0, region.y); y < bottom; ++y)
+            {
+                auto row = image.row<T>(y - region.y);
+                for (auto x = std::max(x0, region.x); x < right; ++x)
+                {
+                    const auto base = (x - region.x) * image.bands();
+                    if (plan.palette)
+                    {
+                        const auto entries = plan.colors.size() / 3;
+                        if (!(value >= 0 && value < entries))
+                        {
+                            throw ComputationError("Sparse TIFF palette index out of range");
+                        }
+                        for (std::size_t c = 0; c < 3; ++c)
+                        {
+                            row[base + c] = static_cast<T>(plan.colors[c * entries + static_cast<std::size_t>(value)]);
+                        }
+                    }
+                    else
+                    {
+                        std::fill_n(row.data() + base + plane, plan.planar ? 1 : image.bands(), static_cast<T>(value));
+                    }
+                }
+            }
+        });
     }
 
     void readTiff(File& file, const Raster& raster, ImageRegion region, const ImageReadOptions& options, Image& result)
@@ -259,6 +323,11 @@ namespace placv::detail
                     const auto row_bytes = static_cast<std::size_t>(addOffset(row_bits, 7) / 8);
                     const auto expected = checkedProduct(row_bytes, block_height);
                     const auto block = plane * plan.across * plan.down + by * plan.across + bx;
+                    if (plan.offsets[block] == 0 && plan.counts[block] == 0)
+                    {
+                        fillSparseBlock(raster, result, region, x0, y0, plane);
+                        continue;
+                    }
                     if (expected > budget || plan.counts[block] > budget - expected ||
                         plan.counts[block] > options.maxInputBytes)
                     {

@@ -149,7 +149,7 @@ void readWindow(Image& destination, ImageRegion region);
 ```
 
 ImageReader 可移动、不可拷贝；打开时解析头，不分配整图像素；同一 reader 不支持并发调用。
-读取按签名探测格式，提供 raw 配置时改用显式 RAW；TIFF及多幅PNM读取第一幅，没有公开帧/页选择接口。
+读取按签名探测格式，提供 raw 配置时改用显式 RAW；TIFF及多幅PNM默认读取第一幅。TIFF 可显式选择降采样概览，不提供任意页选择。
 PNG/JPEG 的文件窗口仍解码整图；TIFF按相交strip/tile读取；ASCII PNM需扫描前面的采样。
 文件窗口返回独立像素并记录 placv.window.x/y 元数据属性，不是内存视图。
 若存在GeoTIFF/RPC描述，还会同步平移空间定位；CRS和PixelIsPoint键保持原值。

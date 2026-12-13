@@ -65,6 +65,14 @@ namespace placv
                 _file,
                 [&]
                 {
+                    if (_options.tiffOverview)
+                    {
+                        if (_options.raw)
+                        {
+                            throw ArgumentError("RAW and TIFF overview selection are mutually exclusive");
+                        }
+                        return detail::parseTiff(_file, _options);
+                    }
                     if (_options.raw)
                     {
                         return detail::parseRaw(_file, *_options.raw);
@@ -277,6 +285,22 @@ namespace placv
         }
         _impl->read(region, destination);
     }
+    std::vector<Size> readTiffOverviews(const std::filesystem::path& path, std::size_t maxHeaderBytes)
+    {
+        detail::File file(path);
+        return withFileError(file, [&]
+        {
+            ImageReadOptions options;
+            options.maxHeaderBytes = maxHeaderBytes;
+            std::vector<Size> sizes;
+            for (const auto& level : detail::overviewDirectories(file, options))
+            {
+                sizes.push_back(level.size);
+            }
+            return sizes;
+        });
+    }
+
     std::optional<GeoTiffMetadata> readGeoTiffMetadata(const std::filesystem::path& path,
                                                       std::size_t max_header_bytes)
     {

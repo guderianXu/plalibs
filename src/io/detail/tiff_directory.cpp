@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <bit>
+#include <set>
 
 #include "tiff_directory.h"
 
@@ -36,7 +38,7 @@ namespace placv::detail
         }
     } // namespace
 
-    TiffDirectory::TiffDirectory(File& file, const ImageReadOptions& options)
+    TiffDirectory::TiffDirectory(File& file, const ImageReadOptions& options, std::uint64_t offset)
         : _file(file), _remaining(options.maxHeaderBytes)
     {
         const auto header = file.read(0, 8);
@@ -56,7 +58,8 @@ namespace placv::detail
         {
             file.fail(IoErrorCode::InvalidData, "Invalid BigTIFF header");
         }
-        const auto ifd = integer(file.read(_big ? 8 : 4, _big ? 8 : 4), _little);
+        const auto ifd = offset ? offset : integer(file.read(_big ? 8 : 4, _big ? 8 : 4), _little);
+        _offset = ifd;
         if (ifd < (_big ? 16U : 8U))
         {
             file.fail(IoErrorCode::InvalidData, "Invalid TIFF first directory offset");
@@ -70,6 +73,7 @@ namespace placv::detail
         _remaining -= static_cast<std::size_t>(count) * (entry_size + sizeof(Field) + 64);
         const auto start = addOffset(ifd, _big ? 8 : 2);
         file.require(start, addOffset(count * entry_size, _big ? 8 : 4));
+        _next = integer(file.read(addOffset(start, count * entry_size), _big ? 8 : 4), _little);
         for (std::uint64_t i = 0; i < count; ++i)
         {
             const auto entry = file.read(addOffset(start, i * entry_size), entry_size);
@@ -179,5 +183,69 @@ namespace placv::detail
             _file.fail(IoErrorCode::InvalidData, "TIFF tag must be scalar: " + std::to_string(tag));
         }
         return result.front();
+    }
+
+    std::vector<TiffOverview> overviewDirectories(File& file, ImageReadOptions options)
+    {
+        TiffDirectory root(file, options);
+        const auto width = root.scalar(256), height = root.scalar(257), bands = root.scalar(277, 1);
+        std::set<std::uint64_t> visited{root.offset()};
+        std::vector<std::pair<std::uint64_t, bool>> queue;
+        std::vector<TiffOverview> result;
+        auto enqueue = [&](std::uint64_t offset, bool child)
+        {
+            if (offset == 0)
+            {
+                return;
+            }
+            if (!visited.insert(offset).second)
+            {
+                file.fail(IoErrorCode::InvalidData, "Repeated TIFF directory offset");
+            }
+            if (visited.size() > 1024)
+            {
+                file.fail(IoErrorCode::ResourceLimit, "Too many TIFF directories");
+            }
+            queue.emplace_back(offset, child);
+        };
+        auto links = [&](TiffDirectory& directory, bool child)
+        {
+            enqueue(directory.next(), child);
+            if (directory.has(330))
+            {
+                for (const auto offset : directory.values(330))
+                {
+                    enqueue(offset, true);
+                }
+            }
+            options.maxHeaderBytes = directory.remaining();
+        };
+        links(root, false);
+        for (std::size_t index = 0; index < queue.size(); ++index)
+        {
+            const auto [offset, child] = queue[index];
+            TiffDirectory directory(file, options, offset);
+            const auto flags = directory.scalar(254, 0);
+            // An ordinary page begins a different image. Never use its thumbnails or masks.
+            if (!child && !(flags & 5) && directory.scalar(255, 1) != 2)
+            {
+                continue;
+            }
+            if (!(flags & 4) && directory.scalar(262, 1) != 4 && directory.scalar(277, 1) == bands)
+            {
+                const auto w = directory.scalar(256), h = directory.scalar(257);
+                if (w && h && w <= width && h <= height && (w < width || h < height) &&
+                    w <= SIZE_MAX && h <= SIZE_MAX)
+                {
+                    result.push_back({{static_cast<std::size_t>(w), static_cast<std::size_t>(h)}, offset});
+                }
+            }
+            links(directory, child);
+        }
+        std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b)
+        {
+            return a.size.width != b.size.width ? a.size.width > b.size.width : a.size.height > b.size.height;
+        });
+        return result;
     }
 } // namespace placv::detail

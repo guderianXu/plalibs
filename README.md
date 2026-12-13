@@ -113,7 +113,7 @@ GPU 当前支持类型转换、阈值、均值/高斯滤波、缩放、remap、�
 
 ## 读取格式与边界
 
-根据文件签名识别格式，不依赖扩展名。TIFF 和多幅 PNM 文件只读取第一幅影像。
+根据文件签名识别格式，不依赖扩展名。TIFF 和多幅 PNM 默认读取第一幅影像。TIFF 可用 readTiffOverviews 和 ImageReadOptions::tiffOverview 选择降采样目录，也可用 buildTiffPyramid 生成分块 PackBits BigTIFF 缓存，详见 [使用指南](docs/API_GUIDE.md#tiff-概览与磁盘金字塔)。
 
 | 格式 | 当前支持 |
 | --- | --- |
@@ -130,7 +130,7 @@ GPU 当前支持类型转换、阈值、均值/高斯滤波、缩放、remap、�
 - PNG 格式本身没有 32 位整数或 Float32 采样；此类影像使用 TIFF、PFM 或 RAW。低于 8 位的 PNG/TIFF 灰度采样展开为 UInt8，保留原始数值范围；PBM 的黑白位展开为 0/255。
 - PNG 调色板展开为 RGB/RGBA UInt8，TIFF 调色板展开为 RGB UInt16，以保留 16 位颜色表精度。
 - TIFF 原始 WhiteIsZero 采样不会自动反色；`tiff.photometric` 属性记录解释方式。alpha 保留原值，关联性记录在 `tiff.alpha`。
-- 当前 TIFF 要求 Orientation=1、FillOrder=1、相同波段类型及位深；不支持 JPEG/CCITT 压缩、浮点 predictor 3、SubIFD 选择及自动处理其他朝向。
+- 当前 TIFF 要求 Orientation=1、FillOrder=1、相同波段类型及位深；不支持 JPEG/CCITT 压缩、浮点 predictor 3、任意多页选择及自动处理其他朝向。
 - JPEG 不支持 12/16 位、无损、算术编码或 CMYK/YCCK。JPEG 解码结果可能与其他实现有少量舍入差异。
 - 不执行 EXIF 自动旋转、ICC/gamma 色彩变换、辐射标定或坐标重投影；GeoTIFF按原始标签保存坐标/CRS及RPC，不查询EPSG或归一化轴序。不解析PDS/ISIS、外部世界文件或aux.xml；RAW可在调用方已知布局时读取未压缩标量栅格。
 - PNG/APNG 仅读取默认静态图像，不提供动画帧 API。

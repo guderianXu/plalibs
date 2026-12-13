@@ -7,6 +7,9 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
+
+#include "placv/core/size.h"
 
 #include "placv/core/image.h"
 
@@ -56,7 +59,12 @@ namespace placv
         std::size_t maxWorkingBytes = 1024ULL * 1024 * 1024;
         /// Explicit RAW overrides signature detection; no extension-based guessing.
         std::optional<RawImageOptions> raw;
+        /// Zero is the base image. Positive indices address readTiffOverviews() entries starting at 1.
+        std::size_t tiffOverview = 0;
     };
+
+    /// Reduced TIFF directories, largest first. Does not decode or validate compressed pixels.
+    std::vector<Size> readTiffOverviews(const std::filesystem::path& path, std::size_t maxHeaderBytes = 1024 * 1024);
 
     /// Reads the first image in a file. Opening parses metadata without allocating image pixels.
     /// CPU-only, synchronous. A reader is not safe for concurrent calls; use separate readers.

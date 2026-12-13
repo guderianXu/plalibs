@@ -58,6 +58,20 @@ namespace placv::detail
                 zero.data(), static_cast<std::size_t>(std::min<std::uint64_t>(64, position - _position))));
         }
     }
+    void WriteSink::linkDirectory(std::uint64_t position, std::uint64_t directory)
+    {
+        const auto end = _stream.tellp();
+        _stream.seekp(static_cast<std::streamoff>(position));
+        const auto saved = _position;
+        integer(directory, 8, true);
+        _position = saved;
+        _stream.seekp(end);
+        _stream.flush();
+        if (!_stream)
+        {
+            throw ImageWriteError(IoErrorCode::IoError, _path, "Failed to link BigTIFF directory");
+        }
+    }
     void WriteSink::finish()
     {
         _stream.flush();

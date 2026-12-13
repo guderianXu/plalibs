@@ -49,6 +49,7 @@ src/
   io/pnm_reader.cpp       P1–P6/PFM 头解析、ASCII 采样
   io/bmp_reader.cpp       DIB、调色板、朝向与行布局
   io/compressed_reader.cpp PNG/JPEG 头探测和完整解码适配
+  io/tiff_pyramid.cpp     分块生成独立的 PackBits BigTIFF 多级缓存
   io/tiff_reader.cpp      TIFF strip/tile、类型、预测及窗口读取
   io/image_writer.cpp     写出分发、参数/格式校验及错误封装
   io/write_common.*       检查式二进制输出、字节序及行采样

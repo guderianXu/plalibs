@@ -24,6 +24,7 @@ namespace placv::detail
         void integer(std::uint64_t value, unsigned size, bool little = false);
         void padTo(std::uint64_t position);
         void finish();
+        void linkDirectory(std::uint64_t position, std::uint64_t directory);
         std::uint64_t position() const noexcept
         {
             return _position;

@@ -24,7 +24,7 @@ add_library(placv
     src/imgproc/histogram.cpp src/imgproc/adaptive.cpp src/imgproc/histogram_data.cpp src/imgproc/clahe.cpp
     src/imgproc/geometry.cpp src/imgproc/pyramid.cpp src/imgproc/transform.cpp
     src/io/image_reader.cpp src/io/raw_reader.cpp src/io/pnm_reader.cpp src/io/bmp_reader.cpp
-    src/io/compressed_reader.cpp src/io/tiff_reader.cpp
+    src/io/compressed_reader.cpp src/io/tiff_reader.cpp src/io/tiff_pyramid.cpp
     src/io/image_writer.cpp src/io/write_common.cpp src/io/write_formats.cpp
     src/io/write_png.cpp src/io/write_tiff.cpp src/io/write_tiff_metadata.cpp src/io/write_jpeg.cpp
     src/io/detail/file.cpp src/io/detail/tiff_directory.cpp src/io/detail/tiff_metadata.cpp

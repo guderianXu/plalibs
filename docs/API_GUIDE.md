@@ -55,6 +55,27 @@ auto ranges = placv::minMax(strength);
 `tile` 拥有独立像素，修改它不会改变 image；`roi` 借用 image 的像素，修改它会影响 image。
 PNG/JPEG 的文件窗口目前仍先解码整图；不要将窗口 API 视为所有格式都能局部解码的承诺。
 
+## TIFF 概览与磁盘金字塔
+
+```cpp
+const auto sizes = placv::readTiffOverviews("terrain.tif");
+if (!sizes.empty())
+{
+    placv::ImageReadOptions options;
+    options.tiffOverview = 1;
+    placv::ImageReader level("terrain.tif", options);
+    auto pixel = level.readWindow({0, 0, 1, 1});
+}
+placv::TiffPyramidOptions cache;
+cache.maxLastEdge = 256;
+cache.progress = [](double fraction) { return true; }; // 返回 false 取消
+bool complete = placv::buildTiffPyramid("terrain.tif", "preview.tif", cache);
+```
+
+目录查询按宽、高降序返回降采样 IFD 和尺寸较小的 SubIFD，跳过普通页和掩膜，最多遍历 1024 个目录。仅扫描目录，不保证像素可解码。默认头预算 1 MiB，大幅影像可显式调高查询的第二个参数和读取选项 maxHeaderBytes。0 表示主图，1 起对应查询结果。选定后窗口坐标、元数据和输出复用均相对于该目录，未写入的稀疏块以 NoData 或 0 填充。读取外部 .ovr 时显式打开该文件，其主图就是首层概览。tiff.blockWidth、tiff.blockHeight、tiff.bits 和 tiff.compression 属性记录原始块尺寸、位深及压缩编号。
+
+buildTiffPyramid 同步按像元中心作最近邻抽样，每层宽高减半并向上取整，直至最长边不超过 maxLastEdge。第一层为缓存主图，后续层为缩小目录。保留原始解码精度、NoData、地理变换和 RPC，使用分块 PackBits BigTIFF。每次仅保留输入窗口、编解码工作区和目录索引，readOptions 约束单次读取预算。源尺寸每轴最多 32 位。回调在块之间和发布前收到 0 到 1 的进度，返回 false 取消且清理临时缓存。目标必须不存在，父目录须支持硬链接以便无覆盖发布。失败抛出带路径的 I/O 异常。调用方管理源文件变更检测和缓存失效。
+
 ## 自己创建与访问像素
 
 ```cpp
