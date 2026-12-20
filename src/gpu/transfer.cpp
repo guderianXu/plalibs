@@ -3,6 +3,7 @@
 #include <optional>
 #include <span>
 
+#include "placv/tensor.h"
 #include "runtime.h"
 #include "../imgproc/detail.h"
 
@@ -117,6 +118,17 @@ namespace placv::gpu
 
 namespace placv
 {
+    plamatrix::Tensor shareGrayTensor(GpuImage& source)
+    {
+        const auto& storage = detail::GpuAccess::get(source);
+        if (source.bands() != 1 || source.pixelType() != PixelType::Float32)
+        {
+            throw ArgumentError("shareGrayTensor requires one Float32 band");
+        }
+        return storage.tensor.view({static_cast<plamatrix::Index>(source.height()),
+                                    static_cast<plamatrix::Index>(source.width())});
+    }
+
     bool gpuAvailable(int device_index) noexcept
     {
         if (device_index < 0)

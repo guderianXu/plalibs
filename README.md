@@ -100,6 +100,9 @@ GPU 当前支持类型转换、阈值、均值/高斯滤波、缩放、remap、�
 中值、形态学、位运算、直方图方法、Sobel、pyrUp 和文件 IO 当前使用 CPU 接口。
 所有 GPU 调用同步完成，显式传输、明确报错；不自动回退 CPU。完整类型、参数、边界与内存约定见 [API 指南](docs/API_GUIDE.md)。
 
+CUDA 安装包另外提供 [共享灰度 Tensor 的接口](docs/API_GUIDE.md#共享灰度-tensor)。
+单波段 Float32 影像可直接交给 PlaMatch，两个库必须使用同一份 PlaMatrix。
+
 ## 数据与所有权
 
 - `ImageInfo` 保存宽、高、波段数、`PixelType` 和 `ColorModel`，检查尺寸、类型、颜色模型与字节数溢出。

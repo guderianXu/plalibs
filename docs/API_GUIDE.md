@@ -571,6 +571,23 @@ gpuAvailable(index)仅查询可用性。未启用CUDA时返回false，显式GPU�
 GpuContext是后续执行选项的扩展位置，目前没有stream/event字段。今后即使选择stream，现有函数仍须等待完成；真正异步提交需要独立的寿命、完成与错误接口，不能靠新增字段改变同步契约。当前没有异步流、取消或调度实现。
 设备驻留时间不等于包含传输和 IO 的整流程时间，尚未作与 OpenCV 的同条件性能比较。
 
+### 共享灰度 Tensor
+
+CUDA 构建单独提供 `<placv/tensor.h>`。使用方链接 `placv::placv` 和 `plamatrix::plamatrix`。
+`shareGrayTensor(GpuImage&)` 接受非空、单波段 Float32 影像，其他布局抛出 `ArgumentError`。
+它不调整数值范围。下例假定单波段 UInt16 原图的有效范围为 0 到 65535，且已处理无效像素。
+
+```cpp
+auto pixels = placv::convertTo(source, placv::PixelType::Float32, 1.0 / 65535);
+auto filtered = placv::gaussianBlur(pixels, 3, 0.7);
+auto gray = placv::shareGrayTensor(filtered);
+```
+
+返回张量的形状为 `[height,width]`，按元素计的步长为 `[width,1]`，保留源设备编号。
+PlaCV 在返回影像前已完成计算，交接不需要额外事件。张量持有原分配，影像移动或销毁后仍可读取。
+共享的是可写存储。任一端修改像素或复用同布局的目标缓冲，另一端都能看到更改。
+读取期间禁止同时写入。若要独立副本，显式调用 `gray.clone()`。
+
 ## 当前模块范围
 
 公开入口包括容器与元数据、文件读写、基础 imgproc 和可选 GPU；没有额外参数代理或通用算法对象层。

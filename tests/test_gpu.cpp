@@ -4,6 +4,9 @@
 #include <type_traits>
 
 #include "test_support.h"
+#if PLACV_TEST_CUDA
+#include <placv/tensor.h>
+#endif
 
 namespace test
 {
@@ -212,6 +215,41 @@ namespace test
             throws<placv::ArgumentError>([&]() -> void { meanBlur(device, device); });
             throws<placv::ArgumentError>([&]() -> void { static_cast<void>(meanBlur(device, 2)); });
         }
+        void sharedGrayImage()
+        {
+            GpuImage empty;
+            throws<ArgumentError>([&] { static_cast<void>(shareGrayTensor(empty)); });
+            Image rgb(7, 5, pixelTypeOf<float>(), 3);
+            auto color = upload(rgb);
+            throws<ArgumentError>([&] { static_cast<void>(shareGrayTensor(color)); });
+            Image bytes(7, 5, pixelTypeOf<std::uint8_t>());
+            auto integer = upload(bytes);
+            throws<ArgumentError>([&] { static_cast<void>(shareGrayTensor(integer)); });
+
+            plamatrix::Tensor retained;
+            {
+                Image source(7, 5, pixelTypeOf<float>());
+                auto values = source.samples<float>();
+                std::fill(values.begin(), values.end(), 0.25F);
+                auto gpuImage = upload(source);
+                retained = shareGrayTensor(gpuImage);
+                require(retained.is_cuda() && retained.device().index() == gpuImage.deviceIndex() &&
+                            retained.dtype() == plamatrix::kFloat32 && retained.dim() == 2 &&
+                            retained.size(0) == 5 && retained.size(1) == 7 &&
+                            retained.stride(0) == 7 && retained.stride(1) == 1,
+                        "Unexpected shared Tensor layout or device");
+                std::fill(values.begin(), values.end(), 0.75F);
+                upload(source, gpuImage);
+                require(retained.data_ptr<float>() == shareGrayTensor(gpuImage).data_ptr<float>(),
+                        "Uploading a matching layout must preserve the shared allocation");
+                require(retained.select(0, 4).select(0, 6).item<float>() == 0.75F, "Tensor lost reused pixels");
+                retained.select(0, 2).fill_(0.125);
+                const auto result = download(gpuImage);
+                require(result.samples<float>()[14] == 0.125F, "Tensor write did not reach GpuImage");
+            }
+            require(retained.select(0, 2).select(0, 0).item<float>() == 0.125F, "Tensor lost its owner");
+        }
+
         void transferExtremes()
         {
             Image u32(3, 1, PixelType::UInt32);
@@ -276,6 +314,7 @@ namespace test
         residentWorkflow<std::int32_t>();
         residentWorkflow<float>();
         residentWorkflow<double>();
+        sharedGrayImage();
         transferExtremes();
         Image source(1, 1);
         throws<placv::DeviceError>([&]() -> void { static_cast<void>(upload(source, GpuContext{INT32_MAX})); });
