@@ -1,6 +1,22 @@
 # PlaMatch Tensor 数值计算流水线
 
-最新复核已切回相邻库源码，CUDA/CPU 全量、重复性和参考快照均通过；本轮前后数据及剩余热点见 [PlaMatrix 优化复核](PLAMATRIX_RECHECK.md)。
+### CUDA 描述子匹配
+
+在支持 `PLAMATRIX_TENSOR_DISTANCE_API` 的安装包上，HCT 和 SIFT 使用公开的
+`TensorStream::nearest2` 同时计算两个方向的最近和次近候选。HCT 极性组共享一个流，
+各组单独等待完成事件。原有比值筛选、互检、身份映射和局部过滤继续使用原流程。
+取消在提交前和结果消费时检查，已排入流的任务需要完成。大任务的取消可能需要等候全部分块。
+
+启用 `PLAMATCH_BUILD_BENCHMARKS` 和 `PLAMATCH_WITH_PLAMATRIX` 后，在构建目录运行
+`./plamatch_matching_benchmark hct-gpu 7 hct.csv` 和
+`./plamatch_matching_benchmark sift-gpu 7 sift.csv`。基准使用固定的 512×512 合成影像，
+分别匹配原图、平移图和加噪图组成的三对影像。提取使用 CPU 并在计时区间外完成。
+每对影像先预热一次再测七次，最后一轮输出行号、描述子行号、距离和比值。
+完整 GPU 提取与匹配请另运行 `plamatch_tensor_diagnostics --mode stability --iterations 5 --size 192 --require-cuda --output-dir stability`。
+
+### 先前验证
+
+此前复核已切回相邻库源码，CUDA/CPU 全量、重复性和参考快照均通过；本轮前后数据及剩余热点见 [PlaMatrix 优化复核](PLAMATRIX_RECHECK.md)。
 
 当前 HCT 高斯/MLDB 已接入 PlaMatrix 显式顺序归约，并移除短掩膜 topk 特例；
 代码行为、依赖要求及最新验证见 [顺序归约接入](ORDERED_REDUCTION.md)。下述优化轮次按历史保留。

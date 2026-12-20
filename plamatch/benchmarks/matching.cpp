@@ -59,10 +59,10 @@ int main(int argc, char** argv)
     try
     {
         if (argc != 4)
-            throw std::invalid_argument("usage: plamatch_matching_benchmark sift|hct-gpu REPEAT ROWS.csv");
+            throw std::invalid_argument("usage: plamatch_matching_benchmark sift|sift-gpu|hct-gpu REPEAT ROWS.csv");
         const std::string mode = argv[1];
         const int repeat = std::stoi(argv[2]);
-        if ((mode != "sift" && mode != "hct-gpu") || repeat < 1)
+        if ((mode != "sift" && mode != "sift-gpu" && mode != "hct-gpu") || repeat < 1)
             throw std::invalid_argument("invalid benchmark mode or repeat count");
         std::ofstream rows(argv[3]);
         rows.exceptions(std::ios::badbit | std::ios::failbit);
@@ -75,7 +75,15 @@ int main(int argc, char** argv)
         for (auto& value : noisy.gray)
             value = std::clamp(value + (int(rng() % 101) - 50) * 0.001F, 0.0F, 1.0F);
         MatchOptions options;
-        if (mode == "sift")
+        if (mode == "sift-gpu")
+        {
+            options.execution.execution = Execution::PlaMatrixGpu;
+            const auto a = extractSift(image), b = extractSift(shifted), c = extractSift(noisy);
+            measure("AB", a, b, 3, 2, repeat, rows, [&] { return matchSift(a, b, options); });
+            measure("AC", a, c, 3, 2, repeat, rows, [&] { return matchSift(a, c, options); });
+            measure("BC", b, c, 0, 0, repeat, rows, [&] { return matchSift(b, c, options); });
+        }
+        else if (mode == "sift")
         {
             const auto a = extractSift(image), b = extractSift(shifted), c = extractSift(noisy);
             for (auto checks : {0, 256, 512})

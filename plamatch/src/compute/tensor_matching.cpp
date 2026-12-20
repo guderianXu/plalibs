@@ -59,6 +59,17 @@ namespace plamatch::tensor_detail
             .to(device, false, true);
     }
 
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+    DeviceNearest finishNearest(pm::TensorBatchJob& job, DeviceNearest* reverse, const ExecutionOptions& execution)
+    {
+        auto output = job.wait();
+        detail::checkCancelled(execution);
+        if (reverse)
+            *reverse = {output.at(3), output.at(2).to(pm::kFloat32)};
+        return {output.at(1), output.at(0).to(pm::kFloat32)};
+    }
+#endif
+
     DeviceNearest nearestDevice(const pm::Tensor& query, const pm::Tensor& target, bool binary,
                                 const ExecutionOptions& execution, DeviceNearest* reverse,
                                 const pm::Tensor* popcounts)
@@ -76,6 +87,19 @@ namespace plamatch::tensor_detail
             if ((query.dtype() != pm::kUInt8 && !packed) || target.dtype() != query.dtype() ||
                 query.size(1) != target.size(1) || (packed && query.size(1) != 32))
                 throw std::invalid_argument("Hamming inputs require matching byte rows or 32 packed Int64 lanes");
+        }
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+        // Singleton targets use the legacy padding convention (index 0, +infinity).
+        if (query.is_cuda() && target.size(0) >= 2 && (!reverse || query.size(0) >= 2))
+        {
+            detail::checkCancelled(execution);
+            const auto metric = binary ? pm::DistanceMetric::Hamming : pm::DistanceMetric::SquaredL2;
+            auto job = pm::TensorStream(query.device()).nearest2(query, target, metric, reverse != nullptr);
+            return finishNearest(job, reverse, execution);
+        }
+#endif
+        if (binary)
+        {
             lookup = popcounts ? *popcounts : hammingLookup(query.device(), packed);
         }
         // Bound pairwise workspace independently of descriptor count. Larger

@@ -19,7 +19,10 @@ namespace plamatch::tensor_detail
             ready->xy = input.xy;
             ready->source = input.source;
             ready->detector = input.detector;
-            ready->popcounts = hammingLookup(device, true);
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+            if (!device.is_cuda())
+#endif
+                ready->popcounts = hammingLookup(device, true);
             for (std::size_t group = 0; group < 2; ++group)
             {
                 auto& rows = ready->rows[group];
@@ -66,6 +69,22 @@ namespace plamatch::tensor_detail
             const auto winning = best.index_select(0, selected);
             distances.push_back(pm::stack({winning, winning / next.index_select(0, selected)}, 1));
         };
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+        // Issue both polarity searches before consuming either. The event for the
+        // first group lets its postprocessing overlap the next search.
+        std::array<pm::TensorBatchJob, 2> searches;
+        if (device.is_cuda())
+        {
+            pm::TensorStream stream(device);
+            for (std::size_t group = 0; group < searches.size(); ++group)
+            {
+                detail::checkCancelled(options.execution);
+                if (a.rows[group].numel() >= 2 && b.rows[group].numel() >= 2)
+                    searches[group] = stream.nearest2(a.descriptors[group], b.descriptors[group],
+                                                       pm::DistanceMetric::Hamming, true);
+            }
+        }
+#endif
         for (std::size_t group = 0; group < 2; ++group)
         {
             detail::checkCancelled(options.execution);
@@ -74,8 +93,12 @@ namespace plamatch::tensor_detail
             if (arows.numel() < 2 || brows.numel() < 2)
                 continue;
             DeviceNearest reverse;
-            const auto forward = nearestDevice(a.descriptors[group], b.descriptors[group], true,
-                                               options.execution, &reverse, &a.popcounts);
+            const auto forward =
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+                device.is_cuda() ? finishNearest(searches[group], &reverse, options.execution) :
+#endif
+                nearestDevice(a.descriptors[group], b.descriptors[group], true, options.execution, &reverse,
+                              &a.popcounts);
             append(arows, brows, forward, true);
             append(brows, arows, reverse, false);
         }

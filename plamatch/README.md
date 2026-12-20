@@ -81,7 +81,7 @@ ctest --preset windows-plamatrix-cuda-release
 
 CPU SIFT 和 RootSIFT 默认并行精确搜索。大图可用 `--sift-checks 512` 或设置 `MatchOptions::siftChecks = 512` 开启近似 KD 树搜索。每个方向的每个查询最多检查 512 个候选，预算覆盖目标集合时该方向使用精确搜索。0 表示默认精确模式，1 无法计算次近距离。近似模式仅支持 CPU，可能改变最近邻、次近邻和 ratio，尤其在噪声较大时。需要复现原有匹配时保留默认值。
 
-多像对 HCT 匹配时，建议为每幅图构造一次 `HctIndex`，在不同像对间复用。Tensor 路径首次使用时自动缓存描述子分组、检测点身份、坐标和查找表。每个索引只保留最近一次使用的设备副本。可用 `deviceUploadCount()` 查看累计准备次数，用 `clearDeviceCache()` 手动释放设备缓存。释放后再次匹配会重新上传，CPU 索引不受影响。
+多像对 HCT 匹配时，建议为每幅图构造一次 `HctIndex`，在不同像对间复用。Tensor 路径首次使用时自动缓存描述子分组、检测点身份和坐标。使用查表法的后端还会缓存查找表。每个索引只保留最近一次使用的设备副本。可用 `deviceUploadCount()` 查看累计准备次数，用 `clearDeviceCache()` 手动释放设备缓存。释放后再次匹配会重新上传，CPU 索引不受影响。
 
 ## 在 C++ 项目使用
 
@@ -111,6 +111,10 @@ auto verified = plamatch::verifyGeometry(a.keypoints, b.keypoints, raw.matches, 
 HCT、SIFT/RootSIFT 的尺度空间、候选、亚像素精化、方向、描述子、排名/空间配额和匹配后处理均已接入公开 Tensor API。`PlaMatrixGpu` 要求选中 GPU，无可用设备明确失败；Auto 允许使用 PlaMatrix CPU。
 
 公开输入输出由主机 std::vector 拥有，解码、参数/结果校验、常量准备和任务调度仍在 CPU；中间数值不再下载给 CPU 算法。最终特征与匹配按公开 API 回读，动态计数也会同步。PlaMatrix 内部索引检查还可能触发归约和标量回读，不能仅按算法层显式回读估算同步次数。HctIndex 的 CPU 树延迟到首次 CPU 查询构建。
+
+当 PlaMatrix 提供 `PLAMATRIX_TENSOR_DISTANCE_API` 时，CUDA 匹配使用分块双向 Top-2。
+HCT 直接统计异或结果的置位数，两个极性组先提交再分组等待。SIFT 直接累加分量差的平方。
+CPU、旧版 PlaMatrix 和需要保留单候选填充约定的调用继续使用原组合算子。复测命令见 [Tensor 流水线](docs/TENSOR_MIGRATION.md)。
 
 使用提供 `PLAMATRIX_TENSOR_ORDERING_API` 的 PlaMatrix 时，特征排序在 CPU/CUDA 上使用稳定索引排序，
 配额使用前缀扫描，HCT 距离通过 `kthvalue` 取上中位数。旧版安装包仍可使用原有的组合算子。

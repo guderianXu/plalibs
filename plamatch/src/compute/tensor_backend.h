@@ -35,6 +35,9 @@ namespace plamatch::tensor_detail
         pm::Tensor indices;
         pm::Tensor distances;
     };
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+    DeviceNearest finishNearest(pm::TensorBatchJob& job, DeviceNearest* reverse, const ExecutionOptions& execution);
+#endif
     pm::Tensor hammingLookup(pm::Device device, bool packed);
     DeviceNearest nearestDevice(const pm::Tensor& query, const pm::Tensor& target, bool binary,
                                 const ExecutionOptions& execution, DeviceNearest* reverse = nullptr,

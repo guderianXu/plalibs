@@ -127,6 +127,41 @@ namespace
         std::cout << "Packed Hamming scalar oracle, byte order and cross-tile top-2 ties passed\n";
     }
 
+    void siftMatching(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+        // A small exact difference in the last component must survive reduction.
+        // Two identical targets straddle the CUDA 1024-row chunk boundary.
+        const auto options = pm::TensorOptions().device(device).dtype(pm::kFloat32);
+        auto a = pm::full({3, 128}, 0.5, options);
+        auto b = pm::full({1025, 128}, 0.5, options);
+        constexpr float step = 1.0f / 65536;
+        a.select(0, 1).select(0, 127).fill_(0.5f + 3 * step);
+        b.select(1, 127).fill_(0.5f + 4 * step);
+        for (const auto row : {7, 1024})
+            b.select(0, row).select(0, 127).fill_(0.5f + step);
+        td::DeviceNearest reverse;
+        const auto forward = td::nearestDevice(a, b, false, execution, &reverse);
+        const auto check = [&](const td::DeviceNearest& result, pm::Index row, pm::Index first,
+                               pm::Index second, float d1, float d2)
+        {
+            require(result.indices.device() == device && result.distances.device() == device, "SIFT result device");
+            const auto ids = result.indices.select(0, row).cpu();
+            const auto d = result.distances.select(0, row).cpu();
+            require(ids.data_ptr<pm::Index>()[0] == first && ids.data_ptr<pm::Index>()[1] == second,
+                    "SIFT top-2 tie order");
+            require(d.data_ptr<float>()[0] == d1 && d.data_ptr<float>()[1] == d2,
+                    "SIFT direct squared distance");
+        };
+        constexpr float unit = step * step;
+        check(forward, 0, 7, 1024, unit, unit);
+        check(forward, 1, 0, 1, unit, unit);
+        check(reverse, 1024, 0, 2, unit, unit);
+        check(reverse, 0, 1, 0, unit, 16 * unit);
+        const auto single = td::nearestDevice(a, b.narrow(0, 7, 1), false, execution);
+        check(single, 0, 0, 0, unit, std::numeric_limits<float>::infinity());
+        std::cout << "SIFT close descriptors, bidirectional ties and singleton padding passed\n";
+    }
+
     void distanceMedian(pm::Device device, const plamatch::ExecutionOptions& execution)
     {
         std::mt19937 random(937);
@@ -382,6 +417,7 @@ int main(int argc, char**)
         std::cout << "Postprocess device=" << td::deviceName(device) << '\n';
         compaction(device);
         packedMatching(device, execution);
+        siftMatching(device, execution);
         distanceMedian(device, execution);
         std::cout << "Compaction scalar counts and row order passed\n";
         order(device, execution);
