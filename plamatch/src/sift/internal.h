@@ -8,6 +8,7 @@
 
 namespace plamatch::sift_detail
 {
+    void validateExtraction(std::size_t width, std::size_t height, const SiftOptions& options);
     struct Candidate
     {
         double x = 0, y = 0, scale = 1, response = 0;

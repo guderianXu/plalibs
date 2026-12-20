@@ -2,14 +2,17 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <type_traits>
 
 #include <plamatch/hct.h>
 #include <plamatch/sift.h>
+#include <plamatch/tensor.h>
 
 #include "../src/compute/tensor_backend.h"
+#include "../src/compute/tensor_transfer.h"
 #include "../src/image_ops.h"
 
 namespace
@@ -292,6 +295,99 @@ namespace
                 "Tensor feature stages must remain on the selected device");
     }
 
+    template <typename Features> void sameFeatures(const Features& a, const Features& b)
+    {
+        require(a.width == b.width && a.height == b.height && a.execution == b.execution &&
+                    a.descriptors == b.descriptors && a.keypoints.size() == b.keypoints.size(),
+                "resident descriptors, shape or device changed");
+        for (std::size_t i = 0; i < a.keypoints.size(); ++i)
+        {
+            const auto& x = a.keypoints[i];
+            const auto& y = b.keypoints[i];
+            require(x.x == y.x && x.y == y.y && x.scale == y.scale && x.orientation == y.orientation &&
+                        x.response == y.response && x.detectorId == y.detectorId && x.sourceId == y.sourceId &&
+                        x.polarity == y.polarity,
+                    "resident keypoint or identity changed");
+        }
+    }
+
+    void residentInputs(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+        if (!device.is_cpu() && !device.is_cuda()) return;
+        const auto host = scene();
+        auto input = td::upload(host, device);
+        auto padded = pm::full({163, 173}, -1, input.options());
+        auto roi = padded.narrow(0, 2, 160).narrow(1, 3, 160);
+        roi.copy_(input);
+        auto offset = pm::full({161, 160}, -1, input.options()).narrow(0, 1, 160);
+        offset.copy_(input);
+        auto mask = pm::ones(roi.sizes(), roi.options());
+        mask.narrow(1, 0, 80).fill_(0);
+        const auto host_mask = td::downloadImage(mask);
+        plamatch::HctOptions h;
+        plamatch::SiftOptions s;
+        s.rootSift = true;
+        h.execution = s.execution = execution;
+        const auto a = plamatch::extractHct(host, h, &host_mask);
+        const auto b = plamatch::extractSift(host, s);
+        require(!a.keypoints.empty() && !b.keypoints.empty(), "resident feature fixture is empty");
+        td::TransferMetrics transfers;
+        {
+            struct Observe
+            {
+                td::TransferMetrics* previous = td::transferMetrics;
+                ~Observe() { td::transferMetrics = previous; }
+            } observe;
+            td::transferMetrics = &transfers;
+            sameFeatures(a, plamatch::extractHctTensor(roi, h, &mask));
+            const auto root = plamatch::extractSiftTensor(offset, s);
+            require(root.rootSift, "resident RootSIFT option lost");
+            sameFeatures(b, root);
+            mask.fill_(0);
+            require(plamatch::extractSiftTensor(roi, s, &mask).keypoints.empty(), "zero mask ignored");
+        }
+        require(transfers.uploadBytes == 0, "resident input must never be uploaded again");
+        const auto reject = [&](const pm::Tensor& x)
+        {
+            mustThrow([&] { plamatch::extractHctTensor(x, h); });
+            mustThrow([&] { plamatch::extractSiftTensor(x, s); });
+        };
+        reject({});
+        reject(input.view({1, 160, 160}));
+        reject(input.to(pm::kUInt8));
+        reject(input.narrow(0, 0, 15));
+        reject(pm::empty({0, 160}, input.options()));
+        for (double value : {-0.01, 1.01, std::numeric_limits<double>::infinity(),
+                             std::numeric_limits<double>::quiet_NaN()})
+        {
+            auto bad = input.clone();
+            bad.select(0, 159).select(0, 159).fill_(value);
+            reject(bad);
+            mustThrow([&] { plamatch::extractSiftTensor(input, s, &bad); });
+        }
+        auto short_mask = mask.narrow(1, 0, 159);
+        mustThrow([&] { plamatch::extractHctTensor(input, h, &short_mask); });
+        if (device.is_cuda())
+        {
+            auto cpu = input.cpu();
+            mustThrow([&] { plamatch::extractSiftTensor(input, s, &cpu); });
+        }
+        h.downscale = 3;
+        mustThrow([&] { plamatch::extractHctTensor(input, h); });
+        h.downscale = 1;
+        s.intervals = 0;
+        mustThrow([&] { plamatch::extractSiftTensor(input, s); });
+        s.intervals = 3;
+        h.execution.execution = s.execution.execution =
+            device.is_cuda() ? plamatch::Execution::Cpu : plamatch::Execution::PlaMatrixGpu;
+        reject(input);
+        std::stop_source cancelled;
+        cancelled.request_stop();
+        h.execution = s.execution = {execution.execution, cancelled.get_token()};
+        reject(input);
+        std::cout << "Resident images, offset ROI, masks, cancellation and exact features passed\n";
+    }
+
     void pipeline(plamatch::Execution mode)
     {
         const auto image = scene();
@@ -447,6 +543,7 @@ int main(int argc, char** argv)
         std::cout << "Extrema scalar oracles passed\n";
         matchingEdges(options.execution);
         std::cout << "Matching boundaries passed\n";
+        residentInputs(device, options);
         pipeline(options.execution);
         if (device.is_cpu())
         {

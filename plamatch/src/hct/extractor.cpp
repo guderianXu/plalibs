@@ -97,17 +97,22 @@ namespace plamatch
         }
     } // namespace
 
-    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* valid_mask)
+    void hct_detail::validateExtraction(std::size_t width, std::size_t height, const HctOptions& options)
     {
-        detail::checkCancelled(options.execution);
-        image.validate();
-        if (image.width < 32 || image.height < 32 ||
+        if (width < 32 || height < 32 ||
             (options.downscale != 0 && options.downscale != 1 && options.downscale != 2 && options.downscale != 4 &&
              options.downscale != 8) ||
             options.maxKeypoints > 10'000'000)
         {
             throw std::invalid_argument("HCT requires image >=32x32, downscale 0/1/2/4/8 and bounded feature count");
         }
+    }
+
+    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* valid_mask)
+    {
+        detail::checkCancelled(options.execution);
+        image.validate();
+        hct_detail::validateExtraction(image.width, image.height, options);
         if (valid_mask)
         {
             valid_mask->validate();

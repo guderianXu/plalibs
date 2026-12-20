@@ -35,11 +35,9 @@ namespace plamatch
         }
     }
 
-    SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* valid_mask)
+    void sift_detail::validateExtraction(std::size_t width, std::size_t height, const SiftOptions& options)
     {
-        detail::checkCancelled(options.execution);
-        image.validate();
-        if (image.width < 16 || image.height < 16 || options.intervals < 1 || options.intervals > 8 ||
+        if (width < 16 || height < 16 || options.intervals < 1 || options.intervals > 8 ||
             options.maxOctaves < 1 || options.maxOctaves > 16 || !std::isfinite(options.sigma) || options.sigma < 0.8 ||
             options.sigma > 4 || !std::isfinite(options.contrastThreshold) || options.contrastThreshold <= 0 ||
             options.contrastThreshold > 1 || !std::isfinite(options.edgeThreshold) || options.edgeThreshold <= 0 ||
@@ -47,6 +45,13 @@ namespace plamatch
         {
             throw std::invalid_argument("invalid SIFT image or scale-space parameters");
         }
+    }
+
+    SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* valid_mask)
+    {
+        detail::checkCancelled(options.execution);
+        image.validate();
+        sift_detail::validateExtraction(image.width, image.height, options);
         if (valid_mask)
         {
             valid_mask->validate();

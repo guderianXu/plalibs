@@ -55,7 +55,7 @@ if(PLAMATCH_WITH_PLAMATRIX)
         endif()
     endif()
     target_sources(plamatch PRIVATE
-        src/compute/tensor_backend.cpp src/compute/tensor_extrema.cpp src/compute/tensor_matching.cpp
+        src/compute/tensor_backend.cpp src/compute/tensor_image.cpp src/compute/tensor_extrema.cpp src/compute/tensor_matching.cpp
         src/compute/tensor_order.cpp src/compute/tensor_refine.cpp src/compute/tensor_orientation.cpp
         src/compute/tensor_export.cpp src/hct/tensor_selector.cpp
         src/compute/tensor_match_io.cpp src/hct/tensor_local_filter.cpp
@@ -166,7 +166,10 @@ install(TARGETS plamatch EXPORT PlaMatchTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} PATTERN "tensor.h" EXCLUDE)
+if(PLAMATCH_WITH_PLAMATRIX)
+    install(FILES include/plamatch/tensor.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/plamatch)
+endif()
 install(EXPORT PlaMatchTargets NAMESPACE PlaMatch:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PlaMatch)
 configure_package_config_file(cmake/PlaMatchConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/PlaMatchConfig.cmake"
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/PlaMatch)

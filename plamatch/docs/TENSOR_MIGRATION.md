@@ -1,6 +1,35 @@
 # PlaMatch Tensor 数值计算流水线
 
-### CUDA 描述子匹配
+## 直接传入设备影像
+
+启用 `PLAMATCH_WITH_PLAMATRIX`，使用方包含 `<plamatch/tensor.h>` 并链接
+`PlaMatch::plamatch` 和 `plamatrix::plamatrix`。如输入来自 PlaCV，额外包含
+`<placv/tensor.h>`、链接 `placv::placv`。各目标须使用同一 PlaMatrix 构建。
+
+```cpp
+// filtered 是已经完成的单波段 Float32 GpuImage，范围为 [0,1]。
+auto pixels = placv::shareGrayTensor(filtered);
+plamatch::HctOptions h;
+plamatch::SiftOptions s;
+h.execution.execution = s.execution.execution = plamatch::Execution::PlaMatrixGpu;
+auto hct = plamatch::extractHctTensor(pixels, h);
+auto sift = plamatch::extractSiftTensor(pixels, s);
+```
+
+- 接受 CPU 或 CUDA 的二维 Float32 张量，形状为 `[height,width]`。可选的第三个参数是同形、
+  同设备和同类型的掩码指针，沿用原有双线性采样和非零判断。像素与掩码都要求有限且在 [0,1] 内。
+  设备端范围检查通过 `all_in_range` 完成，旧版 PlaMatrix 使用组合算子。无隐式归一化或截断。
+- `PlaMatrixAuto` 保留输入的设备和编号。`PlaMatrixGpu` 要求 CUDA，`Cpu` 要求 CPU。
+  两个入口使用 Tensor 算法，原有标量 CPU 算法仍通过 GrayImage 入口调用。尺寸限制和选项检查共用原有规则。
+- 传入前须完成写入。若数据来自异步任务，先调用 `wait()`。调用期间不要修改任何别名或复用其缓冲。
+  非连续视图会在原设备整理为连续布局。结果返回时已完成，关键点和描述子仍由主机持有。
+  新接口消除的是图像交接中的整图往返，后续匹配仍会上传主机特征。
+- [独立安装包联测](../tests/placv_interop/resident_images.cpp) 以固定种子构造 257×193 的 UInt16 平移图像对，
+  在 GPU 上归一化和滤波，比较主机中转和共享存储的完整结果。
+  从四个源码目录的父目录配置 `cmake -S plamatch/tests/placv_interop -B placv/tmp/tasks/interop/build -DCMAKE_PREFIX_PATH=<安装前缀>`，
+  构建后运行 `ctest --test-dir placv/tmp/tasks/interop/build -V`。程序单独接受 `--host` 或 `--resident` 以便跟踪传输。
+
+## CUDA 描述子匹配
 
 在支持 `PLAMATRIX_TENSOR_DISTANCE_API` 的安装包上，HCT 和 SIFT 使用公开的
 `TensorStream::nearest2` 同时计算两个方向的最近和次近候选。HCT 极性组共享一个流，
@@ -31,7 +60,7 @@
 
 | 阶段 | Execution::Cpu | PlaMatrixAuto / PlaMatrixGpu |
 |---|---|---|
-| 自有解码、输入/参数校验 | 主机 | 主机 |
+| 自有解码、输入/参数校验 | 主机 | 主机，Tensor 输入的像素值在原设备校验 |
 | Gaussian、LoG/DoG、首层采样 | 原标量实现 | 选定 Tensor 设备 |
 | HCT 源块 / SIFT 严格极值收集 | CPU | 设备，保留候选坐标，不下载图像 |
 | 亚像素精化与边缘/对比度过滤 | CPU | 设备，HCT 余子式，SIFT 批量 solve_ex |

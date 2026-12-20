@@ -8,10 +8,15 @@ namespace plamatch::tensor_detail
     SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* mask)
     {
         const auto device = resolveDevice(options.execution);
+        return extractSiftResident(upload(image, device), options, mask ? upload(*mask, device) : pm::Tensor{});
+    }
+
+    SiftFeatures extractSiftResident(const pm::Tensor& image, const SiftOptions& options, const pm::Tensor& mask)
+    {
+        const auto device = image.device();
+        const auto width = static_cast<std::size_t>(image.size(1)), height = static_cast<std::size_t>(image.size(0));
         TensorConstants constants(device);
-        auto base =
-            gaussianBlur(upload(image, device), std::sqrt(options.sigma * options.sigma - 0.25), options.execution);
-        const auto valid_mask = mask ? upload(*mask, device) : pm::Tensor{};
+        auto base = gaussianBlur(image, std::sqrt(options.sigma * options.sigma - 0.25), options.execution);
         std::vector<std::vector<pm::Tensor>> pyramid;
         std::vector<pm::Tensor> oriented, identities;
         pm::Index identity = 0;
@@ -35,12 +40,12 @@ namespace plamatch::tensor_detail
                            options);
             DeviceFeatures candidates{points, indices(points.size(0), points) + identity, {}};
             identity += points.size(0);
-            if (mask && points.size(0) != 0)
+            if (mask.defined() && points.size(0) != 0)
             {
                 const auto factor = sourceFactor(points);
                 candidates = take(
                     candidates,
-                    compact(sampleBilinear(valid_mask, column(points, X) * factor, column(points, Y) * factor).ne(0)));
+                    compact(sampleBilinear(mask, column(points, X) * factor, column(points, Y) * factor).ne(0)));
             }
             for (int level = 1; level <= options.intervals && candidates.points.size(0) != 0; ++level)
             {
@@ -68,7 +73,7 @@ namespace plamatch::tensor_detail
             features = take(features, order);
         }
         features.descriptor = describeGroups(pyramid, features.points, false, options, options.execution);
-        SiftFeatures result{image.width, image.height, options.rootSift, {}, {}};
+        SiftFeatures result{width, height, options.rootSift, {}, {}};
         result.execution = deviceName(device) + " (pyramid, candidates, refine, orientation, descriptor, selection)";
         exportFeatures(features, result.keypoints, nullptr, &result.descriptors, 1, options.execution);
         result.validate();

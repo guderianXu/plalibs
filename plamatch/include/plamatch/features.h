@@ -14,7 +14,7 @@ namespace plamatch
     {
         Cpu,
         PlaMatrixAuto,
-        PlaMatrixGpu ///< Require GPU numerical stages; public input/output and validation remain on the host.
+        PlaMatrixGpu ///< Require GPU numerical stages. Tensor image inputs remain on their device.
     };
 
     struct ExecutionOptions

@@ -86,7 +86,9 @@ namespace plamatch::tensor_detail
                              bool oriented,
                              const ExecutionOptions& execution);
     HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask);
+    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask);
     SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* mask);
+    SiftFeatures extractSiftResident(const pm::Tensor& image, const SiftOptions& options, const pm::Tensor& mask);
     struct HctDeviceInput
     {
         pm::Tensor xy, detector, source, popcounts;

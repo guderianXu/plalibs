@@ -9,9 +9,15 @@ namespace plamatch::tensor_detail
     HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask)
     {
         const auto device = resolveDevice(options.execution);
+        return extractHctResident(upload(image, device), options, mask ? upload(*mask, device) : pm::Tensor{});
+    }
+
+    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask)
+    {
+        const auto device = image.device();
+        const auto width = static_cast<std::size_t>(image.size(1)), height = static_cast<std::size_t>(image.size(0));
         TensorConstants constants(device);
-        auto base = upload(image, device);
-        base = options.downscale == 0 ? upsampleHighest(base) : decimate(base, options.downscale);
+        auto base = options.downscale == 0 ? upsampleHighest(image) : decimate(image, options.downscale);
         const float source_scale = options.downscale == 0 ? 0.5F : static_cast<float>(options.downscale);
         const float inherited = options.downscale == 0 ? 1.0F : 0.5F;
         base = gaussianBlur(base,
@@ -42,10 +48,10 @@ namespace plamatch::tensor_detail
             pyramid.push_back(std::move(gaussian));
         }
         auto points = candidates.empty() ? pm::empty({0, Columns}, base.options()) : pm::cat(candidates, 0);
-        if (mask && points.size(0) != 0)
+        if (mask.defined() && points.size(0) != 0)
         {
             const auto factor = sourceFactor(points, source_scale);
-            const auto valid = sampleBilinear(upload(*mask, device),
+            const auto valid = sampleBilinear(mask,
                                               (column(points, X) - 0.5) * factor,
                                               (column(points, Y) - 0.5) * factor)
                                    .ne(0);
@@ -54,7 +60,7 @@ namespace plamatch::tensor_detail
         points = points.index_select(
             0,
             selectSpatial(
-                points, options.maxKeypoints, image.width, image.height, source_scale, false, options.execution));
+                points, options.maxKeypoints, width, height, source_scale, false, options.execution));
         DeviceFeatures features{points, indices(points.size(0), points), {}};
         std::vector<pm::Tensor> oriented, identities;
         for (std::size_t octave = 0; octave < pyramid.size() && features.points.size(0) != 0; ++octave)
@@ -85,8 +91,8 @@ namespace plamatch::tensor_detail
             features = take(features,
                             selectSpatial(features.points,
                                           options.maxKeypoints,
-                                          image.width,
-                                          image.height,
+                                          width,
+                                          height,
                                           source_scale,
                                           true,
                                           options.execution));
@@ -94,7 +100,7 @@ namespace plamatch::tensor_detail
                             stableOrder({column(features.points, Polarity).gt(0).to(pm::kInt64)}, options.execution));
         }
         features.descriptor = describeGroups(pyramid, features.points, true, {}, options.execution);
-        HctFeatures result{image.width, image.height, {}, {}};
+        HctFeatures result{width, height, {}, {}};
         result.execution = deviceName(device) + " (pyramid, candidates, refine, orientation, mldb, selection)";
         exportFeatures(features, result.keypoints, &result.descriptors, nullptr, source_scale, options.execution);
         result.validate();

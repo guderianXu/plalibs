@@ -110,7 +110,10 @@ auto verified = plamatch::verifyGeometry(a.keypoints, b.keypoints, raw.matches, 
 
 HCT、SIFT/RootSIFT 的尺度空间、候选、亚像素精化、方向、描述子、排名/空间配额和匹配后处理均已接入公开 Tensor API。`PlaMatrixGpu` 要求选中 GPU，无可用设备明确失败；Auto 允许使用 PlaMatrix CPU。
 
-公开输入输出由主机 std::vector 拥有，解码、参数/结果校验、常量准备和任务调度仍在 CPU；中间数值不再下载给 CPU 算法。最终特征与匹配按公开 API 回读，动态计数也会同步。PlaMatrix 内部索引检查还可能触发归约和标量回读，不能仅按算法层显式回读估算同步次数。HctIndex 的 CPU 树延迟到首次 CPU 查询构建。
+可选的 [Tensor 影像入口](docs/TENSOR_MIGRATION.md#直接传入设备影像) 接受已完成的单波段 Float32 张量，
+支持在原设备上直接读取 PlaCV 输出。两个库仍可独立构建。
+
+原有 GrayImage 输入和提取结果由主机 std::vector 拥有，解码、参数/结果校验、常量准备和任务调度仍在 CPU；中间数值不再下载给 CPU 算法。最终特征与匹配按公开 API 回读，动态计数也会同步。PlaMatrix 内部索引检查还可能触发归约和标量回读，不能仅按算法层显式回读估算同步次数。HctIndex 的 CPU 树延迟到首次 CPU 查询构建。
 
 当 PlaMatrix 提供 `PLAMATRIX_TENSOR_DISTANCE_API` 时，CUDA 匹配使用分块双向 Top-2。
 HCT 直接统计异或结果的置位数，两个极性组先提交再分组等待。SIFT 直接累加分量差的平方。

@@ -10,6 +10,7 @@
 
 namespace plamatch::hct_detail
 {
+    void validateExtraction(std::size_t width, std::size_t height, const HctOptions& options);
     using Image = GrayImage;
     using Descriptor = BinaryDescriptor;
     constexpr float kPi = 3.1415927410125732F;
