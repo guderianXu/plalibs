@@ -89,7 +89,10 @@ if(PLAMATCH_BUILD_TOOLS OR PLAMATCH_BUILD_TESTS)
 endif()
 if(PLAMATCH_BUILD_TESTS)
     enable_testing()
-    if(TARGET plamatch_tensor_diagnostics AND PLAMATRIX_WITH_CUDA)
+    if(TARGET plamatch_tensor_diagnostics)
+        get_target_property(plamatch_backend_definitions plamatrix::plamatrix INTERFACE_COMPILE_DEFINITIONS)
+    endif()
+    if(TARGET plamatch_tensor_diagnostics AND "PLAMATRIX_WITH_CUDA=1" IN_LIST plamatch_backend_definitions)
         add_test(NAME PlaMatchCudaRepeatability COMMAND plamatch_tensor_diagnostics
             --mode stability --iterations 3 --size 96 --require-cuda
             --output-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/tmp/cuda-performance/ctest")

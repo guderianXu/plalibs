@@ -11,6 +11,17 @@ namespace plamatch::tensor_detail
         if (values.dtype() != pm::kFloat32 || values.dim() != 1 || values.numel() == 0)
             throw std::invalid_argument("Distance median requires a nonempty Float32 vector");
         const auto rank = values.numel() / 2;
+#if defined(PLAMATRIX_TENSOR_ORDERING_API)
+        if (values.is_cpu() || values.is_cuda())
+        {
+            detail::checkCancelled(execution);
+            if (values.is_cuda() && values.numel() >= 512 &&
+                values.ge(0).to(pm::kInt64).sum().item<pm::Index>() != values.numel())
+                throw std::invalid_argument("Distance median requires nonnegative values without NaNs");
+            // HCT needs the upper middle on even-length rows, unlike median().
+            return std::get<0>(pm::kthvalue(values, rank + 1, 0));
+        }
+#endif
         if (!values.is_cuda() || values.numel() < 512)
         {
             const auto [lower, unused] = values.topk(rank + 1, 0, false, true);

@@ -112,6 +112,10 @@ HCT、SIFT/RootSIFT 的尺度空间、候选、亚像素精化、方向、描述
 
 公开输入输出由主机 std::vector 拥有，解码、参数/结果校验、常量准备和任务调度仍在 CPU；中间数值不再下载给 CPU 算法。最终特征与匹配按公开 API 回读，动态计数也会同步。PlaMatrix 内部索引检查还可能触发归约和标量回读，不能仅按算法层显式回读估算同步次数。HctIndex 的 CPU 树延迟到首次 CPU 查询构建。
 
+使用提供 `PLAMATRIX_TENSOR_ORDERING_API` 的 PlaMatrix 时，特征排序在 CPU/CUDA 上使用稳定索引排序，
+配额使用前缀扫描，HCT 距离通过 `kthvalue` 取上中位数。旧版安装包仍可使用原有的组合算子。
+启用 CUDA 安装包、测试和基准时，CTest 会注册 `PlaMatchCudaRepeatability`。
+
 设备路径使用 Float32，SIFT 与标量 double 计算、严格临界值及并列邻居选择可能有差异。HCT 高斯和 MLDB 用 ordered_sum 保留顺序；新 CUDA 压缩已使旧短掩膜 topk 规避失去收益，当前直接使用 nonzero。性能以实际验证记录为准，小图 GPU 提取仍慢于此前标量 CPU。完整执行边界和测试见 [Tensor 迁移记录](docs/TENSOR_MIGRATION.md)。
 
 此前 Vulkan 测试发现 PlaMatrix 的非零偏移连续视图比较缺陷，已用公开 clone 在设备内规避；[最小复现与修复建议](docs/PLAMATRIX_GPU_VIEW_ISSUE.md) 已记录。无需新增 API，也未修改 PlaMatrix。

@@ -28,6 +28,9 @@ namespace plamatch::tensor_detail
 
     pm::Tensor prefixSum(const pm::Tensor& values)
     {
+#if defined(PLAMATRIX_TENSOR_ORDERING_API)
+        return pm::cumsum(values, 0);
+#else
         auto result = values;
         for (pm::Index step = 1; step < values.size(0); step *= 2)
         {
@@ -37,10 +40,14 @@ namespace plamatch::tensor_detail
                 result + pm::cat({pm::zeros(shape, values.options()), result.narrow(0, 0, values.size(0) - step)}, 0);
         }
         return result;
+#endif
     }
 
     pm::Tensor prefixMax(const pm::Tensor& values)
     {
+#if defined(PLAMATRIX_TENSOR_ORDERING_API)
+        return std::get<0>(pm::cummax(values, 0));
+#else
         auto result = values;
         for (pm::Index step = 1; step < values.size(0); step *= 2)
         {
@@ -49,14 +56,33 @@ namespace plamatch::tensor_detail
             result = pm::where(result.gt(previous), result, previous);
         }
         return result;
+#endif
     }
 
     pm::Tensor stableOrder(const std::vector<pm::Tensor>& keys, const ExecutionOptions& execution)
     {
         const auto count = keys.at(0).numel();
-        auto order = indices(count, keys[0]);
         if (count < 2)
+            return indices(count, keys[0]);
+#if defined(PLAMATRIX_TENSOR_ORDERING_API)
+        if (keys[0].is_cpu() || keys[0].is_cuda())
+        {
+            pm::Tensor order;
+            // Stable passes from the least significant key preserve the original
+            // feature order for ties. Only permutations move between passes.
+            for (auto key = keys.rbegin(); key != keys.rend(); ++key)
+            {
+                detail::checkCancelled(execution);
+                const auto flat = key->reshape({count});
+                if (key == keys.rbegin())
+                    order = pm::argsort(flat);
+                else
+                    order = order.index_select(0, pm::argsort(flat.index_select(0, order)));
+            }
             return order;
+        }
+#endif
+        auto order = indices(count, keys[0]);
         if (count <= 512)
         {
             // Small feature sets favor one bounded all-pairs rank over dozens of
