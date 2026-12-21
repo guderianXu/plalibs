@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "../compute/tensor_features.h"
+#include "../compute/tensor_timing.h"
 
 namespace plamatch::tensor_detail
 {
@@ -69,6 +70,7 @@ namespace plamatch::tensor_detail
             const auto winning = best.index_select(0, selected);
             distances.push_back(pm::stack({winning, winning / next.index_select(0, selected)}, 1));
         };
+        StageTimer timer(Stage::Search);
 #if defined(PLAMATRIX_TENSOR_DISTANCE_API)
         // Issue both polarity searches before consuming either. The event for the
         // first group lets its postprocessing overlap the next search.
@@ -102,6 +104,7 @@ namespace plamatch::tensor_detail
             append(arows, brows, forward, true);
             append(brows, arows, reverse, false);
         }
+        timer.next(Stage::Count);
         if (pairs.empty())
             return result;
         auto pair = pm::cat(pairs, 0), distance = pm::cat(distances, 0);
@@ -135,6 +138,7 @@ namespace plamatch::tensor_detail
         result.beforeLocalFilter = static_cast<std::size_t>(pair.size(0));
         if (options.localConsistency)
         {
+            timer.next(Stage::Local);
             const auto selected = localFilter(a.xy.index_select(0, pair.select(1, 0).clone()),
                                               b.xy.index_select(0, pair.select(1, 1).clone()),
                                               std::max(first.width, first.height),
@@ -143,6 +147,7 @@ namespace plamatch::tensor_detail
             pair = pair.index_select(0, selected);
             distance = distance.index_select(0, selected);
         }
+        timer.next(Stage::Count);
         result.matches = exportMatches(pair, distance);
         return result;
     }

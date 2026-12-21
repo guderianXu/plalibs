@@ -148,3 +148,26 @@ CPU、旧版 PlaMatrix 和需要保留单候选填充约定的调用继续使用
 - [PlaMatrix API 覆盖与优化顺序](docs/PLAMATRIX_REQUIREMENTS.md)
 
 当前大图/实图与默认 HCT 负载结果见 [大图优化报告](docs/SCALE_OPTIMIZATION.md)，库内性能建议见 [PlaMatrix 建议](docs/PLAMATRIX_SCALE_RECOMMENDATIONS.md)。
+
+## PlaCV 与 PlaMatch 的 CUDA 联测
+
+使用本源码构建并安装静态 PlaMatch、启用 CUDA 的 PlaCV 和 PlaMatrix。将三个安装前缀加入
+`CMAKE_PREFIX_PATH`，然后在 PlaMatch 根目录执行以下命令。
+
+```sh
+cmake -S tests/placv_interop -B build/interop -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/interop --target resident_images pipeline_profile --parallel 1
+ctest --test-dir build/interop --output-on-failure
+build/interop/pipeline_profile 257 193 35 0 0
+build/interop/pipeline_profile 3840 2160 4 0 1
+```
+
+`resident_images` 逐项核对主机输入与显存输入的关键点、描述子和匹配结果。
+`pipeline_profile` 是可选的 CSV 采样工具，参数依次为宽、高、次数、是否逐次变尺寸、是否记录分段时间。
+变尺寸时每次从宽和高中分别减去迭代编号对 13 和 7 的余数。固定随机种子的纹理只覆盖左上角最多 320×256
+像素，其余补零，第二幅图平移 (5,3)。两幅图都按完整尺寸计算金字塔。总时间包含上传、归一化、滤波、
+HCT、SIFT 和匹配，不含构造输入和初始显存统计。首轮单列，前五轮作预热。额外分段统计通过线程局部
+观察器累加本线程的墙钟时间，需使用同一份源代码构建的静态库。分段只覆盖选定操作，不能相加替代总时间。
+
+若 PlaMatrix 头文件提供 `PLAMATRIX_TENSOR_BLOCK_EXTREMA_API`，五层 HCT 体在 CUDA 上直接进行
+2×2×2 块极值筛选。CPU 和旧版 PlaMatrix 继续使用原有张量组合路径。

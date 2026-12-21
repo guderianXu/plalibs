@@ -2,6 +2,7 @@
 
 #include "../compute/tensor_features.h"
 #include "../compute/tensor_constants.h"
+#include "../compute/tensor_timing.h"
 
 namespace plamatch::tensor_detail
 {
@@ -15,6 +16,7 @@ namespace plamatch::tensor_detail
     {
         const auto device = image.device();
         const auto width = static_cast<std::size_t>(image.size(1)), height = static_cast<std::size_t>(image.size(0));
+        StageTimer timer(Stage::Pyramid);
         TensorConstants constants(device);
         auto base = gaussianBlur(image, std::sqrt(options.sigma * options.sigma - 0.25), options.execution);
         std::vector<std::vector<pm::Tensor>> pyramid;
@@ -22,6 +24,7 @@ namespace plamatch::tensor_detail
         pm::Index identity = 0;
         for (int octave = 0; octave < options.maxOctaves && base.size(0) >= 16 && base.size(1) >= 16; ++octave)
         {
+            timer.next(Stage::Pyramid);
             detail::checkCancelled(options.execution);
             std::vector<pm::Tensor> gaussian{base}, dog;
             for (int level = 1; level < options.intervals + 3; ++level)
@@ -33,11 +36,11 @@ namespace plamatch::tensor_detail
                 dog.push_back(gaussian.back() - gaussian[gaussian.size() - 2]);
             }
             const auto volume = pm::stack(dog, 0);
-            auto points =
-                refineSift(volume,
-                           seedSift(volume, options.intervals, 0.5 * options.contrastThreshold / options.intervals),
-                           octave,
-                           options);
+            timer.next(Stage::Seeds);
+            const auto seeds = seedSift(volume, options.intervals, 0.5 * options.contrastThreshold / options.intervals);
+            timer.next(Stage::Refine);
+            auto points = refineSift(volume, seeds, octave, options);
+            timer.next(Stage::Count);
             DeviceFeatures candidates{points, indices(points.size(0), points) + identity, {}};
             identity += points.size(0);
             if (mask.defined() && points.size(0) != 0)
@@ -47,6 +50,7 @@ namespace plamatch::tensor_detail
                     candidates,
                     compact(sampleBilinear(mask, column(points, X) * factor, column(points, Y) * factor).ne(0)));
             }
+            timer.next(Stage::Orient);
             for (int level = 1; level <= options.intervals && candidates.points.size(0) != 0; ++level)
             {
                 const auto rows = compact(column(candidates.points, Level).eq(level));
@@ -58,9 +62,11 @@ namespace plamatch::tensor_detail
                 oriented.push_back(result.points);
                 identities.push_back(result.detector);
             }
+            timer.next(Stage::Pyramid);
             base = decimate(gaussian[options.intervals], 2);
             pyramid.push_back(std::move(gaussian));
         }
+        timer.next(Stage::Count);
         DeviceFeatures features{pm::empty({0, Columns}, base.options()), indices(0, base), {}};
         if (!oriented.empty())
         {
@@ -72,8 +78,10 @@ namespace plamatch::tensor_detail
                 order = order.narrow(0, 0, static_cast<pm::Index>(options.maxKeypoints));
             features = take(features, order);
         }
+        timer.next(Stage::Describe);
         features.descriptor = describeGroups(pyramid, features.points, false, options, options.execution);
         SiftFeatures result{width, height, options.rootSift, {}, {}};
+        timer.next(Stage::Count);
         result.execution = deviceName(device) + " (pyramid, candidates, refine, orientation, descriptor, selection)";
         exportFeatures(features, result.keypoints, nullptr, &result.descriptors, 1, options.execution);
         result.validate();

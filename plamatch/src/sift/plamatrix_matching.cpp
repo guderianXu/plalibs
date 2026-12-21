@@ -1,4 +1,5 @@
 #include "../compute/tensor_features.h"
+#include "../compute/tensor_timing.h"
 
 namespace plamatch::tensor_detail
 {
@@ -12,8 +13,10 @@ namespace plamatch::tensor_detail
             return result;
         const auto a = uploadMatch(first, device), b = uploadMatch(second, device);
         DeviceNearest reverse;
+        StageTimer timer(Stage::Search);
         const auto forward = nearestDevice(a.descriptor, b.descriptor, false, options.execution,
                                            options.mutual ? &reverse : nullptr);
+        timer.next(Stage::Count);
         const auto ratio = double(options.ratio) * options.ratio;
         const auto passes = [&](const DeviceNearest& nearest)
         {

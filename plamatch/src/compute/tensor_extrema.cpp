@@ -20,6 +20,15 @@ namespace plamatch::tensor_detail
 
     pm::Tensor seedHct(const pm::Tensor& volume, const ExecutionOptions& execution)
     {
+#if defined(PLAMATRIX_TENSOR_BLOCK_EXTREMA_API)
+        if (volume.is_cuda() && volume.size(0) == 5)
+        {
+            detail::checkCancelled(execution);
+            auto seeds = pm::block_extrema3d(volume, 2);
+            detail::checkCancelled(execution);
+            return seeds;
+        }
+#endif
         const auto s = volume.size(0), h = volume.size(1), w = volume.size(2);
         const auto by = (h - 3) / 2, bx = (w - 3) / 2, blocks = 2 * by * bx;
         const auto windows = volume.narrow(0, 1, 4)

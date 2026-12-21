@@ -2,6 +2,7 @@
 
 #include "../compute/tensor_features.h"
 #include "../compute/tensor_constants.h"
+#include "../compute/tensor_timing.h"
 #include "internal.h"
 
 namespace plamatch::tensor_detail
@@ -16,6 +17,7 @@ namespace plamatch::tensor_detail
     {
         const auto device = image.device();
         const auto width = static_cast<std::size_t>(image.size(1)), height = static_cast<std::size_t>(image.size(0));
+        StageTimer timer(Stage::Pyramid);
         TensorConstants constants(device);
         auto base = options.downscale == 0 ? upsampleHighest(image) : decimate(image, options.downscale);
         const float source_scale = options.downscale == 0 ? 0.5F : static_cast<float>(options.downscale);
@@ -31,6 +33,7 @@ namespace plamatch::tensor_detail
         std::vector<pm::Tensor> candidates;
         for (int octave = 0; octave < 6 && base.size(0) >= 32 && base.size(1) >= 32; ++octave)
         {
+            timer.next(Stage::Pyramid);
             detail::checkCancelled(options.execution);
             std::vector<pm::Tensor> gaussian{base}, log;
             for (int level = 1; level < 5; ++level)
@@ -43,10 +46,15 @@ namespace plamatch::tensor_detail
             for (int level = 0; level < 5; ++level)
                 log.push_back(laplacian(gaussian[level], sigmas[level]));
             const auto volume = pm::stack(log, 0);
-            candidates.push_back(refineHct(volume, seedHct(volume, options.execution), octave));
+            timer.next(Stage::Seeds);
+            const auto seeds = seedHct(volume, options.execution);
+            timer.next(Stage::Refine);
+            candidates.push_back(refineHct(volume, seeds, octave));
+            timer.next(Stage::Pyramid);
             base = decimate(gaussian[3], 2);
             pyramid.push_back(std::move(gaussian));
         }
+        timer.next(Stage::Count);
         auto points = candidates.empty() ? pm::empty({0, Columns}, base.options()) : pm::cat(candidates, 0);
         if (mask.defined() && points.size(0) != 0)
         {
@@ -62,6 +70,7 @@ namespace plamatch::tensor_detail
             selectSpatial(
                 points, options.maxKeypoints, width, height, source_scale, false, options.execution));
         DeviceFeatures features{points, indices(points.size(0), points), {}};
+        timer.next(Stage::Orient);
         std::vector<pm::Tensor> oriented, identities;
         for (std::size_t octave = 0; octave < pyramid.size() && features.points.size(0) != 0; ++octave)
         {
@@ -81,6 +90,7 @@ namespace plamatch::tensor_detail
                 identities.push_back(result.detector);
             }
         }
+        timer.next(Stage::Count);
         if (oriented.empty())
             features = {pm::empty({0, Columns}, base.options()), indices(0, points), {}};
         else
@@ -99,8 +109,10 @@ namespace plamatch::tensor_detail
             features = take(features,
                             stableOrder({column(features.points, Polarity).gt(0).to(pm::kInt64)}, options.execution));
         }
+        timer.next(Stage::Describe);
         features.descriptor = describeGroups(pyramid, features.points, true, {}, options.execution);
         HctFeatures result{width, height, {}, {}};
+        timer.next(Stage::Count);
         result.execution = deviceName(device) + " (pyramid, candidates, refine, orientation, mldb, selection)";
         exportFeatures(features, result.keypoints, &result.descriptors, nullptr, source_scale, options.execution);
         result.validate();
