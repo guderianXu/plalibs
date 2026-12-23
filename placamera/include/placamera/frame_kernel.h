@@ -200,6 +200,45 @@ namespace placamera::kernel
         }
     }
 
+    // Crop offsets are in original pixels from the upper left image edge.
+    // Binning preserves the centre of each square group of input pixels.
+    struct PixelGrid
+    {
+        int left = 0, top = 0, binning = 1;
+        double firstPixelCenter = 0.5;
+    };
+
+    // Keep the device update out of line. With CUDA 13.1 (sm_120) inlining
+    // this operation on a copy of a kernel argument can retain the old fx.
+#if defined(__CUDACC__)
+    static __host__ __device__ __noinline__
+#else
+    inline
+#endif
+    Status regrid(Frame& frame, PixelGrid grid) noexcept
+    {
+        if (grid.left < 0 || grid.top < 0 || grid.binning < 1 ||
+            (grid.firstPixelCenter != 0 && grid.firstPixelCenter != 0.5) ||
+            (frame.firstPixelCenter != 0 && frame.firstPixelCenter != 0.5))
+            return Status::InvalidArgument;
+        auto& lens = frame.lens;
+        const double bin = grid.binning;
+        const double shift = (0.5 - frame.firstPixelCenter) + bin * (grid.firstPixelCenter - 0.5);
+        const double cx = (lens.cx + (shift - grid.left)) / bin;
+        const double cy = (lens.cy + (shift - grid.top)) / bin;
+        const double fx = lens.fx / bin, fy = lens.fy / bin, skew = lens.skew / bin;
+        if (!detail::validRaster(lens) || !(fx > 0 && fy > 0) || !detail::finite(cx) || !detail::finite(cy) ||
+            !detail::finite(fx) || !detail::finite(fy) || !detail::finite(skew))
+            return Status::InvalidArgument;
+        lens.cx = cx;
+        lens.cy = cy;
+        lens.fx = fx;
+        lens.fy = fy;
+        lens.skew = skew;
+        frame.firstPixelCenter = grid.firstPixelCenter;
+        return Status::Ok;
+    }
+
     // Active terms only. Metashape p3 and p4 scale the p1/p2 terms.
     PLACAMERA_HD bool hasDistortion(const Lens& lens) noexcept
     {

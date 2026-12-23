@@ -17,6 +17,7 @@ namespace frame_kernel_cuda_test
         Point2 fullPixel;
         Vec3 axis;
         bool lensChecks;
+        bool gridChecks;
         Status status;
     };
 
@@ -46,6 +47,15 @@ namespace frame_kernel_cuda_test
         const auto ideal = withoutDistortion(frame.lens);
         auto signedLens = ideal;
         signedLens.brown.k1 = -0.0;
+        auto binned = frame;
+        Vec3 shifted{};
+        const double corner = frame.firstPixelCenter - 0.5;
+        const auto valid = regrid(binned, {2, 6, 4, .5});
+        s.gridChecks = valid == Status::Ok && binned.lens.fx == frame.lens.fx / 4 &&
+            binned.lens.fy == frame.lens.fy / 4 &&
+            unproject(binned, {(input.x - corner - 2) / 4, (input.y - corner - 6) / 4}, shifted) == Status::Ok &&
+            ::fabs(shifted.x - s.fullRay.x) < 2.e-14 && ::fabs(shifted.y - s.fullRay.y) < 2.e-14 &&
+            ::fabs(shifted.z - s.fullRay.z) < 2.e-14;
         s.lensChecks = hasDistortion(frame.lens) && !hasDistortion(ideal) &&
                        !sameLens(frame.lens, ideal) && sameLens(ideal, signedLens) &&
                        !sameLens(ideal, signedLens, LensComparison::SignedZero);
@@ -74,6 +84,7 @@ namespace frame_kernel_cuda_test
             PT_ASSERT_EQ(unproject(frame, p, cpu), Status::Ok);
             PT_ASSERT_EQ(samples[i].status, Status::Ok);
             PT_EXPECT_TRUE(samples[i].lensChecks);
+            PT_EXPECT_TRUE(samples[i].gridChecks);
             PT_EXPECT_NEAR(samples[i].axis.x, axis.x, 2e-14);
             PT_EXPECT_NEAR(samples[i].axis.y, axis.y, 2e-14);
             PT_EXPECT_NEAR(samples[i].axis.z, axis.z, 2e-14);

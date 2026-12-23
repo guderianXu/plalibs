@@ -7,6 +7,7 @@
 #include <string>
 
 #include "placamera/frame_camera.h"
+#include "placamera/frame_kernel_io.h"
 
 namespace placamera
 {
@@ -33,12 +34,9 @@ namespace placamera
     Result<TsaiFramePinhole>
     loadTsaiFramePinhole(const std::filesystem::path& path, CameraDefinitionId definitionId, FrameId worldFrame);
 
-    /** Serialization of seven-parameter lenses only. Other lens types retain their own formats. */
-    enum class TsaiAffineFormat
-    {
-        BrownConradyAffine,
-        LegacyExtensions,
-    };
+    /** Optional file-space calibration shares the same validated parse as the geometry. */
+    Result<TsaiFramePinhole> readTsaiFramePinhole(std::istream& input, CameraDefinitionId definitionId,
+                                                  FrameId worldFrame, TsaiValidation validation, TsaiRecord* record);
 
     /** Seven-parameter lenses default to VERSION_4 with millimetre intrinsics. */
     Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera);

@@ -9,6 +9,11 @@
 
 ### Added
 
+- Add strict TSAI validation and editable file-space calibration records for
+  C++17 clients, with native and legacy affine serialization. Preserve measured
+  axes and fixed-direction lens parameters through cropping and pixel binning.
+- Add shared CPU and CUDA pixel-grid conversion for frame kernels.
+
 - Add `opticalAxis`, `hasDistortion`, `withoutDistortion` and `sameLens`
   to the C++17 and CUDA frame kernel, with optional signed-zero comparison.
 

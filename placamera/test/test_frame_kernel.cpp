@@ -184,6 +184,66 @@ namespace
         PT_EXPECT_EQ(unprojectCamera(lens, {0, 0}, ray), Status::InvalidArgument);
     }
 
+    PT_TEST(FrameKernel, StrictRecordsPreserveMeasuredAxesAndBothAffineFormats)
+    {
+        using namespace placamera;
+        const auto path = std::filesystem::path(PLACAMERA_TSAI_FIXTURE_DIR) / "physical_pinhole_01.tsai";
+        TsaiRecord record;
+        const auto frame = loadTsaiFrameKernel(path, TsaiValidation::Strict, &record);
+        PLACAMERA_ASSERT_OK(frame);
+        PT_EXPECT_EQ(record.model, TsaiModel::BrownConradyAffine);
+        const auto modern = encodeTsai(record);
+        PLACAMERA_ASSERT_OK(modern);
+        PT_EXPECT_TRUE(modern->find("BrownConradyAffine") != std::string::npos);
+        const auto legacy = encodeTsai(record, TsaiAffineFormat::LegacyExtensions);
+        PLACAMERA_ASSERT_OK(legacy);
+        PT_EXPECT_TRUE(legacy->find("sat_sim_ap1") != std::string::npos);
+        for (const auto* text : {&modern.value(), &legacy.value()})
+        {
+            TsaiRecord decoded;
+            const auto loaded = decodeTsai(*text, TsaiValidation::Strict, &decoded);
+            PLACAMERA_ASSERT_OK(loaded);
+            PT_EXPECT_EQ(decoded.rotation, record.rotation);
+            PT_EXPECT_EQ(decoded.k1, record.k1);
+            PT_EXPECT_EQ(decoded.ap2, record.ap2);
+            PT_EXPECT_NEAR(loaded->lens.cx, frame->lens.cx, 1e-11);
+        }
+        const std::string base = "fu = 1\nfv = 1\ncu = 0\ncv = 0\nC = 0 0 0\nR = 1 0 0 0 1 0 0 0 1\n";
+        PT_EXPECT_TRUE(decodeTsai(base + "TSAI\nk1 = 0\n"));
+        for (const auto* block : {"Unknown", "NULL\nTSAI", "TSAI\nk1 = 0", "NULL\np1 = 1",
+                                  "TSAI\nk1=0\nk2=0\np1=1\np2=0\np1=2"})
+            PT_EXPECT_FALSE(decodeTsai(base + block, TsaiValidation::Strict));
+        PT_EXPECT_FALSE(decodeTsai(base + "C = 1 2 3\nNULL", TsaiValidation::Strict));
+        PT_EXPECT_FALSE(decodeTsai(base + "R = 1 2 3\nNULL", TsaiValidation::Strict));
+        PT_EXPECT_FALSE(decodeTsai(base + "C = 1 2 bad\nNULL", TsaiValidation::Strict));
+        const auto gridded = regridTsai(record, 3, 5, 2);
+        PLACAMERA_ASSERT_OK(gridded);
+        PT_EXPECT_EQ(gridded->k1, record.k1);
+        PT_EXPECT_EQ(gridded->pitch, 2 * record.pitch);
+        PT_EXPECT_NEAR(gridded->cu, record.cu - 3 * record.pitch, 1.e-13);
+        PT_EXPECT_EQ(withoutDistortion(record).ap1, 0.);
+        PT_EXPECT_EQ(withoutDistortion(record).projection, record.projection);
+        record.pitch = 0;
+        PT_EXPECT_FALSE(encodeTsai(record));
+    }
+
+    PT_TEST(FrameKernel, CroppingAndBinningPreservePixelCentres)
+    {
+        Frame frame{};
+        frame.lens.cx = 99.25;
+        frame.lens.cy = 42.75;
+        frame.lens.fx = frame.lens.fy = 25;
+        const auto original = frame;
+        PT_ASSERT_EQ(regrid(frame, {2, 6, 8, .5}), Status::Ok);
+        Vec3 a{}, b{};
+        PT_ASSERT_EQ(unproject(frame, {.5, .5}, a), Status::Ok);
+        PT_ASSERT_EQ(unproject(original, {5.5, 9.5}, b), Status::Ok);
+        PT_EXPECT_NEAR(a.x, b.x, 1e-15);
+        PT_EXPECT_NEAR(a.y, b.y, 1e-15);
+        PT_EXPECT_EQ(regrid(frame, {0, 0, 0, .5}), Status::InvalidArgument);
+        PT_EXPECT_EQ(frame.lens.fx, 25. / 8);
+    }
+
     PT_TEST(FrameKernel, ReadsPhysicalCamerasFromCpp17)
     {
         const auto input = std::filesystem::path(PLACAMERA_TSAI_FIXTURE_DIR);

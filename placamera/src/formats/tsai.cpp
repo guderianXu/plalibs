@@ -7,6 +7,7 @@
 #include <iomanip>
 #include <initializer_list>
 #include <limits>
+#include <locale>
 #include <map>
 #include <optional>
 #include <regex>
@@ -312,9 +313,11 @@ namespace placamera
             return normalized;
         }
 
-        std::optional<TsaiParameters> parseTsaiParameters(std::istream& input, std::string* error)
+        std::optional<TsaiParameters> parseTsaiParameters(std::istream& input, std::string* error,
+                                                         TsaiValidation validation, TsaiRecord* record)
         {
 
+            const bool strict = validation == TsaiValidation::Strict;
             TsaiParameters parameters;
             double focal_x_mm = 0.0;
             double focal_y_mm = 0.0;
@@ -351,6 +354,7 @@ namespace placamera
             bool affine_fields = false;
             bool version4 = false;
             int versions = 0;
+            bool seenAxis[3]{};
             int projections = 0;
             bool equidistant = false;
             std::string line;
@@ -383,7 +387,32 @@ namespace placamera
                     continue;
                 }
                 const auto separator = lower.find_first_of("=:");
+                if (strict && separator == std::string::npos)
+                {
+                    setError(error, "Unsupported camera model " + trimmed);
+                    return std::nullopt;
+                }
                 const auto key = trimAsciiWhitespace(lower.substr(0, separator));
+                if (strict && (key == "c" || key == "r" || key == "u_direction" ||
+                               key == "v_direction" || key == "w_direction"))
+                {
+                    const bool axis = key != "c" && key != "r";
+                    const int index = key == "u_direction" ? 0 : key == "v_direction" ? 1 : 2;
+                    const bool duplicate = axis ? seenAxis[index] : key == "c" ? has_center : has_rotation;
+                    if (axis) seenAxis[index] = true;
+                    std::istringstream vector(trimmed.substr(separator + 1));
+                    vector.imbue(std::locale::classic());
+                    double value;
+                    std::string extra;
+                    bool valid = !duplicate;
+                    for (int i = 0; valid && i < (key == "r" ? 9 : 3); ++i)
+                        valid = (vector >> value) && std::isfinite(value);
+                    if (!valid || vector >> extra)
+                    {
+                        setError(error, "Invalid or duplicate camera field " + key);
+                        return std::nullopt;
+                    }
+                }
                 const bool extension = key.starts_with("sat_sim_");
                 const bool brown_field = key == "xp" || key == "yp" || key == "phi";
                 const bool affine_field = key == "ap1" || key == "ap2";
@@ -395,6 +424,7 @@ namespace placamera
                     key == "fu" || key == "fv" || key == "cu" || key == "cv" || key == "pitch")
                 {
                     std::istringstream scalar(trimmed.substr(separator + 1));
+                    scalar.imbue(std::locale::classic());
                     double value = 0.0;
                     std::string extra;
                     if (separator == std::string::npos || !(scalar >> value) || !std::isfinite(value) ||
@@ -550,6 +580,11 @@ namespace placamera
             parameters.uAxisSign = u_axis_sign;
             parameters.vAxisSign = v_axis_sign;
             parameters.depthAxisFlipped = depth_axis_flipped;
+            if (strict && (versions > 1 || lenses > 1 || invalid_scalar || unsupported_brown_terms || projections > 1))
+            {
+                setError(error, "Invalid or duplicate camera field or lens block");
+                return std::nullopt;
+            }
             if (affine || affine_fields || equidistant)
             {
                 if (!affine || versions != 1 || !version4 || projections != 1 || lenses != 1 || !standard_axes ||
@@ -582,8 +617,62 @@ namespace placamera
                     setError(error, "invalid or duplicate physical TSAI scalar or lens block");
                     return std::nullopt;
                 }
+                if (strict)
+                {
+                    const auto model = fields.find("sat_sim_distortion_model");
+                    if (model == fields.end() || (model->second != 1 && model->second != 2))
+                    {
+                        setError(error, model == fields.end() ? "Physical calibration requires sat_sim_distortion_model"
+                                                              : "Unsupported sat_sim_distortion_model");
+                        return std::nullopt;
+                    }
+                }
                 if (!readBrownAffine(parameters, fields, TsaiAffineFormat::LegacyExtensions, error))
                     return std::nullopt;
+            }
+            else if (strict)
+            {
+                for (const auto* key : {"k1", "k2", "p1", "p2", "k3"})
+                {
+                    const bool present = fields.contains(key);
+                    if ((!tsai && present) || (tsai && !present && std::string_view(key) != "k3"))
+                    {
+                        setError(error, tsai ? std::string("Missing camera field ") + key
+                                             : "Calibration fields require a TSAI lens block");
+                        return std::nullopt;
+                    }
+                }
+            }
+            if (record)
+            {
+                const auto scalar = [&](const char* key) {
+                    const auto it = fields.find(key);
+                    return it == fields.end() ? 0.0 : it->second;
+                };
+                record->model = brown ? TsaiModel::BrownConrady :
+                    parameters.physical ? TsaiModel::BrownConradyAffine :
+                    (tsai || fields.contains("k1") || fields.contains("k2") || fields.contains("k3") ||
+                     fields.contains("p1") || fields.contains("p2")) ? TsaiModel::Normalized : TsaiModel::Ideal;
+                record->projection = equidistant || parameters.projection == FrameProjectionModel::EquidistantFisheye
+                                         ? kernel::Projection::Equidistant : kernel::Projection::Pinhole;
+                record->pitch = parameters.pixelPitchMillimeters;
+                record->fu = legacy_physical ? scalar("sat_sim_focal_length_mm") : focal_x_mm;
+                record->fv = legacy_physical ? record->fu : focal_y_mm;
+                record->cu = legacy_physical ? principal_x_mm / pixel_pitch_mm * record->pitch : principal_x_mm;
+                record->cv = legacy_physical ? principal_y_mm / pixel_pitch_mm * record->pitch : principal_y_mm;
+                record->xp = scalar(legacy_physical ? "sat_sim_principal_x_mm" : "xp");
+                record->yp = scalar(legacy_physical ? "sat_sim_principal_y_mm" : "yp");
+                record->ap1 = scalar(legacy_physical ? "sat_sim_ap1" : "ap1");
+                record->ap2 = scalar(legacy_physical ? "sat_sim_ap2" : "ap2");
+                record->phi = scalar("phi");
+                record->k1 = radial_k1;
+                record->k2 = radial_k2;
+                record->k3 = radial_k3;
+                record->p1 = tangential_p1;
+                record->p2 = tangential_p2;
+                record->center = center;
+                record->rotation = rotation;
+                record->standardAxes = standard_axes;
             }
             return parameters;
         }
@@ -593,8 +682,16 @@ namespace placamera
     Result<TsaiFramePinhole>
     readTsaiFramePinhole(std::istream& input, CameraDefinitionId definition_id, FrameId world_frame)
     {
+        return readTsaiFramePinhole(input, std::move(definition_id), std::move(world_frame),
+                                     TsaiValidation::Compatible, nullptr);
+    }
+
+    Result<TsaiFramePinhole> readTsaiFramePinhole(std::istream& input, CameraDefinitionId definition_id,
+                                                  FrameId world_frame, TsaiValidation validation, TsaiRecord* record)
+    {
         std::string parse_error;
-        const auto parameters = parseTsaiParameters(input, &parse_error);
+        TsaiRecord parsed;
+        const auto parameters = parseTsaiParameters(input, &parse_error, validation, record ? &parsed : nullptr);
         if (!parameters)
         {
             return Result<TsaiFramePinhole>::failure(
@@ -636,8 +733,9 @@ namespace placamera
                                                                  false,
                                                                  parameters->pixelPitchMillimeters,
                                                                  1, 1, parameters->projection);
-                return Result<TsaiFramePinhole>::success(
-                    {std::move(definition), Pose::create(world_frame, parameters->center, *rotation)});
+                auto pose = Pose::create(world_frame, parameters->center, *rotation);
+                if (record) *record = parsed;
+                return Result<TsaiFramePinhole>::success({std::move(definition), std::move(pose)});
             }
             const double inverse_pitch = 1.0 / parameters->pixelPitchMillimeters;
             const FrameIntrinsics intrinsics{parameters->focalXMillimeters * inverse_pitch,
@@ -659,6 +757,7 @@ namespace placamera
                                                              world_frame,
                                                              parameters->depthAxisFlipped);
             auto pose = Pose::create(world_frame, parameters->center, *rotation);
+            if (record) *record = parsed;
             return Result<TsaiFramePinhole>::success({std::move(definition), std::move(pose)});
         }
         catch (const CameraValidationError& error)
@@ -695,6 +794,80 @@ namespace placamera
             return Result<TsaiFramePinhole>::failure(std::move(error));
         }
         return parsed;
+    }
+
+    namespace
+    {
+        void writeRecord(std::ostream& out, const TsaiRecord& r, TsaiAffineFormat format)
+        {
+            const bool affine = r.model == TsaiModel::BrownConradyAffine;
+            const bool fixed = r.model == TsaiModel::BrownConrady;
+            const bool legacy = affine && format == TsaiAffineFormat::LegacyExtensions;
+            const double scale = legacy ? r.pitch : 1.0;
+            out << std::setprecision(std::numeric_limits<double>::max_digits10);
+            if (fixed || (affine && !legacy))
+                out << "VERSION_4\n" << (r.projection == kernel::Projection::Pinhole
+                                             ? "PINHOLE\n" : "EQUIDISTANT_FISHEYE\n");
+            else
+                out << "VERSION_3\n";
+            out << "fu = " << r.fu / scale << "\nfv = " << r.fv / scale
+                << "\ncu = " << r.cu / scale << "\ncv = " << r.cv / scale
+                << "\nu_direction = 1 0 0\nv_direction = 0 1 0\nw_direction = 0 0 1\nC =";
+            for (double v : r.center) out << ' ' << v;
+            out << "\nR =";
+            for (double v : r.rotation) out << ' ' << v;
+            out << "\npitch = " << r.pitch / scale;
+            if (r.model == TsaiModel::Ideal)
+            {
+                out << "\nNULL\n";
+                return;
+            }
+            if (legacy || r.model == TsaiModel::Normalized)
+                out << "\nTSAI";
+            else
+                out << (affine ? "\nBrownConradyAffine" : "\nBrownConrady")
+                    << "\nxp = " << r.xp << "\nyp = " << r.yp;
+            out << "\nk1 = " << r.k1 << "\nk2 = " << r.k2 << "\nk3 = " << r.k3
+                << "\np1 = " << r.p1 << "\np2 = " << r.p2;
+            if (fixed)
+                out << "\nphi = " << r.phi;
+            else if (legacy)
+                out << "\nsat_sim_ap1 = " << r.ap1 << "\nsat_sim_ap2 = " << r.ap2
+                    << "\nsat_sim_distortion_model = " << (r.projection == kernel::Projection::Pinhole ? 1 : 2)
+                    << "\nsat_sim_focal_length_mm = " << r.fu << "\nsat_sim_pixel_size_mm = " << r.pitch
+                    << "\nsat_sim_principal_x_mm = " << r.xp << "\nsat_sim_principal_y_mm = " << r.yp;
+            else if (affine)
+                out << "\nap1 = " << r.ap1 << "\nap2 = " << r.ap2;
+            out << '\n';
+        }
+    }
+
+    Result<std::string> encodeTsai(const TsaiRecord& r, TsaiAffineFormat format)
+    {
+        using Output = Result<std::string>;
+        const bool affine = r.model == TsaiModel::BrownConradyAffine;
+        const bool fixed = r.model == TsaiModel::BrownConrady;
+        if (!r.standardAxes || (!affine && r.projection != kernel::Projection::Pinhole) ||
+            (affine && r.fu != r.fv) || (!affine && !fixed && r.model != TsaiModel::Normalized &&
+                                         r.model != TsaiModel::Ideal) ||
+            (format != TsaiAffineFormat::BrownConradyAffine && format != TsaiAffineFormat::LegacyExtensions) ||
+            (r.projection != kernel::Projection::Equidistant && r.projection != kernel::Projection::Pinhole))
+            return Output::failure(CameraErrorCode::UnsupportedModel, "unsupported TSAI model, axes or focal lengths");
+        if (!(r.pitch > 0 && r.fu > 0 && r.fv > 0))
+            return Output::failure(CameraErrorCode::InvalidArgument, "invalid TSAI focal lengths or pitch");
+        for (const double v : r.center)
+            if (!std::isfinite(v)) return Output::failure(CameraErrorCode::InvalidPose, "invalid TSAI centre");
+        if (!normalizedTsaiRotation(r.rotation))
+            return Output::failure(CameraErrorCode::InvalidPose, "invalid TSAI rotation");
+        for (const auto value : {r.fu, r.fv, r.cu, r.cv, r.pitch, r.xp, r.yp, r.k1, r.k2, r.k3,
+                                 r.p1, r.p2, r.ap1, r.ap2, r.phi, r.fu / r.pitch, r.fv / r.pitch,
+                                 r.cu / r.pitch, r.cv / r.pitch})
+            if (!std::isfinite(value))
+                return Output::failure(CameraErrorCode::InvalidArgument, "non-finite TSAI calibration");
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        writeRecord(out, r, format);
+        return Output::success(out.str());
     }
 
     Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera)
@@ -751,9 +924,8 @@ namespace placamera
                     return fail(CameraErrorCode::UnsupportedModel, "BrownConrady requires a single pixel pitch and standard axes");
             }
             const auto c = camera.definition->calibration();
-            const bool legacy = affine && format == TsaiAffineFormat::LegacyExtensions;
             const double pixel = intrinsics.pixelPitch;
-            const double pitch = legacy ? 1.0 : pixel;
+            const double pitch = pixel;
             const double f = c.f * pixel;
             const double f2 = f * f;
             const auto& principal = c.principalPointDecomposition;
@@ -764,39 +936,32 @@ namespace placamera
             const double xp = dx * pixel;
             const double yp = (affine ? -dy : dy) * pixel;
 
-            if (legacy)
-                output << "VERSION_3\n";
-            else
-                output << "VERSION_4\n" << (projection == FrameProjectionModel::Perspective
-                                             ? "PINHOLE\n" : "EQUIDISTANT_FISHEYE\n");
-            output << "fu = " << intrinsics.focalX * pitch << "\nfv = " << intrinsics.focalY * pitch
-                   << "\ncu = " << cu * pitch << "\ncv = " << cv * pitch
-                   << "\nu_direction = 1 0 0\nv_direction = 0 1 0\nw_direction = 0 0 1\nC =";
-            for (double v : camera.pose.center)
-                output << ' ' << v;
-            output << "\nR =";
+            TsaiRecord record;
+            record.model = affine ? TsaiModel::BrownConradyAffine : TsaiModel::BrownConrady;
+            record.projection = projection == FrameProjectionModel::Perspective
+                                  ? kernel::Projection::Pinhole : kernel::Projection::Equidistant;
+            record.fu = intrinsics.focalX * pitch;
+            record.fv = intrinsics.focalY * pitch;
+            record.cu = cu * pitch;
+            record.cv = cv * pitch;
+            record.pitch = pitch;
+            record.xp = xp;
+            record.yp = yp;
+            record.k1 = c.k1 / f2;
+            record.k2 = c.k2 / f2 / f2;
+            record.k3 = c.k3 / f2 / f2 / f2;
+            record.p1 = c.p1 / f;
+            record.p2 = distortion.fixedDirection ? c.p2 / f / f2 : -c.p2 / f;
+            if (distortion.fixedDirection) record.phi = distortion.fixedDirection->phiRadians;
+            record.ap1 = c.affineX;
+            record.ap2 = -c.affineY;
+            record.center = camera.pose.center;
             const auto& q = camera.pose.cameraToWorldRotation;
+            int index = 0;
             for (int i = 0; i < 9; i += 3)
                 for (double v : intrinsics.axes.apply({q[i], q[i+1], q[i+2]}))
-                    output << ' ' << v;
-            output << "\npitch = " << pitch;
-            if (legacy)
-                output << "\nTSAI";
-            else
-                output << (affine ? "\nBrownConradyAffine" : "\nBrownConrady")
-                       << "\nxp = " << xp << "\nyp = " << yp;
-            output << "\nk1 = " << c.k1 / f2 << "\nk2 = " << c.k2 / f2 / f2
-                   << "\nk3 = " << c.k3 / f2 / f2 / f2 << "\np1 = " << c.p1 / f;
-            if (distortion.fixedDirection)
-                output << "\np2 = " << c.p2 / f / f2 << "\nphi = " << distortion.fixedDirection->phiRadians;
-            else if (legacy)
-                output << "\np2 = " << -c.p2 / f << "\nsat_sim_ap1 = " << c.affineX << "\nsat_sim_ap2 = " << -c.affineY
-                       << "\nsat_sim_distortion_model = " << (projection == FrameProjectionModel::Perspective ? 1 : 2)
-                       << "\nsat_sim_focal_length_mm = " << f << "\nsat_sim_pixel_size_mm = " << pixel
-                       << "\nsat_sim_principal_x_mm = " << xp << "\nsat_sim_principal_y_mm = " << yp;
-            else
-                output << "\np2 = " << -c.p2 / f << "\nap1 = " << c.affineX << "\nap2 = " << -c.affineY;
-            output << '\n';
+                    record.rotation[index++] = v;
+            writeRecord(output, record, format);
             if (!output.good())
                 return fail(CameraErrorCode::IoFailure, "cannot write physical TSAI output");
             return Result<void>::success();

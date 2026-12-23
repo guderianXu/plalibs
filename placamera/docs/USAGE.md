@@ -276,6 +276,42 @@ fisheye domain. `sameLens(a, b)` treats signed zeros as equal and NaNs
 as unequal. Pass `LensComparison::SignedZero` for caches that distinguish
 positive and negative zero. All fields participate, including inactive terms.
 
+### File calibration and pixel grids
+
+The C++17 host API in `placamera/frame_kernel_io.h` is provided by
+`placamera::kernel_io`. Read a file once to obtain both its simulation kernel
+and an editable record. The original one-argument loader keeps its permissive
+defaults. Strict mode checks lens blocks, required terms and duplicate or
+invalid pose and calibration values.
+
+```cpp
+placamera::TsaiRecord record;
+auto frame = placamera::loadTsaiFrameKernel(path, placamera::TsaiValidation::Strict, &record);
+if (!frame) throw std::runtime_error(frame.message());
+auto text = placamera::encodeTsai(record);
+if (!text) throw std::runtime_error(text.message());
+```
+
+Use `decodeTsai` with the same options for in-memory text. For physical
+calibrations, the record contains the original measured TSAI matrix, focal
+lengths, image centre, pitch and principal offsets in millimetres. The
+kernel contains the effective principal point and focal lengths in pixels.
+Affine records default to VERSION_4 BrownConradyAffine. Pass
+`TsaiAffineFormat::LegacyExtensions` to emit the old seven-term interchange
+format. Fixed-direction records retain BrownConrady and phi. Encoding requires
+standard image axes. `withoutDistortion(record)` zeros the correction terms
+without changing projection, pixel pitch, principal point or pose.
+
+`regridTsai(record, left, top, binning)` crops a physical camera and then bins
+square pixel groups while preserving file units and its native origin. The
+caller checks image extents and divisibility because TSAI has no image size.
+For C++17 or CUDA code use
+`kernel::regrid(frame, {left, top, binning, targetFirstPixelCenter})`. It
+updates the kernel only on success. Offsets count source pixels from the upper
+left edge. A target centre of 0.5 uses edge-origin coordinates and 0 uses
+centre-origin coordinates. For an origin change only, pass zero offsets and
+a binning factor of one. The world pose and normalized distortion stay fixed.
+
 Coordinates are continuous. `firstPixelCenter` is 0.5 for the seven-term
 physical files and 0 for fixed-direction BrownConrady. Add it only when
 converting integer indices to coordinates. The functions never add it
