@@ -15,6 +15,8 @@ namespace frame_kernel_cuda_test
         Vec3 local;
         Vec3 fullRay;
         Point2 fullPixel;
+        Vec3 axis;
+        bool lensChecks;
         Status status;
     };
 
@@ -39,11 +41,21 @@ namespace frame_kernel_cuda_test
             const auto r = s.fullRay;
             s.status = project(frame, {c.x + 100*r.x, c.y + 100*r.y, c.z + 100*r.z}, s.fullPixel);
         }
+        if (s.status == Status::Ok)
+            s.status = opticalAxis(frame, s.axis);
+        const auto ideal = withoutDistortion(frame.lens);
+        auto signedLens = ideal;
+        signedLens.brown.k1 = -0.0;
+        s.lensChecks = hasDistortion(frame.lens) && !hasDistortion(ideal) &&
+                       !sameLens(frame.lens, ideal) && sameLens(ideal, signedLens) &&
+                       !sameLens(ideal, signedLens, LensComparison::SignedZero);
         samples[i] = s;
     }
 
     void checkFrame(const Frame& frame)
     {
+        Vec3 axis{};
+        PT_ASSERT_EQ(opticalAxis(frame, axis), Status::Ok);
         Sample samples[81]{};
         Sample* device = nullptr;
         PT_ASSERT_EQ(cudaMalloc(&device, sizeof(samples)), cudaSuccess);
@@ -61,6 +73,10 @@ namespace frame_kernel_cuda_test
             Vec3 cpu{};
             PT_ASSERT_EQ(unproject(frame, p, cpu), Status::Ok);
             PT_ASSERT_EQ(samples[i].status, Status::Ok);
+            PT_EXPECT_TRUE(samples[i].lensChecks);
+            PT_EXPECT_NEAR(samples[i].axis.x, axis.x, 2e-14);
+            PT_EXPECT_NEAR(samples[i].axis.y, axis.y, 2e-14);
+            PT_EXPECT_NEAR(samples[i].axis.z, axis.z, 2e-14);
             Vec3 local{};
             PT_ASSERT_EQ(worldToCameraPoint(frame, {1.25, -3, 7}, local), Status::Ok);
             PT_EXPECT_NEAR(samples[i].local.x, local.x, 2e-14);

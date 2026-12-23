@@ -11,6 +11,78 @@ namespace
     using namespace placamera::kernel;
     static_assert(std::is_standard_layout_v<Frame> && std::is_trivially_copyable_v<Frame>);
 
+    PT_TEST(FrameKernel, OpticalAxisFollowsTheMeasuredInverse)
+    {
+        Frame frame{};
+        frame.center = {2, 4, -1};
+        frame.lens.cx = 30;
+        frame.lens.brown.p1 = 0.1;
+        frame.cameraToWorld[2] = 3;
+        frame.cameraToWorld[8] = 4;
+        frame.worldToCamera[2] = -0.75;
+        frame.worldToCamera[8] = 0.25;
+        Vec3 axis{};
+        PT_ASSERT_EQ(opticalAxis(frame, axis), Status::Ok);
+        PT_EXPECT_NEAR(axis.x, 0.6, 1e-15);
+        PT_EXPECT_EQ(axis.y, 0.0);
+        PT_EXPECT_NEAR(axis.z, 0.8, 1e-15);
+        frame.cameraToWorld[2] = frame.cameraToWorld[8] = 0;
+        PT_EXPECT_EQ(opticalAxis(frame, axis), Status::OutsideDomain);
+        PT_EXPECT_NEAR(axis.z, 0.8, 1e-15);
+    }
+
+    PT_TEST(FrameKernel, DisablingCorrectionPreservesTheRasterAndProjection)
+    {
+        Lens lens{};
+        lens.projection = Projection::Equidistant;
+        lens.mapping = Mapping::ObservedToIdeal;
+        lens.fx = 10;
+        lens.fy = 12;
+        lens.skew = 0.2;
+        lens.signY = -1;
+        lens.cx = 7;
+        lens.cy = 4;
+        PT_EXPECT_FALSE(hasDistortion(lens));
+        for (Field field : {Field::OpenCv, Field::Metashape, Field::FixedDirection})
+        {
+            Lens calibrated = lens;
+            calibrated.brown.field = field;
+            calibrated.brown.p2 = 0.02;
+            PT_EXPECT_TRUE(hasDistortion(calibrated));
+            const Lens ideal = withoutDistortion(calibrated);
+            PT_EXPECT_FALSE(hasDistortion(ideal));
+            PT_EXPECT_TRUE(sameLens(ideal, lens));
+            PT_EXPECT_FALSE(sameLens(ideal, calibrated));
+            PT_EXPECT_EQ(calibrated.brown.p2, 0.02);
+        }
+        lens.brown.field = Field::Metashape;
+        lens.brown.p3 = 0.1; // Only scales nonzero tangential terms.
+        PT_EXPECT_FALSE(hasDistortion(lens));
+        lens.brown.affineY = 0.01;
+        PT_EXPECT_TRUE(hasDistortion(lens));
+        lens.brown.field = Field::FixedDirection;
+        PT_EXPECT_FALSE(hasDistortion(lens));
+    }
+
+    PT_TEST(FrameKernel, LensComparisonSupportsSignedZeroAndModelMetadata)
+    {
+        Lens a{}, b{};
+        b.brown.p1 = -0.0;
+        PT_EXPECT_TRUE(sameLens(a, b));
+        PT_EXPECT_FALSE(sameLens(a, b, LensComparison::SignedZero));
+        b.brown.offsetX = 1;
+        PT_EXPECT_FALSE(sameLens(a, b));
+        b = a;
+        b.brown.p4 = 2;
+        PT_EXPECT_FALSE(sameLens(a, b));
+        b = a;
+        b.mapping = Mapping::ObservedToIdeal;
+        PT_EXPECT_FALSE(sameLens(a, b));
+        b = a;
+        b.cx = std::numeric_limits<double>::quiet_NaN();
+        PT_EXPECT_FALSE(sameLens(b, b));
+    }
+
     PT_TEST(FrameKernel, PointsKeepSignedDepthAndDirectionsIgnoreTranslation)
     {
         Frame frame{};

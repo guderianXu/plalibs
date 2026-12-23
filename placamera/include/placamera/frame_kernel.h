@@ -18,6 +18,7 @@ namespace placamera::kernel
     enum class Status : int { Ok, InvalidArgument, OutsideDomain, NonConvergence };
     enum class Projection : int { Pinhole, Equidistant };
     enum class Mapping : int { IdealToObserved, ObservedToIdeal };
+    enum class LensComparison : int { Numeric, SignedZero };
     enum class Field : int { OpenCv, Metashape, FixedDirection };
 
     struct Options
@@ -199,6 +200,40 @@ namespace placamera::kernel
         }
     }
 
+    // Active terms only. Metashape p3 and p4 scale the p1/p2 terms.
+    PLACAMERA_HD bool hasDistortion(const Lens& lens) noexcept
+    {
+        const auto& d = lens.brown;
+        return d.k1 || d.k2 || d.k3 || d.p1 || d.p2 ||
+               (d.field != Field::FixedDirection && (d.k4 || d.affineX || d.affineY));
+    }
+
+    // Keep the original projection, mapping domain and pixel calibration.
+    PLACAMERA_HD Lens withoutDistortion(Lens lens) noexcept
+    {
+        lens.brown = {};
+        return lens;
+    }
+
+    // Exact field comparison for cache keys. No padding or tolerance is involved.
+    PLACAMERA_HD bool sameLens(const Lens& a, const Lens& b,
+                               LensComparison mode = LensComparison::Numeric) noexcept
+    {
+        const auto eq = [mode](double x, double y) {
+            return x == y && (mode != LensComparison::SignedZero || x != 0.0 ||
+                              ::copysign(1.0, x) == ::copysign(1.0, y));
+        };
+        const auto& x = a.brown;
+        const auto& y = b.brown;
+        return a.projection == b.projection && a.mapping == b.mapping && a.signX == b.signX &&
+               a.signY == b.signY && eq(a.fx, b.fx) && eq(a.fy, b.fy) && eq(a.cx, b.cx) &&
+               eq(a.cy, b.cy) && eq(a.skew, b.skew) && x.field == y.field &&
+               eq(x.k1, y.k1) && eq(x.k2, y.k2) && eq(x.k3, y.k3) && eq(x.k4, y.k4) &&
+               eq(x.p1, y.p1) && eq(x.p2, y.p2) && eq(x.p3, y.p3) && eq(x.p4, y.p4) &&
+               eq(x.affineX, y.affineX) && eq(x.affineY, y.affineY) && eq(x.aspect, y.aspect) &&
+               eq(x.offsetX, y.offsetX) && eq(x.offsetY, y.offsetY);
+    }
+
     // Both functions operate in normalized camera-plane coordinates.
     PLACAMERA_HD Status distort(const Lens& lens, Point2 ideal, Point2& observed, Options options = {}) noexcept
     {
@@ -281,6 +316,13 @@ namespace placamera::kernel
         if (!detail::valid(local))
             return Status::InvalidArgument;
         return detail::normalize(detail::multiply(frame.cameraToWorld, local), direction);
+    }
+
+    // The measured +Z axis is independent of the lens and frame centre.
+    // For a skew basis, the third row of worldToCamera is a plane normal.
+    PLACAMERA_HD Status opticalAxis(const Frame& frame, Vec3& direction) noexcept
+    {
+        return cameraToWorldDirection(frame, {0, 0, 1}, direction);
     }
 
     PLACAMERA_HD Status projectDirection(const Frame& frame, Vec3 direction, Point2& pixel, Options options = {}) noexcept

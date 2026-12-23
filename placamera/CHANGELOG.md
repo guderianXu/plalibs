@@ -9,6 +9,9 @@
 
 ### Added
 
+- Add `opticalAxis`, `hasDistortion`, `withoutDistortion` and `sameLens`
+  to the C++17 and CUDA frame kernel, with optional signed-zero comparison.
+
 - Expose `worldToCameraPoint` and `cameraToWorldDirection` in the C++17
   and CUDA C++17 frame kernel for signed depth and reusable camera bearings.
 

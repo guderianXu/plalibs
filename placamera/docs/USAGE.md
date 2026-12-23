@@ -248,6 +248,10 @@ __global__ void makeRays(placamera::kernel::Frame frame, int width, int height,
 |---|---|---|
 | `unproject` | Frame, pixel | World unit direction from `frame.center` |
 | `project` | Frame, world point in the centre's length units | Pixel |
+| `opticalAxis` | Frame | World unit direction of the measured camera +Z axis |
+| `hasDistortion` | Lens | Whether any effective correction term is active |
+| `withoutDistortion` | Lens | Copy with the Brown block reset, preserving the projection and raster |
+| `sameLens` | Two lenses, optional comparison mode | Exact equality of all lens fields |
 | `worldToCameraPoint` | Frame, world point | Camera coordinates with signed depth in the original length units |
 | `cameraToWorldDirection` | Frame, camera bearing | World unit direction, ignoring translation |
 | `projectDirection` | Frame, world direction | Pixel, ignoring translation |
@@ -263,6 +267,14 @@ uses the stored inverse even when the measured axes are slightly skewed.
 A non-finite point transform or bearing returns `Status::InvalidArgument`.
 A direction that cannot be normalized returns `Status::OutsideDomain`.
 Both functions leave the output unchanged on failure.
+
+Use `opticalAxis(frame, direction)` for the boresight, including cameras
+with non-orthogonal measured axes. The output changes only on success.
+The ray through the image centre can differ from the boresight.
+`withoutDistortion(lens)` preserves the mapping direction and the associated
+fisheye domain. `sameLens(a, b)` treats signed zeros as equal and NaNs
+as unequal. Pass `LensComparison::SignedZero` for caches that distinguish
+positive and negative zero. All fields participate, including inactive terms.
 
 Coordinates are continuous. `firstPixelCenter` is 0.5 for the seven-term
 physical files and 0 for fixed-direction BrownConrady. Add it only when
