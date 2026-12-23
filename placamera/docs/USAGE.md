@@ -248,9 +248,21 @@ __global__ void makeRays(placamera::kernel::Frame frame, int width, int height,
 |---|---|---|
 | `unproject` | Frame, pixel | World unit direction from `frame.center` |
 | `project` | Frame, world point in the centre's length units | Pixel |
+| `worldToCameraPoint` | Frame, world point | Camera coordinates with signed depth in the original length units |
+| `cameraToWorldDirection` | Frame, camera bearing | World unit direction, ignoring translation |
 | `projectDirection` | Frame, world direction | Pixel, ignoring translation |
 | `unprojectCamera` / `projectCamera` | Lens, pixel or camera vector | Unit bearing or pixel in the measured camera axes |
 | `undistort` / `distort` | Lens, observed or ideal normalized point | Ideal or observed normalized point |
+
+Use `worldToCameraPoint(frame, point, local)` when you also need depth.
+On success, `local.z` retains its sign. Pass `local` to `projectCamera`
+to apply the lens domain and raster mapping. To reuse a bearing computed
+by `unprojectCamera` across poses, call
+`cameraToWorldDirection(frame, bearing, direction)` for each pose. This
+uses the stored inverse even when the measured axes are slightly skewed.
+A non-finite point transform or bearing returns `Status::InvalidArgument`.
+A direction that cannot be normalized returns `Status::OutsideDomain`.
+Both functions leave the output unchanged on failure.
 
 Coordinates are continuous. `firstPixelCenter` is 0.5 for the seven-term
 physical files and 0 for fixed-direction BrownConrady. Add it only when

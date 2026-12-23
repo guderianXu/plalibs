@@ -11,6 +11,45 @@ namespace
     using namespace placamera::kernel;
     static_assert(std::is_standard_layout_v<Frame> && std::is_trivially_copyable_v<Frame>);
 
+    PT_TEST(FrameKernel, PointsKeepSignedDepthAndDirectionsIgnoreTranslation)
+    {
+        Frame frame{};
+        frame.center = {10, -7, 3};
+        // The inverse of a measured basis need not equal its transpose.
+        frame.worldToCamera[1] = 0.25;
+        frame.cameraToWorld[1] = -0.25;
+        Vec3 local{}, ray{};
+        PT_ASSERT_EQ(worldToCameraPoint(frame, {12, -3, 1}, local), Status::Ok);
+        PT_EXPECT_EQ(local.x, 3.0);
+        PT_EXPECT_EQ(local.y, 4.0);
+        PT_EXPECT_EQ(local.z, -2.0);
+        PT_ASSERT_EQ(cameraToWorldDirection(frame, local, ray), Status::Ok);
+        const double n = std::sqrt(24.0);
+        PT_EXPECT_NEAR(ray.x, 2.0/n, 1e-15);
+        PT_EXPECT_NEAR(ray.y, 4.0/n, 1e-15);
+        PT_EXPECT_NEAR(ray.z, -2.0/n, 1e-15);
+        PT_ASSERT_EQ(worldToCameraPoint(frame, frame.center, local), Status::Ok);
+        PT_EXPECT_EQ(local.z, 0.0);
+        PT_EXPECT_EQ(cameraToWorldDirection(frame, local, ray), Status::OutsideDomain);
+        PT_EXPECT_NEAR(ray.x, 2.0/n, 1e-15);
+    }
+
+    PT_TEST(FrameKernel, InvalidTransformsPreserveOutput)
+    {
+        Frame frame{};
+        Vec3 result{7, 8, 9};
+        const Vec3 invalid{0, std::numeric_limits<double>::infinity(), 1};
+        PT_EXPECT_EQ(worldToCameraPoint(frame, invalid, result), Status::InvalidArgument);
+        PT_EXPECT_EQ(cameraToWorldDirection(frame, invalid, result), Status::InvalidArgument);
+        frame.center = invalid;
+        PT_EXPECT_EQ(worldToCameraPoint(frame, {0, 0, 1}, result), Status::InvalidArgument);
+        frame.cameraToWorld[8] = 0;
+        PT_EXPECT_EQ(cameraToWorldDirection(frame, {0, 0, 1}, result), Status::OutsideDomain);
+        PT_EXPECT_EQ(result.x, 7.0);
+        PT_EXPECT_EQ(result.y, 8.0);
+        PT_EXPECT_EQ(result.z, 9.0);
+    }
+
     PT_TEST(FrameKernel, PinholeAndEquidistantUseTheSameRasterCoordinates)
     {
         Frame camera{};

@@ -262,6 +262,27 @@ namespace placamera::kernel
         return Status::Ok;
     }
 
+    // Transform a position in the same units as frame.center. Preserve signed
+    // camera depth, including zero and negative values, without lens clipping.
+    PLACAMERA_HD Status worldToCameraPoint(const Frame& frame, Vec3 point, Vec3& local) noexcept
+    {
+        const auto c = frame.center;
+        const auto value = detail::multiply(frame.worldToCamera, {point.x-c.x, point.y-c.y, point.z-c.z});
+        if (!detail::valid(value))
+            return Status::InvalidArgument;
+        local = value;
+        return Status::Ok;
+    }
+
+    // Rotate an unscaled or unit camera bearing using the measured inverse.
+    // The result is a world unit direction. Translation applies only to points.
+    PLACAMERA_HD Status cameraToWorldDirection(const Frame& frame, Vec3 local, Vec3& direction) noexcept
+    {
+        if (!detail::valid(local))
+            return Status::InvalidArgument;
+        return detail::normalize(detail::multiply(frame.cameraToWorld, local), direction);
+    }
+
     PLACAMERA_HD Status projectDirection(const Frame& frame, Vec3 direction, Point2& pixel, Options options = {}) noexcept
     {
         return projectCamera(frame.lens, detail::multiply(frame.worldToCamera, direction), pixel, options);
@@ -269,8 +290,11 @@ namespace placamera::kernel
 
     PLACAMERA_HD Status project(const Frame& frame, Vec3 point, Point2& pixel, Options options = {}) noexcept
     {
-        const auto c = frame.center;
-        return projectDirection(frame, {point.x-c.x, point.y-c.y, point.z-c.z}, pixel, options);
+        Vec3 local{};
+        const Status status = worldToCameraPoint(frame, point, local);
+        if (status != Status::Ok)
+            return status;
+        return projectCamera(frame.lens, local, pixel, options);
     }
 
     // The world-space ray starts at frame.center.
@@ -280,7 +304,7 @@ namespace placamera::kernel
         const Status status = unprojectCamera(frame.lens, pixel, local, options);
         if (status != Status::Ok)
             return status;
-        return detail::normalize(detail::multiply(frame.cameraToWorld, local), direction);
+        return cameraToWorldDirection(frame, local, direction);
     }
 }
 

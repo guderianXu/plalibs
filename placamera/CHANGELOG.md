@@ -9,6 +9,9 @@
 
 ### Added
 
+- Expose `worldToCameraPoint` and `cameraToWorldDirection` in the C++17
+  and CUDA C++17 frame kernel for signed depth and reusable camera bearings.
+
 - Header-only C++17 and CUDA C++17 projection, ray generation and Brown
   correction for static pinhole and equidistant cameras. Load a packed
   frame from TSAI in C++17 or snapshot a C++20 model with `makeFrameKernel`.

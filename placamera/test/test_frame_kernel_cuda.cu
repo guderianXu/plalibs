@@ -12,6 +12,9 @@ namespace frame_kernel_cuda_test
     {
         Point2 pixel;
         Vec3 direction;
+        Vec3 local;
+        Vec3 fullRay;
+        Point2 fullPixel;
         Status status;
     };
 
@@ -20,9 +23,22 @@ namespace frame_kernel_cuda_test
         const int i = threadIdx.x;
         const Point2 input{0.5 + 255.875*(i%9), 0.5 + 255.875*(i/9)};
         Sample s{};
-        s.status = unproject(frame, input, s.direction);
+        Vec3 cached{};
+        s.status = unprojectCamera(frame.lens, input, cached);
+        if (s.status == Status::Ok)
+            s.status = cameraToWorldDirection(frame, cached, s.direction);
+        if (s.status == Status::Ok)
+            s.status = worldToCameraPoint(frame, {1.25, -3, 7}, s.local);
         if (s.status == Status::Ok)
             s.status = projectDirection(frame, s.direction, s.pixel);
+        if (s.status == Status::Ok)
+            s.status = unproject(frame, input, s.fullRay);
+        if (s.status == Status::Ok)
+        {
+            const auto c = frame.center;
+            const auto r = s.fullRay;
+            s.status = project(frame, {c.x + 100*r.x, c.y + 100*r.y, c.z + 100*r.z}, s.fullPixel);
+        }
         samples[i] = s;
     }
 
@@ -45,9 +61,19 @@ namespace frame_kernel_cuda_test
             Vec3 cpu{};
             PT_ASSERT_EQ(unproject(frame, p, cpu), Status::Ok);
             PT_ASSERT_EQ(samples[i].status, Status::Ok);
+            Vec3 local{};
+            PT_ASSERT_EQ(worldToCameraPoint(frame, {1.25, -3, 7}, local), Status::Ok);
+            PT_EXPECT_NEAR(samples[i].local.x, local.x, 2e-14);
+            PT_EXPECT_NEAR(samples[i].local.y, local.y, 2e-14);
+            PT_EXPECT_NEAR(samples[i].local.z, local.z, 2e-14);
             PT_EXPECT_NEAR(samples[i].direction.x, cpu.x, 2e-14);
             PT_EXPECT_NEAR(samples[i].direction.y, cpu.y, 2e-14);
             PT_EXPECT_NEAR(samples[i].direction.z, cpu.z, 2e-14);
+            PT_EXPECT_NEAR(samples[i].fullRay.x, cpu.x, 2e-14);
+            PT_EXPECT_NEAR(samples[i].fullRay.y, cpu.y, 2e-14);
+            PT_EXPECT_NEAR(samples[i].fullRay.z, cpu.z, 2e-14);
+            PT_EXPECT_NEAR(samples[i].fullPixel.x, p.x, 1e-9);
+            PT_EXPECT_NEAR(samples[i].fullPixel.y, p.y, 1e-9);
             PT_EXPECT_NEAR(samples[i].pixel.x, p.x, 1e-9);
             PT_EXPECT_NEAR(samples[i].pixel.y, p.y, 1e-9);
         }
@@ -70,6 +96,7 @@ namespace frame_kernel_cuda_test
         }
 
         Frame frame{};
+        frame.center = {3, 4, 5};
         frame.lens.fx = 2400;
         frame.lens.fy = 2000;
         frame.lens.cx = 1024;
