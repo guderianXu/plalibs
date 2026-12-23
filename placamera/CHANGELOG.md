@@ -9,6 +9,9 @@
 
 ### Added
 
+- Add C++17 and CUDA C++17 world-space field of view and conservative
+  ray and frustum bounds in `placamera/frame_kernel_bounds.h`.
+
 - Add strict TSAI validation and editable file-space calibration records for
   C++17 clients, with native and legacy affine serialization. Preserve measured
   axes and fixed-direction lens parameters through cropping and pixel binning.

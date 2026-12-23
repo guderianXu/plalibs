@@ -1,4 +1,5 @@
 #include <placamera/frame_kernel.h>
+#include <placamera/frame_kernel_bounds.h>
 #include <placamera/frame_kernel_io.h>
 #include "result_assertions.h"
 
@@ -10,6 +11,92 @@ namespace
 {
     using namespace placamera::kernel;
     static_assert(std::is_standard_layout_v<Frame> && std::is_trivially_copyable_v<Frame>);
+
+    PT_TEST(FrameKernel, FieldOfViewUsesWorldAnglesAndImageEdges)
+    {
+        Frame f{};
+        f.lens.fx = f.lens.fy = 2;
+        f.lens.cx = 1.5;
+        f.lens.cy = 0.5;
+        f.cameraToWorld[0] = 2;
+        f.worldToCamera[0] = 0.5;
+        const auto rect = imageRect(f, 4, 2);
+        PT_EXPECT_EQ(rect.left, -0.5);
+        PT_EXPECT_EQ(rect.bottom, 1.5);
+        FieldOfView angles{};
+        PT_ASSERT_EQ(fieldOfView(f, rect, angles), Status::Ok);
+        PT_EXPECT_NEAR(angles.horizontal, 2*std::atan(2.), 1e-14);
+        PT_EXPECT_NEAR(angles.vertical, 2*std::atan(0.5), 1e-14);
+        PT_EXPECT_NEAR(angles.maxHalfAngle, std::atan(std::sqrt(4.25)), 1e-14);
+        f.cameraToWorld[2] = 0.5;
+        f.worldToCamera[2] = -0.25;
+        PT_ASSERT_EQ(fieldOfView(f, rect, angles), Status::Ok);
+        PT_EXPECT_NEAR(angles.horizontal, std::atan(2.5)+std::atan(1.5), 1e-14);
+        const double saved = angles.maxHalfAngle;
+        PT_EXPECT_EQ(fieldOfView(f, rect, angles, 0), Status::InvalidArgument);
+        PT_EXPECT_EQ(fieldOfView(f, imageRect(f, 0, 2), angles), Status::InvalidArgument);
+        PT_EXPECT_EQ(angles.maxHalfAngle, saved);
+    }
+
+    PT_TEST(FrameKernel, FrustumCoversCorrectedOffCentreSubwindow)
+    {
+        Frame f{};
+        f.firstPixelCenter = 0.5;
+        f.center = {1, 2, 3};
+        f.cameraToWorld[1] = -0.2;
+        f.worldToCamera[1] = 0.2;
+        auto& l = f.lens;
+        l.fx = 100; l.fy = 80; l.cx = 40; l.cy = 20;
+        l.skew = 4; l.signY = -1;
+        l.mapping = Mapping::ObservedToIdeal;
+        auto& d = l.brown;
+        d.aspect = 1.25; d.offsetX = -0.8; d.offsetY = 0.6;
+        d.p1 = 0.02; d.p2 = -0.01; d.k1 = 0.03;
+        d.affineX = -0.01; d.affineY = 0.02;
+        for (auto field : {Field::FixedDirection, Field::Metashape, Field::OpenCv})
+        {
+            d.field = field;
+            for (auto projection : {Projection::Pinhole, Projection::Equidistant})
+            {
+                l.projection = projection;
+                Frustum frustum{};
+                PT_ASSERT_EQ(cameraFrustum(f, {0, 30, 100, 70}, frustum), Status::Ok);
+                PT_EXPECT_EQ(frustum.eye.z, f.center.z);
+                for (int v = 30; v <= 70; v += 2)
+                    for (int u = 0; u <= 100; u += 2)
+                    {
+                        Vec3 ray{};
+                        PT_ASSERT_EQ(unproject(f, {double(u), double(v)}, ray), Status::Ok);
+                        for (auto n : frustum.inward)
+                        {
+                            PT_EXPECT_NEAR(n.x*n.x+n.y*n.y+n.z*n.z, 1, 1e-14);
+                            PT_EXPECT_TRUE(n.x*ray.x+n.y*ray.y+n.z*ray.z >= -1e-14);
+                        }
+                    }
+            }
+        }
+    }
+
+    PT_TEST(FrameKernel, NoCullingWhenTheBoundIsUnavailable)
+    {
+        Frame f{};
+        Frustum output{};
+        output.eye.x = 42;
+        const auto rect = imageRect(f, 4, 4);
+        f.lens.brown.k1 = 0.01;
+        PT_EXPECT_EQ(cameraFrustum(f, rect, output), Status::OutsideDomain);
+        f.lens = withoutDistortion(f.lens);
+        f.lens.projection = Projection::Equidistant;
+        PT_EXPECT_EQ(cameraFrustum(f, rect, output), Status::OutsideDomain);
+        FieldOfView angles{};
+        PT_EXPECT_EQ(fieldOfView(f, rect, angles), Status::OutsideDomain);
+        f.lens.projection = Projection::Pinhole;
+        f.cameraToWorld[8] = 0;
+        PT_EXPECT_EQ(cameraFrustum(f, rect, output), Status::OutsideDomain);
+        f.lens.fx = std::numeric_limits<double>::infinity();
+        PT_EXPECT_EQ(cameraFrustum(f, rect, output), Status::InvalidArgument);
+        PT_EXPECT_EQ(output.eye.x, 42.);
+    }
 
     PT_TEST(FrameKernel, OpticalAxisFollowsTheMeasuredInverse)
     {

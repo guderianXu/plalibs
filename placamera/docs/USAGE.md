@@ -193,6 +193,25 @@ two row-major camera transforms and the first pixel centre. It is trivially
 copyable. Pass it by value to a CUDA kernel or copy an array of frames to
 device memory. The caller controls memory, streams and image bounds.
 
+For field of view and culling, include `<placamera/frame_kernel_bounds.h>`.
+Use `imageRect(frame, width, height)` for the full sensor, or pass a
+`PixelRect` with continuous edge coordinates in the original grid for a crop.
+
+- `fieldOfView(frame, rect, angles)` measures world-space angles in radians.
+  Horizontal and vertical span opposite edge midpoints. `maxHalfAngle` is
+  the largest angle to the measured optical axis among perimeter samples
+  (128 intervals per edge by default, plus midpoints). Use this estimate for
+  planning. A failed or non-forward sample returns an error.
+- `normalizedRayBounds(frame.lens, rect, bounds)` encloses the full rectangle
+  in camera slopes. `cameraFrustum(frame, rect, frustum)` returns four inward
+  unit normals in world coordinates. A point is inside each half-space when
+  `dot(normal, point - frustum.eye) >= 0`. Allow for numerical uncertainty
+  when testing geometry near a plane.
+- Bounds support ideal lenses and observed-to-ideal OpenCV, Metashape and
+  fixed-direction fields. Equidistant rays must be bounded strictly inside
+  the forward hemisphere. On failure (including a required nonlinear inverse)
+  retain all candidates. Never substitute the sampled angles for this bound.
+
 For an installed header-only consumer, use
 `find_package(placamera CONFIG REQUIRED COMPONENTS kernel)` and link
 `placamera::kernel`. This component can be used without locating the core

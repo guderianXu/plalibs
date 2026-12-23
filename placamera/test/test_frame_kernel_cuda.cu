@@ -1,4 +1,5 @@
 #include <placamera/frame_kernel.h>
+#include <placamera/frame_kernel_bounds.h>
 #include <placamera/frame_kernel_io.h>
 #include "result_assertions.h"
 
@@ -16,6 +17,9 @@ namespace frame_kernel_cuda_test
         Vec3 fullRay;
         Point2 fullPixel;
         Vec3 axis;
+        FieldOfView angles;
+        Status boundStatus;
+        bool inside;
         bool lensChecks;
         bool gridChecks;
         Status status;
@@ -59,6 +63,14 @@ namespace frame_kernel_cuda_test
         s.lensChecks = hasDistortion(frame.lens) && !hasDistortion(ideal) &&
                        !sameLens(frame.lens, ideal) && sameLens(ideal, signedLens) &&
                        !sameLens(ideal, signedLens, LensComparison::SignedZero);
+        const auto rect = imageRect(frame, 2048, 2048);
+        if (i == 0 && s.status == Status::Ok)
+            s.status = fieldOfView(frame, rect, s.angles);
+        Frustum bounds{};
+        s.boundStatus = cameraFrustum(frame, rect, bounds);
+        s.inside = true;
+        for (auto n : bounds.inward)
+            s.inside &= n.x*s.fullRay.x+n.y*s.fullRay.y+n.z*s.fullRay.z >= -1e-14;
         samples[i] = s;
     }
 
@@ -76,6 +88,11 @@ namespace frame_kernel_cuda_test
         PT_ASSERT_EQ(launch, cudaSuccess);
         PT_ASSERT_EQ(copy, cudaSuccess);
         PT_ASSERT_EQ(release, cudaSuccess);
+        FieldOfView angles{};
+        PT_ASSERT_EQ(fieldOfView(frame, imageRect(frame, 2048, 2048), angles), Status::Ok);
+        PT_EXPECT_NEAR(samples[0].angles.horizontal, angles.horizontal, 2e-14);
+        PT_EXPECT_NEAR(samples[0].angles.vertical, angles.vertical, 2e-14);
+        PT_EXPECT_NEAR(samples[0].angles.maxHalfAngle, angles.maxHalfAngle, 2e-14);
         for (int i = 0; i < 81; ++i)
         {
             PT_SCOPED_TRACE(i);
@@ -83,6 +100,10 @@ namespace frame_kernel_cuda_test
             Vec3 cpu{};
             PT_ASSERT_EQ(unproject(frame, p, cpu), Status::Ok);
             PT_ASSERT_EQ(samples[i].status, Status::Ok);
+            const auto expected = frame.lens.mapping == Mapping::ObservedToIdeal
+                                  ? Status::Ok : Status::OutsideDomain;
+            PT_EXPECT_EQ(samples[i].boundStatus, expected);
+            PT_EXPECT_TRUE(samples[i].inside);
             PT_EXPECT_TRUE(samples[i].lensChecks);
             PT_EXPECT_TRUE(samples[i].gridChecks);
             PT_EXPECT_NEAR(samples[i].axis.x, axis.x, 2e-14);

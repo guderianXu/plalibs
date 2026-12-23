@@ -153,6 +153,21 @@ namespace placamera::kernel
                     off + ty*x, radial + dr*y*y + scale*(dot + 4*py*y) + ty*y};
         }
 
+        PLACAMERA_HD bool validMapping(const Lens& lens) noexcept
+        {
+            const auto& d = lens.brown;
+            return !((lens.mapping != Mapping::ObservedToIdeal && lens.mapping != Mapping::IdealToObserved) ||
+                (d.field != Field::OpenCv && d.field != Field::Metashape && d.field != Field::FixedDirection) ||
+                (d.field == Field::FixedDirection && (!(d.aspect > 0) || !finite(d.aspect))));
+        }
+
+        PLACAMERA_HD Point2 observedPoint(const Lens& lens, Point2 pixel) noexcept
+        {
+            const double y = lens.signY*(pixel.y - lens.cy)/lens.fy;
+            const double x = (lens.signX*(pixel.x - lens.cx) - lens.skew*y)/lens.fx;
+            return {x, y};
+        }
+
         PLACAMERA_HD Status map(const Lens& lens, Point2 input, Mapping requested, Point2& output,
                                 Options options) noexcept
         {
@@ -162,9 +177,7 @@ namespace placamera::kernel
                 return Status::InvalidArgument;
 
             const auto& d = lens.brown;
-            if ((lens.mapping != Mapping::ObservedToIdeal && lens.mapping != Mapping::IdealToObserved) ||
-                (d.field != Field::OpenCv && d.field != Field::Metashape && d.field != Field::FixedDirection) ||
-                (d.field == Field::FixedDirection && (!(d.aspect > 0) || !finite(d.aspect))))
+            if (!validMapping(lens))
                 return Status::InvalidArgument;
             if (lens.mapping == requested)
             {
@@ -319,10 +332,8 @@ namespace placamera::kernel
     {
         if (!detail::validRaster(lens) || !(lens.fx > 0 && lens.fy > 0))
             return Status::InvalidArgument;
-        const double y = lens.signY*(pixel.y - lens.cy)/lens.fy;
-        const double x = (lens.signX*(pixel.x - lens.cx) - lens.skew*y)/lens.fx;
         Point2 p{};
-        const Status status = undistort(lens, {x, y}, p, options);
+        const Status status = undistort(lens, detail::observedPoint(lens, pixel), p, options);
         if (status != Status::Ok)
             return status;
         if (lens.projection == Projection::Pinhole)
