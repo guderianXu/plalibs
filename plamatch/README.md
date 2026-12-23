@@ -77,6 +77,16 @@ ctest --preset windows-plamatrix-cuda-release
 
 三种模型的阈值都用像素表示，默认 1.5。H 使用正向投影误差，F/E 使用 Sampson 距离。几何验证始终在 CPU 执行。
 
+### HCT 对比度过滤
+
+`HctOptions::contrastThreshold` 和 CLI 的 `--hct-contrast` 设置保留的最低关键点响应，CPU、Tensor 均支持。默认 0 关闭过滤。取值必须有限且非负。响应为精化后尺度归一化 LoG 绝对值的 3 倍，等于阈值时保留。过滤发生在第一次空间选择前。此选项与几何验证的像素阈值 `--threshold` 独立。新增字段改变了 HctOptions 的结构布局，升级后请重新编译调用方。
+
+例如 `plamatch_cli hct first.png second.png matches.csv --hct-contrast 0.04`。0.04 是测试用值，可能会过滤掉有用的低对比度特征。详见 [HCT 提取对照](docs/HCT_EXTRACTION.md)。
+
+### HCT 提取阶段分析
+
+开启 `PLAMATCH_BUILD_BENCHMARKS` 后，运行 `plamatch_hct_profile cpu 3` 或 `plamatch_hct_profile gpu 3` 分别测量 512、1024、2048 和 4096 四档方图。可在末尾追加单个边长。GPU 模式需要启用 PlaMatrix 并有可用 GPU。阶段计时与总耗时分别采样，详见 [HCT 分阶段对照](docs/HCT_PROFILE.md)。
+
 ### 大规模匹配
 
 CPU SIFT 和 RootSIFT 默认并行精确搜索。大图可用 `--sift-checks 512` 或设置 `MatchOptions::siftChecks = 512` 开启近似 KD 树搜索。每个方向的每个查询最多检查 512 个候选，预算覆盖目标集合时该方向使用精确搜索。0 表示默认精确模式，1 无法计算次近距离。近似模式仅支持 CPU，可能改变最近邻、次近邻和 ratio，尤其在噪声较大时。需要复现原有匹配时保留默认值。

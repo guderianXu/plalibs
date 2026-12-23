@@ -1,11 +1,15 @@
 target_sources(plamatrix PRIVATE
     convolution.cpp
+    image_filters.cpp
+    image_descriptors.cpp
     dispatch.cpp
     cpu/convolution.cpp
     cpu/direct.cpp)
 
 if(PLAMATRIX_WITH_CUDA)
-    target_sources(plamatrix PRIVATE cuda/convolution.cu cuda/direct.cu)
+    # Match separate multiply/add Tensor operations in the ordered filter and gradient votes.
+    set_source_files_properties(cuda/image_filters.cu cuda/image_descriptors.cu TARGET_DIRECTORY plamatrix PROPERTIES COMPILE_OPTIONS "--fmad=false")
+    target_sources(plamatrix PRIVATE cuda/convolution.cu cuda/direct.cu cuda/image_filters.cu cuda/image_descriptors.cu)
 endif()
 
 if(PLAMATRIX_WITH_OPENCL)

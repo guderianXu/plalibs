@@ -1,4 +1,5 @@
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -16,6 +17,7 @@ namespace
     {
         plamatch::MatchOptions match;
         plamatch::GeometryOptions geometry;
+        float hctContrast = 0;
         bool verify = false;
         bool details = false;
     };
@@ -50,6 +52,15 @@ namespace
                     throw std::invalid_argument("unknown execution mode");
                 result.match.execution.execution = mode == "cpu" ? plamatch::Execution::Cpu
                     : mode == "auto" ? plamatch::Execution::PlaMatrixAuto : plamatch::Execution::PlaMatrixGpu;
+            }
+            else if (flag == "--hct-contrast")
+            {
+                const auto token = take();
+                std::size_t end = 0;
+                result.hctContrast = std::stof(token, &end);
+                if (args[1] != "hct" || end != token.size() || !std::isfinite(result.hctContrast) ||
+                    result.hctContrast < 0)
+                    throw std::invalid_argument("--hct-contrast requires hct and a finite nonnegative response");
             }
             else if (flag == "--sift-checks")
             {
@@ -103,7 +114,8 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
             std::cout << "plamatch_cli decode INPUT OUTPUT.ppm\n"
                          "plamatch_cli gray INPUT OUTPUT.csv\n"
                          "plamatch_cli hct|sift IMAGE_A IMAGE_B OUTPUT.csv [--execution cpu|auto|gpu] [--details]\n"
-                         "    [--sift-checks N] [--verify h|f|e] [--threshold PIXELS]\n"
+                         "    [--hct-contrast VALUE] [--sift-checks N] [--verify h|f|e] [--threshold PIXELS]\n"
+                         "    HCT: minimum refined LoG response (default 0).\n"
                          "    CPU SIFT: 0 = exact (default), N >= 2 = approximate candidate budget per query.\n"
                          "    For e, supply fx1 fy1 cx1 cy1 fx2 fy2 cx2 cy2 immediately after e.\n"
                          "    Verification runs on CPU and writes inliers only.\n"
@@ -152,6 +164,7 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
         if (argv[1] == "hct")
         {
             plamatch::HctOptions extraction;
+            extraction.contrastThreshold = args.hctContrast;
             extraction.execution = options.execution;
             plamatch::HctIndex x(plamatch::extractHct(first, extraction)), y(plamatch::extractHct(second, extraction));
             extraction_a = x.features().execution;

@@ -1,6 +1,11 @@
 #include <algorithm>
 #include <array>
 
+#if __has_include(<plamatrix/tensor/ops/image_descriptors.h>)
+#include <plamatrix/tensor/ops/image_descriptors.h>
+#define PLAMATCH_HAS_MLDB498
+#endif
+
 #include "../compute/tensor_features.h"
 #include "../compute/tensor_constants.h"
 
@@ -113,6 +118,13 @@ namespace plamatch::tensor_detail
     {
         if (points.size(0) == 0)
             return pm::empty({0, 64}, image.options().dtype(pm::kUInt8));
+#ifdef PLAMATCH_HAS_MLDB498
+        if (image.is_cuda() && image.dtype() == pm::kFloat32)
+        {
+            detail::checkCancelled(execution);
+            return pm::mldb498(image, points.narrow(1, 0, 4));
+        }
+#endif
         auto descriptors = pm::empty({points.size(0), 64}, image.options().dtype(pm::kUInt8));
         const auto weights =
             TensorConstants::get("hct-bit-weights",
@@ -123,10 +135,12 @@ namespace plamatch::tensor_detail
                                      return std::vector<pm::Tensor>{
                                          pm::ones({8}, options).bitwise_left_shift(indices(8, image)).view({1, 1, 8})};
                                  })[0];
-        for (pm::Index begin = 0; begin < points.size(0); begin += 128)
+        // 645 samples x 5 Int64 gather addresses per row, at most 25.2 MiB per CUDA batch.
+        const pm::Index batch = image.is_cuda() ? 1024 : 128;
+        for (pm::Index begin = 0; begin < points.size(0); begin += batch)
         {
             detail::checkCancelled(execution);
-            const auto count = std::min<pm::Index>(128, points.size(0) - begin);
+            const auto count = std::min(batch, points.size(0) - begin);
             const auto rows = points.narrow(0, begin, count);
             const auto levels = levelValues(image, rows);
             const auto a = compareCells(levels[0]), b = compareCells(levels[1]), c = compareCells(levels[2]);

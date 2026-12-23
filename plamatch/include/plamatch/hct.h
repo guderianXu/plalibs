@@ -25,6 +25,8 @@ namespace plamatch
         std::size_t maxKeypoints = 40000;
         int downscale = 1; ///< 0: highest (2W-1); otherwise 1,2,4,8.
         ExecutionOptions execution;
+        /// Minimum refined Keypoint::response (3 * absolute normalized LoG). Zero disables filtering.
+        float contrastThreshold = 0.0F;
     };
 
     HctFeatures

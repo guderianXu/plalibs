@@ -5,6 +5,16 @@
 #include "tensor_features.h"
 #include "tensor_constants.h"
 
+#if __has_include(<plamatrix/tensor/ops/image_filters.h>)
+#include <plamatrix/tensor/ops/image_filters.h>
+#define PLAMATCH_HAS_IMAGE_FILTERS
+#endif
+
+#if __has_include(<plamatrix/tensor/ops/image_keypoints.h>) && defined(PLAMATCH_HAS_IMAGE_FILTERS)
+#include <plamatrix/tensor/ops/image_keypoints.h>
+#define PLAMATCH_HAS_ORIENTATION_PEAKS
+#endif
+
 namespace plamatch::tensor_detail
 {
     DeviceFeatures orient(const pm::Tensor& image,
@@ -22,6 +32,23 @@ namespace plamatch::tensor_detail
         const auto max_radius = hct ? std::min<pm::Index>(20, support_radius)
                                     : std::min<pm::Index>(support_radius, std::max(image.size(0), image.size(1)));
         const auto side = 2 * max_radius + 1, samples = side * side;
+#ifdef PLAMATCH_HAS_ORIENTATION_PEAKS
+        // Bound temporary histogram storage for uncapped feature sets.
+        if (hct && image.is_cuda() && image.dtype() == pm::kFloat32 && count <= 65536)
+        {
+            detail::checkCancelled(execution);
+            const auto hist = pm::gradient_histogram36(image, candidates.points.narrow(1, 0, 3), 1.5, max_radius);
+            const auto [mask, angles] = pm::orientation_peaks36(hist);
+            const auto locations = mask.nonzero();
+            if (!locations.size(0))
+                return {pm::empty({0, Columns}, image.options()), pm::empty({0}, image.options().dtype(pm::kInt64)), {}};
+            const auto rows = locations.select(1, 0).clone(), bins = locations.select(1, 1).clone();
+            auto expanded = candidates.points.index_select(0, rows);
+            expanded.select(1, Angle).copy_(angles.view({count * 36}).index_select(0, rows * 36 + bins));
+            expanded.select(1, Bin).copy_(bins.to(pm::kFloat32));
+            return {expanded, candidates.detector.index_select(0, rows), {}};
+        }
+#endif
         const auto constants =
             TensorConstants::get("orientation-" + std::to_string(max_radius),
                                  image.device(),
@@ -36,46 +63,56 @@ namespace plamatch::tensor_detail
                                  });
         const auto dx = constants[0], dy = constants[1], left_index = constants[2], right_index = constants[3];
         std::vector<pm::Tensor> point_batches, identity_batches;
-        const auto budget = image.is_cuda() ? 524288 : 131072;
-        const auto batch = std::max<pm::Index>(1, std::min<pm::Index>(128, budget / samples));
+        const bool largeBatch = hct && image.is_cuda();
+        // Limit the four-address gradient gather to 32 MiB, even at maximum radius.
+        const auto budget = largeBatch ? 1048576 : (image.is_cuda() ? 524288 : 131072);
+        const auto batch = std::max<pm::Index>(1, std::min<pm::Index>(largeBatch ? 1024 : 128, budget / samples));
         for (pm::Index begin = 0; begin < count; begin += batch)
         {
             detail::checkCancelled(execution);
             const auto size = std::min(batch, count - begin);
             const auto points = candidates.points.narrow(0, begin, size);
-            const auto sigma = column(points, Scale).view({size, 1}) * 1.5;
-            const auto radius = hct ? (sigma * 3 + 0.5).floor().clamp(0, 20) : roundAway(sigma * 3);
-            const auto cx = (hct ? column(points, X).floor() : roundAway(column(points, X))).view({size, 1});
-            const auto cy = (hct ? column(points, Y).floor() : roundAway(column(points, Y))).view({size, 1});
-            const auto px = cx + dx, py = cy + dy;
-            auto valid = dx.abs()
-                             .le(radius)
-                             .logical_and(dy.abs().le(radius))
-                             .logical_and(px.ge(1))
-                             .logical_and(py.ge(1))
-                             .logical_and(px.lt(image.size(1) - 1))
-                             .logical_and(py.lt(image.size(0) - 1));
-            if (hct)
+            pm::Tensor histogram;
+#ifdef PLAMATCH_HAS_IMAGE_FILTERS
+            if (largeBatch && image.dtype() == pm::kFloat32)
+                histogram = pm::gradient_histogram36(image, points.narrow(1, 0, 3), 1.5, max_radius);
+            else
+#endif
             {
-                valid = valid.logical_and((dx * dx + dy * dy).le(radius * radius))
-                            .logical_and(cx.gt(radius))
-                            .logical_and(cy.gt(radius))
-                            .logical_and((cx + radius + 1).lt(image.size(1)))
-                            .logical_and((cy + radius + 1).lt(image.size(0)));
+                const auto sigma = column(points, Scale).view({size, 1}) * 1.5;
+                const auto radius = hct ? (sigma * 3 + 0.5).floor().clamp(0, 20) : roundAway(sigma * 3);
+                const auto cx = (hct ? column(points, X).floor() : roundAway(column(points, X))).view({size, 1});
+                const auto cy = (hct ? column(points, Y).floor() : roundAway(column(points, Y))).view({size, 1});
+                const auto px = cx + dx, py = cy + dy;
+                pm::Tensor valid;
+                if (hct)
+                {
+                    // A circle inside the one-pixel gradient border implies every sample is in bounds.
+                    const auto interior = cx.gt(radius).logical_and(cy.gt(radius))
+                                              .logical_and((cx + radius + 1).lt(image.size(1)))
+                                              .logical_and((cy + radius + 1).lt(image.size(0)));
+                    valid = (dx * dx + dy * dy).le(radius * radius).logical_and(interior);
+                }
+                else
+                {
+                    valid = dx.abs().le(radius).logical_and(dy.abs().le(radius))
+                              .logical_and(px.ge(1)).logical_and(py.ge(1))
+                              .logical_and(px.lt(image.size(1) - 1)).logical_and(py.lt(image.size(0) - 1));
+                }
+                const auto [gx, down] = sampleGradient(image, px, py);
+                const auto gy = hct ? -down : down;
+                const auto magnitude = (gx * gx + gy * gy).sqrt();
+                const auto angle = pm::atan2(gy, gx) + (hct ? double(3.1415927410125732F) : std::numbers::pi);
+                const auto bin =
+                    (hct ? (angle * double(5.729578F) + 0.5).floor() : roundAway(angle * (36 / (2 * std::numbers::pi))))
+                        .to(pm::kInt64)
+                        .remainder(36);
+                const auto inverse = 1 / (sigma * (sigma + sigma));
+                const auto weight = hct ? (-(dx * dx) * inverse).exp() * (-(dy * dy) * inverse).exp()
+                                        : (-(dx * dx + dy * dy) * inverse).exp();
+                histogram = pm::zeros({size, 36}, image.options());
+                histogram.scatter_add_(1, bin, pm::where(valid, weight * magnitude, 0));
             }
-            const auto [gx, down] = sampleGradient(image, px, py);
-            const auto gy = hct ? -down : down;
-            const auto magnitude = (gx * gx + gy * gy).sqrt();
-            const auto angle = pm::atan2(gy, gx) + (hct ? double(3.1415927410125732F) : std::numbers::pi);
-            const auto bin =
-                (hct ? (angle * double(5.729578F) + 0.5).floor() : roundAway(angle * (36 / (2 * std::numbers::pi))))
-                    .to(pm::kInt64)
-                    .remainder(36);
-            const auto inverse = 1 / (sigma * (sigma + sigma));
-            const auto weight = hct ? (-(dx * dx) * inverse).exp() * (-(dy * dy) * inverse).exp()
-                                    : (-(dx * dx + dy * dy) * inverse).exp();
-            auto histogram = pm::zeros({size, 36}, image.options());
-            histogram.scatter_add_(1, bin, pm::where(valid, weight * magnitude, 0));
             for (int pass = 0; pass < (hct ? 2 : 6); ++pass)
             {
                 const auto left = histogram.index_select(1, left_index), right = histogram.index_select(1, right_index);

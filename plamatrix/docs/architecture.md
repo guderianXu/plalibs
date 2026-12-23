@@ -1,5 +1,7 @@
 # PlaMatrix 代码架构文档
 
+`src/ops/convolution/image_filters.cpp` 校验输入并分发 CPU/CUDA 图像算子。两端共享对称卷积和方向投票公式。CUDA 按行、列分别启动卷积核，每个特征窗口用一个线程块计算投票，按样本顺序累加到 36 个方向桶。方向峰值筛选由上层算法完成。
+
 本文档描述内部实现；除公开 Matrix/Map/Ref/Block/Transpose/表达式、Geometry 类型和求解器外，下文设备、存储与原语均位于 `plamatrix::internal`。内部头文件随模板实现一并安装。PlaPoint 和 PlaBundle 使用独立的 [后端集成契约 v1](api/backend-contract.md)。旧类型名与旧路径不保留转发层。
 
 ---
@@ -709,3 +711,7 @@ GPU 版本使用**显式特化**（`template<>`）而非实例化，因为需要
 **尺寸限制**：SVD/QR/Eigh 的 CPU 路径在 N > 256 时自动跳过，防止宽档位 benchmark 被慢速分解主导；可用 `--size tiny --case svd,qr,eigh` 做快速专项回归。
 
 **CUDA 用时**不含数据传输时间（传输单独计时存入 `time_transfer_ms`）。
+
+`src/ops/convolution/image_descriptors.cpp` 负责多层 Laplacian 和 MLDB 的输入检查与分发。CUDA 的网格第二维对应图像层，直接写入响应体。每个描述子使用一个线程块，先并行采样，再按固定顺序累加各区域，最后按字节并行打包。
+
+`src/ops/candidates/image_keypoints.h` 共享 CPU 和 CUDA 的方向峰与三维精定位公式。极值筛选与 block_extrema3d 共享块内同值规则，只写入有效候选的线性地址。稳定压缩后再计算 Hessian 和三个偏移量，避免对整幅响应体分配九列特征记录。

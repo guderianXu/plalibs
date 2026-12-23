@@ -341,3 +341,24 @@ ctest --test-dir build --output-on-failure -R Primitives
 连续/有间隔目标均保持全量原值，失败后可复用状态缓冲继续转换。
 CTest 的 `TensorVulkanNoInt64` 在新进程中设置 PLAMATRIX_VULKAN_DISABLE_SHADER_INT64=1，
 同时检查实际设备特性已关闭，覆盖不依赖 Int64 capability 的 shader。
+
+## 二维图像算子
+
+单独包含 `<plamatrix/tensor/ops/image_filters.h>`，见[使用示例](../examples/image-filters.cpp)。输入为 CPU 或 CUDA 上的 Float32 或 Float64 二维图像，支持非连续视图。
+
+- `symmetric_filter2d(image, weights)` 先沿 X 再沿 Y 滤波，边界复制。传入 1 至 33 个有限系数，首项对应中心，后续按距离递增分别乘左右或上下像素之和。调用者负责归一化。结果与输入同形。
+- `gradient_histogram36(image, frames, multiplier, max_radius)` 接受与图像同设备、同类型的 [N,3] 数据，每行是 x、y、尺度。中心向下取整，标准差为尺度乘正系数 multiplier，圆形半径为标准差的三倍四舍五入后截到 max_radius（0 至 20）。中心差分以向上为正 Y，角度加 π 后取最近的 10° 桶并循环。输出 [N,36] 为按高斯权重累加的梯度幅值。无效点或窗口超出差分边界时对应行全零。
+
+## 多层响应和二进制描述子
+
+包含 `<plamatrix/tensor/ops/image_descriptors.h>`。两个接口支持 CPU 和 CUDA Float32，允许非连续视图，输入须在同一设备。
+
+- `laplacian_stack(images, gains)` 对 1 到 8 张同形二维图像分别计算增益乘以四倍中心值依次减去左、右、上、下像素后的差值。增益必须有限且每层一个。返回 [层数, 高, 宽]，最外圈为零。
+- `mldb498(image, frames)` 每行输入为 x、y、尺度、弧度角。按负角旋转，以 1.1 倍尺度采样，按四舍五入的尺度取差分间距。比较 5、9、16 个区域的强度和两路旋转梯度之和，按层、通道、区域对排列。返回 UInt8 [N,64]，低位优先，末尾 14 位补零。中心超界、尺度无效、梯度间距过大或角度非有限时返回零行。
+
+## 方向峰和极值精定位
+
+包含 `<plamatrix/tensor/ops/image_keypoints.h>`，支持 CPU、CUDA Float32 和非连续视图。
+
+- `orientation_peaks36(histogram)` 对 [N,36] 方向直方图执行两次环形平滑。只保留正值、严格高于左右相邻桶且达到行最大值 80% 的峰，按桶序最多保留 10 个。返回同形 Bool 掩码和 Float32 弧度角。二次插值后按 36 桶循环并减去 π，未选位置为零。
+- `hct_extrema(volume, octave)` 接受 [5,H,W] 响应体和非负组号。按 2×2×2 块选极值，保留通过三维二次拟合、曲率和边界检查的点。输出 [N,9] 按列为 x、y、尺度、方向、响应、层、组、极性、方向桶。方向和方向桶初值为零，坐标包括半像素中心偏移。

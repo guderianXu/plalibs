@@ -8,23 +8,22 @@
 
 namespace plamatch::hct_detail
 {
-    Image laplacian_response(const Image& image, float sigma, bool)
+    Image laplacian_response(const Image& image, float sigma, const ExecutionOptions& execution)
     {
         Image result;
         result.width = image.width;
         result.height = image.height;
         result.gray.assign(image.width * image.height, 0.0F);
         const float normalization = sigma * sigma;
-        for (std::ptrdiff_t row = 1; row < static_cast<std::ptrdiff_t>(image.height) - 1; ++row)
+        for (std::size_t y = 1; y + 1 < image.height; ++y)
         {
-            const std::size_t y = static_cast<std::size_t>(row);
+            detail::checkCancelled(execution);
+            const auto* row = image.gray.data() + y * image.width;
+            const auto* above = row - image.width;
+            const auto* below = row + image.width;
+            auto* dst = result.gray.data() + y * image.width;
             for (std::size_t x = 1; x + 1 < image.width; ++x)
-            {
-                const float center = image.at(x, y);
-                result.at(x, y) = (4.0F * center - image.at(x - 1, y) - image.at(x + 1, y) - image.at(x, y - 1) -
-                                   image.at(x, y + 1)) *
-                                  normalization;
-            }
+                dst[x] = (4.0F * row[x] - row[x - 1] - row[x + 1] - above[x] - below[x]) * normalization;
         }
         return result;
     }
@@ -115,115 +114,113 @@ namespace plamatch::hct_detail
         return true;
     }
 
-    std::vector<Candidate> detect_candidates(const std::vector<Octave>& pyramid, const ExecutionOptions& execution)
+    void detect_candidates(const Octave& octave, int octave_index, const HctOptions& options,
+                           std::vector<Candidate>& result)
     {
-        std::vector<Candidate> result;
-        for (std::size_t octave_index = 0; octave_index < pyramid.size(); ++octave_index)
+        const auto& execution = options.execution;
+        const int width = static_cast<int>(octave.gaussian[0].width);
+        const int height = static_cast<int>(octave.gaussian[0].height);
+        // 0x26E5470 evaluates LoG samples in 2x2x2 blocks.  The eight sample
+        // order is level, then y, then x.  The max/min index is updated only
+        // on a strict comparison, so the first sample wins an exact tie.
+        // Neighbours outside that winning sample's source block are then
+        // compared strictly.  This is observably different from testing each
+        // sample against all 26 neighbours: flat two-pixel LoG plateaus retain
+        // the first sample in the block.
+        const auto process_block_row = [&](int block_level, int block_y, std::vector<Candidate>& output)
         {
-            const Octave& octave = pyramid[octave_index];
-            const int width = static_cast<int>(octave.gaussian[0].width);
-            const int height = static_cast<int>(octave.gaussian[0].height);
-            // 0x26E5470 evaluates LoG samples in 2x2x2 blocks.  The eight sample
-            // order is level, then y, then x.  The max/min index is updated only
-            // on a strict comparison, so the first sample wins an exact tie.
-            // Neighbours outside that winning sample's source block are then
-            // compared strictly.  This is observably different from testing each
-            // sample against all 26 neighbours: flat two-pixel LoG plateaus retain
-            // the first sample in the block.
-            const auto process_block_row = [&](int block_level, int block_y, std::vector<Candidate>& output)
+            for (int block_x = 2; block_x + 2 < width; block_x += 2)
             {
-                for (int block_x = 2; block_x + 2 < width; block_x += 2)
+                struct BlockSample
                 {
-                    struct BlockSample
+                    float value;
+                    int level;
+                    int x;
+                    int y;
+                };
+                std::array<BlockSample, 8> samples{};
+                std::size_t sample_index = 0;
+                for (int level_offset = 0; level_offset < 2; ++level_offset)
+                {
+                    const int level = block_level + level_offset;
+                    const Image& image = octave.log[static_cast<std::size_t>(level)];
+                    for (int y_offset = 0; y_offset < 2; ++y_offset)
                     {
-                        float value;
-                        int level;
-                        int x;
-                        int y;
-                    };
-                    std::array<BlockSample, 8> samples{};
-                    std::size_t sample_index = 0;
-                    for (int level_offset = 0; level_offset < 2; ++level_offset)
-                    {
-                        const int level = block_level + level_offset;
-                        const Image& image = octave.log[static_cast<std::size_t>(level)];
-                        for (int y_offset = 0; y_offset < 2; ++y_offset)
+                        for (int x_offset = 0; x_offset < 2; ++x_offset)
                         {
-                            for (int x_offset = 0; x_offset < 2; ++x_offset)
-                            {
-                                const int x = block_x + x_offset;
-                                const int y = block_y + y_offset;
-                                samples[sample_index++] = {
-                                    image.at(static_cast<std::size_t>(x), static_cast<std::size_t>(y)), level, x, y};
-                            }
+                            const int x = block_x + x_offset;
+                            const int y = block_y + y_offset;
+                            samples[sample_index++] = {
+                                image.at(static_cast<std::size_t>(x), static_cast<std::size_t>(y)), level, x, y};
                         }
                     }
-
-                    std::size_t maximum_index = 0;
-                    std::size_t minimum_index = 0;
-                    for (std::size_t index = 1; index < samples.size(); ++index)
-                    {
-                        if (samples[index].value > samples[maximum_index].value)
-                            maximum_index = index;
-                        if (samples[index].value < samples[minimum_index].value)
-                            minimum_index = index;
-                    }
-
-                    const auto emit_if_extremum = [&](std::size_t index, bool maximum)
-                    {
-                        const BlockSample& sample = samples[index];
-                        if (sample.level > kIntervals || sample.x + 2 >= width || sample.y + 2 >= height)
-                            return;
-                        for (int dl = -1; dl <= 1; ++dl)
-                        {
-                            const Image& neighbor = octave.log[static_cast<std::size_t>(sample.level + dl)];
-                            for (int dy = -1; dy <= 1; ++dy)
-                            {
-                                for (int dx = -1; dx <= 1; ++dx)
-                                {
-                                    if (dl == 0 && dx == 0 && dy == 0)
-                                        continue;
-                                    const int neighbor_level = sample.level + dl;
-                                    const int neighbor_x = sample.x + dx;
-                                    const int neighbor_y = sample.y + dy;
-                                    const bool inside_source_block =
-                                        neighbor_level >= block_level && neighbor_level < block_level + 2 &&
-                                        neighbor_x >= block_x && neighbor_x < block_x + 2 && neighbor_y >= block_y &&
-                                        neighbor_y < block_y + 2;
-                                    if (inside_source_block)
-                                        continue;
-                                    const float other = neighbor.at(static_cast<std::size_t>(neighbor_x),
-                                                                    static_cast<std::size_t>(neighbor_y));
-                                    if (maximum ? sample.value <= other : sample.value >= other)
-                                        return;
-                                }
-                            }
-                        }
-                        Candidate candidate;
-                        if (!refine_extremum(octave, sample.level, sample.x, sample.y, candidate))
-                            return;
-                        candidate.octave = static_cast<int>(octave_index);
-                        output.push_back(candidate);
-                    };
-
-                    // 0x26E5A2A gates the block maximum against the configured
-                    // +response threshold and 0x26E620D gates the minimum
-                    // against its negation.  The public default captured at
-                    // 0x26E4810 is exactly +0.0, so an all-positive block must
-                    // not emit its (positive) minimum, and an all-negative
-                    // block must not emit its maximum.
-                    if (samples[maximum_index].value >= 0.0F)
-                        emit_if_extremum(maximum_index, true);
-                    if (minimum_index != maximum_index && samples[minimum_index].value <= -0.0F)
-                        emit_if_extremum(minimum_index, false);
                 }
-            };
 
-            detail::checkCancelled(execution);
-            for (int block_level = 1; block_level <= kIntervals; block_level += 2)
-                for (int block_y = 2; block_y + 2 < height; block_y += 2)
-                    process_block_row(block_level, block_y, result);
-        }
-        return result;
+                std::size_t maximum_index = 0;
+                std::size_t minimum_index = 0;
+                for (std::size_t index = 1; index < samples.size(); ++index)
+                {
+                    if (samples[index].value > samples[maximum_index].value)
+                        maximum_index = index;
+                    if (samples[index].value < samples[minimum_index].value)
+                        minimum_index = index;
+                }
+
+                const auto emit_if_extremum = [&](std::size_t index, bool maximum)
+                {
+                    const BlockSample& sample = samples[index];
+                    if (sample.level > kIntervals || sample.x + 2 >= width || sample.y + 2 >= height)
+                        return;
+                    for (int dl = -1; dl <= 1; ++dl)
+                    {
+                        const Image& neighbor = octave.log[static_cast<std::size_t>(sample.level + dl)];
+                        for (int dy = -1; dy <= 1; ++dy)
+                        {
+                            for (int dx = -1; dx <= 1; ++dx)
+                            {
+                                if (dl == 0 && dx == 0 && dy == 0)
+                                    continue;
+                                const int neighbor_level = sample.level + dl;
+                                const int neighbor_x = sample.x + dx;
+                                const int neighbor_y = sample.y + dy;
+                                const bool inside_source_block =
+                                    neighbor_level >= block_level && neighbor_level < block_level + 2 &&
+                                    neighbor_x >= block_x && neighbor_x < block_x + 2 && neighbor_y >= block_y &&
+                                    neighbor_y < block_y + 2;
+                                if (inside_source_block)
+                                    continue;
+                                const float other = neighbor.at(static_cast<std::size_t>(neighbor_x),
+                                                                static_cast<std::size_t>(neighbor_y));
+                                if (maximum ? sample.value <= other : sample.value >= other)
+                                    return;
+                            }
+                        }
+                    }
+                    Candidate candidate;
+                    if (!refine_extremum(octave, sample.level, sample.x, sample.y, candidate))
+                        return;
+                    if (candidate.response < options.contrastThreshold)
+                        return;
+                    candidate.octave = octave_index;
+                    output.push_back(candidate);
+                };
+
+                // 0x26E5A2A gates the block maximum against the configured
+                // +response threshold and 0x26E620D gates the minimum
+                // against its negation.  The public default captured at
+                // 0x26E4810 is exactly +0.0, so an all-positive block must
+                // not emit its (positive) minimum, and an all-negative
+                // block must not emit its maximum.
+                if (samples[maximum_index].value >= 0.0F)
+                    emit_if_extremum(maximum_index, true);
+                if (minimum_index != maximum_index && samples[minimum_index].value <= -0.0F)
+                    emit_if_extremum(minimum_index, false);
+            }
+        };
+
+        detail::checkCancelled(execution);
+        for (int block_level = 1; block_level <= kIntervals; block_level += 2)
+            for (int block_y = 2; block_y + 2 < height; block_y += 2)
+                process_block_row(block_level, block_y, result);
     }
 } // namespace plamatch::hct_detail

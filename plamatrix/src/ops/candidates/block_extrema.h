@@ -37,7 +37,7 @@ namespace plamatrix::internal::candidates
     }
 
     template <class T>
-    PM_TILE_HD void evaluateTile(const T* data, TileGrid grid, Index tile, Index* coords, bool* flags)
+    PM_TILE_HD void tileWinners(const T* data, TileGrid grid, Index tile, Index* coords, bool* flags)
     {
         const Index x = grid.border + 2 * (tile % grid.cols);
         const Index y = grid.border + 2 * ((tile / grid.cols) % grid.rows);
@@ -58,13 +58,19 @@ namespace plamatrix::internal::candidates
         }
         for (int sign = 0; sign < 2; ++sign)
         {
-            const Index row = 2 * tile + sign;
+            const Index row = sign;
             const int winner = sign ? lo : hi;
             flags[row] = (!sign || lo != hi) && isolated(data, grid, z, y, x, winner, sign ? low : high, !sign);
             coords[3 * row] = z + (winner >> 2);
             coords[3 * row + 1] = y + ((winner >> 1) & 1);
             coords[3 * row + 2] = x + (winner & 1);
         }
+    }
+
+    template <class T>
+    PM_TILE_HD void evaluateTile(const T* data, TileGrid grid, Index tile, Index* coords, bool* flags)
+    {
+        tileWinners(data, grid, tile, coords + 6 * tile, flags + 2 * tile);
     }
 
 #ifdef PLAMATRIX_WITH_CUDA

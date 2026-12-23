@@ -1,5 +1,7 @@
 # PlaMatrix
 
+CPU 和 CUDA 的二维对称滤波、梯度方向统计、[多层 Laplacian 和 MLDB](docs/api/tensor-primitives.md#多层响应和二进制描述子)见 [Tensor 图像算子](docs/api/tensor-primitives.md#二维图像算子)。另见[方向峰和极值精定位](docs/api/tensor-primitives.md#方向峰和极值精定位)。
+
 PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++17 矩阵库。它提供 Eigen 风格的
 `Matrix`/`Vector` 密集矩阵 API，可按运算、标量类型与数据位置自动选择 CPU/CUDA/Vulkan/OpenCL；
 提供专用的 CSR Jacobi-PCG 路径。项目最初服务于

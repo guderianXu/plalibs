@@ -6,6 +6,7 @@
 
 #include "internal.h"
 #include "selector.h"
+#include "../compute/tensor_timing.h"
 #if defined(PLAMATCH_HAS_PLAMATRIX)
 #include "../compute/tensor_features.h"
 #endif
@@ -60,14 +61,18 @@ namespace plamatch
 
     namespace
     {
-        std::vector<hct_detail::Octave> buildPyramid(const GrayImage& image, const HctOptions& options)
+        std::vector<hct_detail::Octave> buildPyramid(const GrayImage& image, const HctOptions& options,
+                                                    std::vector<hct_detail::Candidate>& candidates)
         {
             using namespace hct_detail;
+            using tensor_detail::Stage;
+            tensor_detail::StageTimer timer(Stage::Pyramid);
             GrayImage base =
                 options.downscale == 0 ? detail::upsampleHighest(image) : detail::decimate(image, options.downscale);
             const float inherited_sigma = options.downscale == 0 ? 1.0F : 0.5F;
+            std::vector<float> scratch;
             base = detail::gaussianBlur(
-                base, std::sqrt(double(kSigma0) * kSigma0 - inherited_sigma * inherited_sigma), options.execution);
+                base, std::sqrt(double(kSigma0) * kSigma0 - inherited_sigma * inherited_sigma), options.execution, &scratch);
             std::array<float, kGaussianLevels> sigmas{};
             sigmas[0] = kSigma0;
             for (int level = 1; level < kGaussianLevels; ++level)
@@ -84,13 +89,25 @@ namespace plamatch
                 {
                     const float sigma = sigmas[level], previous = sigmas[level - 1];
                     octave.gaussian[level] = detail::gaussianBlur(
-                        octave.gaussian[level - 1], std::sqrt(sigma * sigma - previous * previous), options.execution);
+                        octave.gaussian[level - 1], std::sqrt(sigma * sigma - previous * previous), options.execution, &scratch);
                 }
+                timer.next(Stage::Laplacian);
                 for (int level = 0; level < kGaussianLevels; ++level)
                 {
-                    octave.log[level] = laplacian_response(octave.gaussian[level], sigmas[level]);
+                    octave.log[level] = laplacian_response(octave.gaussian[level], sigmas[level], options.execution);
                 }
-                base = detail::decimate(octave.gaussian[3], 2);
+                timer.next(Stage::Seeds);
+                detect_candidates(octave, index, options, candidates);
+                timer.next(Stage::Pyramid);
+                // Later stages sample only the three interior Gaussian levels.
+                octave.log = {};
+                octave.gaussian.front() = {};
+                octave.gaussian.back() = {};
+                const auto& next = octave.gaussian[kIntervals];
+                if (index + 1 < kOctaves && next.width >= 63 && next.height >= 63)
+                    base = detail::decimate(next, 2);
+                else
+                    base = {};
                 pyramid.push_back(std::move(octave));
             }
             return pyramid;
@@ -99,6 +116,8 @@ namespace plamatch
 
     void hct_detail::validateExtraction(std::size_t width, std::size_t height, const HctOptions& options)
     {
+        if (!std::isfinite(options.contrastThreshold) || options.contrastThreshold < 0)
+            throw std::invalid_argument("HCT contrastThreshold must be finite and nonnegative");
         if (width < 32 || height < 32 ||
             (options.downscale != 0 && options.downscale != 1 && options.downscale != 2 && options.downscale != 4 &&
              options.downscale != 8) ||
@@ -130,8 +149,10 @@ namespace plamatch
             throw std::runtime_error("PlaMatrix integration was not built: enable PLAMATCH_WITH_PLAMATRIX");
 #endif
         }
-        const auto pyramid = buildPyramid(image, options);
-        auto candidates = detect_candidates(pyramid, options.execution);
+        std::vector<Candidate> candidates;
+        const auto pyramid = buildPyramid(image, options, candidates);
+        using tensor_detail::Stage;
+        tensor_detail::StageTimer timer(Stage::Selection);
         const float source_scale = options.downscale == 0 ? 0.5F : static_cast<float>(options.downscale);
         const auto candidate_geometry = [source_scale](const Candidate& point)
         {
@@ -151,6 +172,7 @@ namespace plamatch
             });
         }
         candidates = spatial_select_exact(candidates, limit, 0, image.width, image.height, candidate_geometry);
+        timer.next(Stage::Orient);
         std::vector<Row> rows;
         for (std::size_t i = 0; i < candidates.size(); ++i)
         {
@@ -170,15 +192,18 @@ namespace plamatch
                 row.level = candidate.level;
                 row.laplacian_sign = candidate.laplacian_sign;
                 row.detector_id = i;
-                row.descriptor = make_mldb_descriptor(level, candidate.x, candidate.y, candidate.scale, -angle);
                 rows.push_back(row);
             }
         }
+        timer.next(Stage::Selection);
         const auto geometry = [](const Row& row)
         { return std::array<float, 4>{row.x, row.y, row.scale, row.response}; };
         rows = spatial_select_exact(rows, limit, 0, image.width, image.height, geometry);
         std::stable_partition(rows.begin(), rows.end(), [](const Row& row) { return row.laplacian_sign < 0; });
+        timer.next(Stage::Describe);
         HctFeatures result{image.width, image.height, {}, {}};
+        result.keypoints.reserve(rows.size());
+        result.descriptors.reserve(rows.size());
         std::map<std::size_t, std::size_t> canonical;
         for (const auto& row : rows)
         {
@@ -191,7 +216,12 @@ namespace plamatch
                                         row.detector_id,
                                         entry->second,
                                         row.laplacian_sign});
-            result.descriptors.push_back(row.descriptor);
+            detail::checkCancelled(options.execution);
+            // Preserve the original octave coordinates without a round trip through image space.
+            const auto& point = candidates[row.detector_id];
+            const auto& level = pyramid[point.octave].gaussian[point.level];
+            result.descriptors.push_back(
+                make_mldb_descriptor(level, point.x, point.y, point.scale, -row.orientation));
         }
         result.validate();
         return result;

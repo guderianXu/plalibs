@@ -10,6 +10,7 @@
 
 #include <plamatch/hct.h>
 #include <plamatch/sift.h>
+#include "../src/image_ops.h"
 
 namespace
 {
@@ -248,6 +249,24 @@ namespace
         require(plamatch::extractHct(flat).keypoints.empty(), "constant HCT image");
     }
 
+    void hctBlurAgreement()
+    {
+        std::vector<float> scratch;
+        std::mt19937 random(513);
+        for (std::size_t width : {129, 32, 7, 63})
+        {
+            plamatch::GrayImage image{width, 35, std::vector<float>(width * 35)};
+            for (auto& value : image.gray)
+                value = float(random() % 1024) / 1024;
+            for (double sigma : {1.25, 1.6, 2.45})
+            {
+                const auto reference = plamatch::detail::gaussianBlur(image, sigma);
+                const auto batched = plamatch::detail::gaussianBlur(image, sigma, {}, &scratch);
+                require(batched.gray == reference.gray, "HCT Gaussian border or summation order changed");
+            }
+        }
+    }
+
     void maskedQuota(plamatch::Execution mode)
     {
         const auto image = scene();
@@ -261,6 +280,24 @@ namespace
         require(features.keypoints.size() == 24, "masked-out HCT candidates must not consume quota");
         for (const auto& point : features.keypoints)
             require(point.x < 64, "HCT center outside mask");
+        options.maxKeypoints = 0;
+        const auto all = plamatch::extractHct(image, options);
+        require(!all.keypoints.empty(), "nonempty contrast fixture");
+        const auto strongest = std::max_element(all.keypoints.begin(), all.keypoints.end(),
+            [](const auto& a, const auto& b) { return a.response < b.response; });
+        options.contrastThreshold = static_cast<float>(strongest->response);
+        const auto filtered = plamatch::extractHct(image, options);
+        require(!filtered.keypoints.empty() && filtered.keypoints.size() < all.keypoints.size(),
+                "inclusive HCT response threshold");
+        for (const auto& p : filtered.keypoints)
+            require(p.response >= options.contrastThreshold, "weak HCT response passed threshold");
+        options.contrastThreshold = 100;
+        require(plamatch::extractHct(image, options).keypoints.empty(), "reject all HCT responses");
+        for (float invalid : {-1.0F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+        {
+            options.contrastThreshold = invalid;
+            mustThrow([&] { plamatch::extractHct(image, options); });
+        }
     }
 
     void matchIdentity(plamatch::Execution mode)
@@ -456,6 +493,7 @@ int main()
     try
     {
         imageValidation();
+        hctBlurAgreement();
         maskedQuota(plamatch::Execution::Cpu);
         matchIdentity(plamatch::Execution::Cpu);
 #if defined(PLAMATCH_TEST_PLAMATRIX)

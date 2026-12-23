@@ -139,6 +139,14 @@ def end_to_end(cli: Path, root: Path) -> None:
         assert 15 <= len(inliers) <= len(rows)
         assert all(0 <= float(r["ratio"]) < 0.8 and int(r["first_descriptor"]) >= 0 for r in inliers)
         assert len({(r["first_detector"], r["second_detector"]) for r in inliers}) == len(inliers)
+        if algorithm == "hct":
+            filtered = subprocess.run([str(cli), algorithm, str(a), str(b), str(output),
+                                       "--hct-contrast", "100"], capture_output=True)
+            assert filtered.returncode == 0 and b"features=0,0" in filtered.stdout, filtered.stderr
+            for bad in ("-1", "nan", "0.04xyz"):
+                invalid = subprocess.run([str(cli), algorithm, str(a), str(b), str(output),
+                                          "--hct-contrast", bad], capture_output=True)
+                assert invalid.returncode != 0
         if algorithm == "sift":
             indexed = subprocess.run([str(cli), algorithm, str(a), str(b), str(output),
                                       "--sift-checks", "32"], capture_output=True)

@@ -52,6 +52,17 @@ namespace
             }
         }
         const auto actual = td::describeHct(input, points, {}).cpu();
+        // Cross both the legacy 128-row boundary and the larger CUDA batch, with a singleton tail.
+        std::vector<float> repeated;
+        for (int i = 0; i < 1025; ++i)
+            repeated.insert(repeated.end(), p.begin() + (i % 3) * td::Columns, p.begin() + (i % 3 + 1) * td::Columns);
+        const auto many = pm::from_blob(repeated.data(), {1025, td::Columns},
+                                        pm::TensorOptions().device(pm::kCPU)).to(device);
+        const auto result = td::describeHct(input, many, {}).cpu();
+        for (int i = 0; i < 1025; ++i)
+            require(std::memcmp(result.data_ptr<std::uint8_t>() + i * 64,
+                                actual.data_ptr<std::uint8_t>() + (i % 3) * 64, 64) == 0,
+                    "MLDB batch boundary changed descriptor bytes");
         for (std::size_t row = 0; row < 3; ++row)
         {
             const auto* frame = p.data() + row * td::Columns;
@@ -77,7 +88,8 @@ namespace
         for (int level = 1; level <= 3; ++level)
         {
             std::vector<float> data;
-            for (int row = 0; row < 137; ++row)
+            constexpr int count = 1025;
+            for (int row = 0; row < count; ++row)
             {
                 const float offset = float(row % 9 - 4) / 4;
                 const auto scale = static_cast<float>(std::exp((level + offset) * std::log(2.0) / 3) * 1.6);
@@ -85,8 +97,8 @@ namespace
                             {float(5 + row % 80), float(6 + row * 7 % 77), scale, 0, 1, float(level), 0, 1, 0});
             }
             const auto points =
-                pm::from_blob(data.data(), {137, td::Columns}, pm::TensorOptions().device(pm::kCPU)).to(device);
-            const td::DeviceFeatures candidates{points, td::indices(137, points), {}};
+                pm::from_blob(data.data(), {count, td::Columns}, pm::TensorOptions().device(pm::kCPU)).to(device);
+            const td::DeviceFeatures candidates{points, td::indices(count, points), {}};
             const int radius = static_cast<int>(std::ceil(4.5 * double(1.6F) * std::exp2((level + 1.0) / 3) + 0.5));
             const auto full = td::orient(input, candidates, true, {});
             const auto trimmed = td::orient(input, candidates, true, {}, radius);

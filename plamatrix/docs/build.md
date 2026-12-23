@@ -1,5 +1,7 @@
 # 编译指南
 
+图像算子随 CPU 库构建，开启 CUDA 后同时编译设备实现。可构建 `plamatrix_tensor_tests` 并用 `--gtest_filter=ImageFilters.*` 验证。CUDA 图像算子单独使用 `--fmad=false`，确保乘法先舍入再累加。
+
 本文档假设你有一台全新的 Linux 电脑，从零开始搭建编译环境。
 
 ## 1. 系统要求
@@ -595,3 +597,7 @@ ctest --test-dir placv/tmp/tasks/tensor/interop -V
 分别恢复分配后立即等待和按原始容量分配。两个开关可单独使用，须在进程第一次创建 Tensor 池前设置。
 默认路径可运行 `plamatrix_tensor_tests --gtest_filter="*TensorBatch*:*BlockExtrema*:*TensorCudaCache*"`。
 关闭 CUDA 的构建仍可运行 CPU 批量图和按块极值测试。
+
+运行 `plamatrix_tensor_tests --gtest_filter=ImageDescriptors.*` 可验证多层响应的边界、增益和 MLDB 位序。设备代码与图像滤波共用关闭乘加融合的编译设置。
+
+运行 `plamatrix_tensor_tests --gtest_filter=ImageKeypoints.*` 可验证环形方向峰和三维二次曲面的极值精定位。CUDA 实现单独关闭乘加融合，保留与分步 Tensor 计算一致的舍入顺序。

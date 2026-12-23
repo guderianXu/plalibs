@@ -63,6 +63,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/ordered_reduction_test.cpp
     unit/tensor/batch_test.cpp
     unit/tensor/block_extrema_test.cpp
+    unit/tensor/image_filters_test.cpp
     unit/tensor/cuda_scatter_test.cpp
     unit/tensor/cuda_cast_test.cpp
     unit/tensor/cuda_scalar_test.cpp

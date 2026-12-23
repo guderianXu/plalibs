@@ -31,7 +31,6 @@ namespace plamatch::hct_detail
         float x = 0, y = 0, scale = 1, response = 0, orientation = 0;
         int octave = 0, level = 0, laplacian_sign = 1;
         std::size_t detector_id = 0;
-        Descriptor descriptor{};
     };
 
     struct Octave
@@ -40,8 +39,8 @@ namespace plamatch::hct_detail
         std::array<Image, kGaussianLevels> log;
     };
 
-    Image laplacian_response(const Image& image, float sigma, bool parallel_rows = false);
-    std::vector<Candidate> detect_candidates(const std::vector<Octave>& pyramid, const ExecutionOptions& execution);
+    Image laplacian_response(const Image& image, float sigma, const ExecutionOptions& execution);
+    void detect_candidates(const Octave& octave, int index, const HctOptions& options, std::vector<Candidate>& result);
     std::vector<float> orientation_peaks(const Image& image, float x, float y, float scale);
     Descriptor make_mldb_descriptor(const Image& image, float x, float y, float scale, float orientation);
 } // namespace plamatch::hct_detail

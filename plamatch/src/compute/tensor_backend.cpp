@@ -9,6 +9,11 @@
 #include "tensor_transfer.h"
 #include "tensor_constants.h"
 
+#if __has_include(<plamatrix/tensor/ops/image_filters.h>)
+#include <plamatrix/tensor/ops/image_filters.h>
+#define PLAMATCH_HAS_IMAGE_FILTERS
+#endif
+
 namespace plamatch::tensor_detail
 {
     pm::Device resolveDevice(const ExecutionOptions& execution)
@@ -105,6 +110,14 @@ namespace plamatch::tensor_detail
         {
             value = static_cast<float>(value / sum);
         }
+#ifdef PLAMATCH_HAS_IMAGE_FILTERS
+        if (!batch_small_images && image.is_cuda() && image.dtype() == pm::kFloat32 &&
+            radius <= 32 && tile_sample_budget == 0)
+        {
+            detail::checkCancelled(execution);
+            return pm::symmetric_filter2d(image, std::vector<double>(kernel.begin(), kernel.end()));
+        }
+#endif
         // HCT requires center-first, increasing-radius accumulation.
         // SIFT permits the small Float32 rounding differences of a parallel sum.
         const bool batched = batch_small_images && image.device().type() == pm::kCUDA &&

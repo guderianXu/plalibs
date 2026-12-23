@@ -7,7 +7,8 @@
 
 namespace plamatch::detail
 {
-    GrayImage gaussianBlur(const GrayImage& image, double sigma, const ExecutionOptions& execution)
+    GrayImage gaussianBlur(const GrayImage& image, double sigma, const ExecutionOptions& execution,
+                           std::vector<float>* scratch)
     {
         if (!std::isfinite(sigma) || sigma <= 0 || sigma > 100)
         {
@@ -25,6 +26,43 @@ namespace plamatch::detail
         for (float& value : kernel)
         {
             value = static_cast<float>(value / sum);
+        }
+        if (scratch)
+        {
+            // Traverse contiguous rows for each kernel tap. Keep the scalar summation order per pixel.
+            const auto w = image.width, h = image.height, r = std::size_t(radius);
+            scratch->resize(image.gray.size() + w + 2 * r);
+            auto* temp = scratch->data();
+            auto* padded = temp + image.gray.size();
+            const auto accumulate = [w](float* dst, const float* left, const float* right, float weight)
+            {
+                for (std::size_t x = 0; x < w; ++x)
+                    dst[x] += (left[x] + right[x]) * weight;
+            };
+            for (std::size_t y = 0; y < h; ++y)
+            {
+                checkCancelled(execution);
+                const auto* src = image.gray.data() + y * w;
+                std::fill_n(padded, r, src[0]);
+                std::copy_n(src, w, padded + r);
+                std::fill_n(padded + r + w, r, src[w - 1]);
+                auto* dst = temp + y * w;
+                for (std::size_t x = 0; x < w; ++x)
+                    dst[x] = kernel[0] * src[x];
+                for (std::size_t k = 1; k <= r; ++k)
+                    accumulate(dst, padded + r - k, padded + r + k, kernel[k]);
+            }
+            GrayImage blurred{w, h, std::vector<float>(image.gray.size())};
+            for (std::size_t y = 0; y < h; ++y)
+            {
+                checkCancelled(execution);
+                auto* dst = blurred.gray.data() + y * w;
+                for (std::size_t x = 0; x < w; ++x)
+                    dst[x] = kernel[0] * temp[y * w + x];
+                for (std::size_t k = 1; k <= r; ++k)
+                    accumulate(dst, temp + (y < k ? 0 : y - k) * w, temp + std::min(h - 1, y + k) * w, kernel[k]);
+            }
+            return blurred;
         }
         GrayImage temp{image.width, image.height, std::vector<float>(image.gray.size())};
         GrayImage result = temp;

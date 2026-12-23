@@ -8,9 +8,11 @@ namespace plamatch::tensor_detail
 {
     // Optional per-thread wall clock for the standalone resident pipeline benchmark.
     // No device synchronization or clock reads when the observer is absent.
-    enum class Stage { Pyramid, Seeds, Refine, Orient, Describe, Search, Local, Count };
+    enum class Stage { Pyramid, Seeds, Refine, Orient, Describe, Search, Local, Laplacian, Selection, Count };
     using StageTimes = std::array<double, static_cast<std::size_t>(Stage::Count)>;
     inline thread_local StageTimes* stageTimes = nullptr;
+
+    inline thread_local bool synchronizeStages = false;
 
     class StageTimer
     {
