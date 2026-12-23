@@ -88,6 +88,8 @@ namespace placamera
                                                  calibration.p3,
                                                  calibration.p4}};
             complete_calibration_valid =
+                calibration.direction == DistortionDirection::IdealToObserved && calibration.axes == FrameAxisCorrection{} &&
+                !calibration.fixedDirection && calibration.affineX == 0.0 && calibration.affineY == 0.0 &&
                 std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); }) &&
                 calibration.f > 0.0 && calibration.f + calibration.b1 > 0.0;
             if (calibration.principalPointDecomposition)

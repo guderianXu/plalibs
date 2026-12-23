@@ -309,6 +309,19 @@ namespace placamera::state_detail
             {"projection_model", frameProjectionModelName(frame->projectionModel())},
             {"sensor_mount", sensorMount(frame->sensorMount())},
             {"principal_point_decomposition", principalPointDecomposition(frame->principalPointDecomposition())}};
+        if (frame->parameterSchemaVersion() >= FramePinholeDefinition::DirectedBrownParameterSchemaVersion)
+        {
+            parameters["brown_mapping"] = Json{
+                {"direction", distortion.direction == DistortionDirection::ObservedToIdeal
+                                  ? "observed_to_ideal" : "ideal_to_observed"},
+                {"affine_x", distortion.affineX}, {"affine_y", distortion.affineY},
+                {"axis_factor", finiteArray(intrinsics.axes.lower)}};
+            if (distortion.fixedDirection)
+            {
+                parameters["brown_mapping"]["phi_radians"] = distortion.fixedDirection->phiRadians;
+                parameters["brown_mapping"]["plane_aspect"] = distortion.fixedDirection->aspect;
+            }
+        }
         if (frame->parameterSchemaVersion() == FramePinholeDefinition::WideAngleParameterSchemaVersion)
         {
             const auto& shape = intrinsics.projection;
@@ -345,7 +358,7 @@ namespace placamera::state_detail
     Result<CameraModelFactory::DefinitionPointer> createFrameDefinition(const CameraDefinitionState& state)
     {
         const int schema = state.parameters.schemaVersion;
-        if (schema < 1 || schema > FramePinholeDefinition::WideAngleParameterSchemaVersion)
+        if (schema < 1 || schema > FramePinholeDefinition::FixedDirectionParameterSchemaVersion)
         {
             return Result<CameraModelFactory::DefinitionPointer>::failure(
                 CameraErrorCode::InvalidModelState, "unsupported central-camera parameter schema");
@@ -361,6 +374,8 @@ namespace placamera::state_detail
             return Result<CameraModelFactory::DefinitionPointer>::failure(parsed.error());
         }
         const Json& root = parsed.value();
+        const bool fixed = schema == FramePinholeDefinition::FixedDirectionParameterSchemaVersion;
+        const bool directed = fixed || schema == FramePinholeDefinition::DirectedBrownParameterSchemaVersion;
         const bool projection_schema = schema >= 3;
         const bool principal_schema = schema >= 4;
         const bool projection_parameters_schema = schema == FramePinholeDefinition::WideAngleParameterSchemaVersion;
@@ -373,10 +388,11 @@ namespace placamera::state_detail
                                  "depth_axis_flipped",
                                  "projection_model",
                                  "sensor_mount"},
-                                {"principal_point_decomposition", "projection_parameters"})
+                                {"principal_point_decomposition", "projection_parameters", "brown_mapping"})
                 : hasObjectKeys(root, {"intrinsics", "distortion", "pixel_convention", "depth_axis_flipped"});
         if (!valid_root || !root.at("intrinsics").is_object() || !root.at("distortion").is_object() ||
             (projection_schema && !root.at("sensor_mount").is_object()) ||
+            root.contains("brown_mapping") != directed ||
             root.contains("principal_point_decomposition") != principal_schema ||
             root.contains("projection_parameters") != projection_parameters_schema)
         {
@@ -452,6 +468,34 @@ namespace placamera::state_detail
                 CameraErrorCode::InvalidModelState, "extended central-camera parameter values are invalid");
         }
 
+        if (directed)
+        {
+            const auto& mapping = root.at("brown_mapping");
+            std::string direction;
+            if (!hasObjectKeys(mapping, {"direction", "affine_x", "affine_y", "axis_factor"},
+                               {"phi_radians", "plane_aspect"}) ||
+                mapping.contains("phi_radians") != fixed || mapping.contains("plane_aspect") != fixed ||
+                !readFiniteArray(mapping.at("axis_factor"), &intrinsics.axes.lower) ||
+                !readString(mapping, "direction", &direction) ||
+                (direction != "observed_to_ideal" && direction != "ideal_to_observed") ||
+                !readFinite(mapping, "affine_x", &distortion.affineX) ||
+                !readFinite(mapping, "affine_y", &distortion.affineY))
+            {
+                return Result<CameraModelFactory::DefinitionPointer>::failure(
+                    CameraErrorCode::InvalidModelState, "invalid directed Brown calibration");
+            }
+            if (fixed)
+            {
+                auto& lens = distortion.fixedDirection.emplace();
+                if (!readFinite(mapping, "phi_radians", &lens.phiRadians) ||
+                    !readFinite(mapping, "plane_aspect", &lens.aspect))
+                    return Result<CameraModelFactory::DefinitionPointer>::failure(
+                        CameraErrorCode::InvalidModelState, "invalid fixed-direction Brown calibration");
+            }
+            distortion.direction = direction == "observed_to_ideal" ? DistortionDirection::ObservedToIdeal
+                                                                     : DistortionDirection::IdealToObserved;
+        }
+
         FrameProjectionModel projection_model = FrameProjectionModel::Perspective;
         SensorMountState sensor_mount;
         if (projection_schema && (!readProjectionModel(root, &projection_model) ||
@@ -496,7 +540,9 @@ namespace placamera::state_detail
                                                                projection_model,
                                                                sensor_mount);
         if ((frame_definition->parameterSchemaVersion() == FramePinholeDefinition::WideAngleParameterSchemaVersion) !=
-            projection_parameters_schema)
+                projection_parameters_schema ||
+            (frame_definition->parameterSchemaVersion() >= FramePinholeDefinition::DirectedBrownParameterSchemaVersion) !=
+                directed)
         {
             return Result<CameraModelFactory::DefinitionPointer>::failure(
                 CameraErrorCode::InvalidModelState, "central-camera parameter schema does not match its projection");

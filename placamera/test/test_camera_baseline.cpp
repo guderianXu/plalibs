@@ -1,4 +1,4 @@
-#include <gtest/gtest.h>
+#include <platest/platest.hpp>
 
 #include <array>
 #include <string>
@@ -32,67 +32,67 @@ namespace placamera
 
     } // namespace
 
-    TEST(CameraBaselineTest, CalculatesPhysicalCameraCenterDistance)
+    PT_TEST(CameraBaselineTest, CalculatesPhysicalCameraCenterDistance)
     {
         const auto first = makeCamera({{0.0, 0.0, 0.0}});
         const auto second = makeCamera({{3.0, 4.0, 0.0}});
 
         const placamera::CameraBaseline baseline = placamera::CameraBaseline::evaluate(first, second);
-        EXPECT_TRUE(baseline.isValid());
-        EXPECT_DOUBLE_EQ(baseline.length(), 5.0);
-        EXPECT_FALSE(baseline.hasPointGeometry());
-        EXPECT_FALSE(baseline.triangulationAngleDeg().has_value());
+        PT_EXPECT_TRUE(baseline.isValid());
+        PT_EXPECT_DOUBLE_EQ(baseline.length(), 5.0);
+        PT_EXPECT_FALSE(baseline.hasPointGeometry());
+        PT_EXPECT_FALSE(baseline.triangulationAngleDeg().has_value());
     }
 
-    TEST(CameraBaselineTest, CalculatesPointGeometryAndDepthToBaselineRatio)
+    PT_TEST(CameraBaselineTest, CalculatesPointGeometryAndDepthToBaselineRatio)
     {
         const auto first = makeCamera({{0.0, 0.0, 0.0}});
         const auto second = makeCamera({{1.0, 0.0, 0.0}});
 
         const placamera::CameraBaseline baseline =
             placamera::CameraBaseline::evaluate(first, second, {{0.0, 0.0, 10.0}});
-        ASSERT_TRUE(baseline.isValid());
-        ASSERT_TRUE(baseline.hasPointGeometry());
-        ASSERT_TRUE(baseline.triangulationAngleDeg().has_value());
-        ASSERT_TRUE(baseline.meanDepthToBaselineRatio().has_value());
-        EXPECT_NEAR(*baseline.triangulationAngleDeg(), 5.7105931375, 1e-8);
-        EXPECT_TRUE(baseline.isPointInFrontOfBothCameras());
-        EXPECT_NEAR(*baseline.meanDepthToBaselineRatio(), 10.0, 1e-12);
+        PT_ASSERT_TRUE(baseline.isValid());
+        PT_ASSERT_TRUE(baseline.hasPointGeometry());
+        PT_ASSERT_TRUE(baseline.triangulationAngleDeg().has_value());
+        PT_ASSERT_TRUE(baseline.meanDepthToBaselineRatio().has_value());
+        PT_EXPECT_NEAR(*baseline.triangulationAngleDeg(), 5.7105931375, 1e-8);
+        PT_EXPECT_TRUE(baseline.isPointInFrontOfBothCameras());
+        PT_EXPECT_NEAR(*baseline.meanDepthToBaselineRatio(), 10.0, 1e-12);
     }
 
-    TEST(CameraBaselineTest, RespectsFlippedPhysicalDepthAxis)
+    PT_TEST(CameraBaselineTest, RespectsFlippedPhysicalDepthAxis)
     {
         const auto first = makeCamera({{0.0, 0.0, 0.0}}, true);
         const auto second = makeCamera({{1.0, 0.0, 0.0}}, true);
 
         const placamera::CameraBaseline baseline =
             placamera::CameraBaseline::evaluate(first, second, {{0.0, 0.0, -10.0}});
-        EXPECT_TRUE(baseline.isPointInFrontOfBothCameras());
-        ASSERT_TRUE(baseline.meanDepthToBaselineRatio().has_value());
-        EXPECT_NEAR(*baseline.meanDepthToBaselineRatio(), 10.0, 1e-12);
+        PT_EXPECT_TRUE(baseline.isPointInFrontOfBothCameras());
+        PT_ASSERT_TRUE(baseline.meanDepthToBaselineRatio().has_value());
+        PT_EXPECT_NEAR(*baseline.meanDepthToBaselineRatio(), 10.0, 1e-12);
     }
 
-    TEST(CameraBaselineTest, RejectsCoincidentCameraCenters)
+    PT_TEST(CameraBaselineTest, RejectsCoincidentCameraCenters)
     {
         const auto first = makeCamera({{1.0, 2.0, 3.0}});
         const auto second = makeCamera({{1.0, 2.0, 3.0}});
 
         const placamera::CameraBaseline baseline =
             placamera::CameraBaseline::evaluate(first, second, {{1.0, 2.0, 10.0}});
-        EXPECT_FALSE(baseline.isValid());
-        EXPECT_DOUBLE_EQ(baseline.length(), 0.0);
-        EXPECT_FALSE(baseline.hasPointGeometry());
+        PT_EXPECT_FALSE(baseline.isValid());
+        PT_EXPECT_DOUBLE_EQ(baseline.length(), 0.0);
+        PT_EXPECT_FALSE(baseline.hasPointGeometry());
     }
 
-    TEST(CameraBaselineTest, RejectsDifferentCoordinateFrames)
+    PT_TEST(CameraBaselineTest, RejectsDifferentCoordinateFrames)
     {
         const auto first = makeCamera({{0.0, 0.0, 0.0}}, false, "baseline-world");
         const auto second = makeCamera({{1.0, 0.0, 0.0}}, false, "another-world");
 
         const placamera::CameraBaseline baseline =
             placamera::CameraBaseline::evaluate(first, second, {{0.0, 0.0, 10.0}});
-        EXPECT_FALSE(baseline.isValid());
-        EXPECT_FALSE(baseline.hasPointGeometry());
+        PT_EXPECT_FALSE(baseline.isValid());
+        PT_EXPECT_FALSE(baseline.hasPointGeometry());
     }
 
 } // namespace placamera

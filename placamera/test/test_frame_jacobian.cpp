@@ -1,7 +1,7 @@
 #include <placamera/frame_camera.h>
 #include <placamera/frame_numeric_state.h>
 
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 
 #include <array>
 #include <cstddef>
@@ -80,46 +80,46 @@ namespace
     void checkProjectionColumn(double sample, double line, const EvaluationResult<Projection>& plus,
                                const EvaluationResult<Projection>& minus)
     {
-        ASSERT_TRUE(plus) << plus.message();
-        ASSERT_TRUE(minus) << minus.message();
+        PLACAMERA_ASSERT_OK(plus);
+        PLACAMERA_ASSERT_OK(minus);
         const auto& high = plus.value().image;
         const auto& low = minus.value().image;
-        EXPECT_NEAR(sample, (high.sample - low.sample) / (2.0 * ProjectionStep), 3.0e-6);
-        EXPECT_NEAR(line, (high.line - low.line) / (2.0 * ProjectionStep), 3.0e-6);
+        PT_EXPECT_NEAR(sample, (high.sample - low.sample) / (2.0 * ProjectionStep), 3.0e-6);
+        PT_EXPECT_NEAR(line, (high.line - low.line) / (2.0 * ProjectionStep), 3.0e-6);
     }
 
     void checkProjectionJacobian(const FramePinholeModel& camera, Vector3 position = {5.2, -0.7, 4.6})
     {
         const GroundCoordinate ground{camera.groundFrame(), position};
         const auto analytic = camera.groundToImageJacobian(ground, Options);
-        ASSERT_TRUE(analytic) << analytic.message();
+        PLACAMERA_ASSERT_OK(analytic);
         const auto& jac = analytic.value();
         const auto state = FramePinholeNumericState::fromModel(camera);
         const auto numeric = state.groundToImageJacobian(ground, Options);
-        ASSERT_TRUE(numeric) << numeric.message();
-        EXPECT_EQ(jac.ground, numeric.value().ground);
-        EXPECT_EQ(jac.pose, numeric.value().pose);
-        EXPECT_EQ(jac.intrinsics, numeric.value().intrinsics);
-        EXPECT_EQ(jac.distortion, numeric.value().distortion);
-        EXPECT_EQ(jac.shape, numeric.value().shape);
-        EXPECT_EQ(jac.rollingShutter, numeric.value().rollingShutter);
+        PLACAMERA_ASSERT_OK(numeric);
+        PT_EXPECT_EQ(jac.ground, numeric.value().ground);
+        PT_EXPECT_EQ(jac.pose, numeric.value().pose);
+        PT_EXPECT_EQ(jac.intrinsics, numeric.value().intrinsics);
+        PT_EXPECT_EQ(jac.distortion, numeric.value().distortion);
+        PT_EXPECT_EQ(jac.shape, numeric.value().shape);
+        PT_EXPECT_EQ(jac.rollingShutter, numeric.value().rollingShutter);
         const auto checkBlocks = [&](const auto& source) {
             const auto pose = source.poseJacobian(ground, Options);
             const auto intrinsics = source.intrinsicsJacobian(ground, Options);
             const auto distortion = source.distortionJacobian(ground, Options);
-            ASSERT_TRUE(pose) << pose.message();
-            ASSERT_TRUE(intrinsics) << intrinsics.message();
-            ASSERT_TRUE(distortion) << distortion.message();
-            EXPECT_EQ(pose.value(), jac.pose);
-            EXPECT_EQ(intrinsics.value(), jac.intrinsics);
-            EXPECT_EQ(distortion.value(), jac.distortion);
+            PLACAMERA_ASSERT_OK(pose);
+            PLACAMERA_ASSERT_OK(intrinsics);
+            PLACAMERA_ASSERT_OK(distortion);
+            PT_EXPECT_EQ(pose.value(), jac.pose);
+            PT_EXPECT_EQ(intrinsics.value(), jac.intrinsics);
+            PT_EXPECT_EQ(distortion.value(), jac.distortion);
         };
         checkBlocks(camera);
         checkBlocks(state);
 
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            SCOPED_TRACE(axis);
+            PT_SCOPED_TRACE(axis);
             auto plus = ground;
             auto minus = ground;
             plus.position[axis] += ProjectionStep;
@@ -143,7 +143,18 @@ namespace
         if (!isPanorama(model))
         {
             append(jac.intrinsics);
-            append(jac.distortion);
+            if (camera.pinholeDefinition().distortion().fixedDirection)
+            {
+                for (const int i : {0, 1, 2, 4, 5})
+                    columns.push_back({jac.distortion[0][i], jac.distortion[1][i]});
+                for (const int i : {3, 6, 7})
+                {
+                    PT_EXPECT_EQ(jac.distortion[0][i], 0.0);
+                    PT_EXPECT_EQ(jac.distortion[1][i], 0.0);
+                }
+            }
+            else
+                append(jac.distortion);
         }
         const std::array<bool, 5> activeShape{model == Model::Unified || model == Model::DoubleSphere,
                                               model == Model::ExtendedUnified || model == Model::DoubleSphere,
@@ -157,8 +168,8 @@ namespace
             }
             else
             {
-                EXPECT_EQ(jac.shape[0][i], 0.0);
-                EXPECT_EQ(jac.shape[1][i], 0.0);
+                PT_EXPECT_EQ(jac.shape[0][i], 0.0);
+                PT_EXPECT_EQ(jac.shape[1][i], 0.0);
             }
         }
         const auto mode = camera.acquisition().rollingShutterMode;
@@ -170,22 +181,22 @@ namespace
             }
             else
             {
-                EXPECT_EQ(jac.rollingShutter[0][i], 0.0);
-                EXPECT_EQ(jac.rollingShutter[1][i], 0.0);
+                PT_EXPECT_EQ(jac.rollingShutter[0][i], 0.0);
+                PT_EXPECT_EQ(jac.rollingShutter[1][i], 0.0);
             }
         }
-        ASSERT_EQ(columns.size(), layout.parameterCount());
+        PT_ASSERT_EQ(columns.size(), layout.parameterCount());
         OptimizationUpdate update{CameraInstanceId("perturbed"), CameraDefinitionId("perturbed-definition"),
                                   std::vector<double>(columns.size(), 0.0)};
         for (std::size_t column = 0; column < columns.size(); ++column)
         {
-            SCOPED_TRACE(column);
+            PT_SCOPED_TRACE(column);
             update.delta[column] = ProjectionStep;
             const auto plus = camera.withOptimizationUpdate(update, selection);
-            ASSERT_TRUE(plus) << plus.message();
+            PLACAMERA_ASSERT_OK(plus);
             update.delta[column] = -ProjectionStep;
             const auto minus = camera.withOptimizationUpdate(update, selection);
-            ASSERT_TRUE(minus) << minus.message();
+            PLACAMERA_ASSERT_OK(minus);
             update.delta[column] = 0.0;
             checkProjectionColumn(columns[column][0], columns[column][1], plus.value()->groundToImage(ground, Options),
                                   minus.value()->groundToImage(ground, Options));
@@ -196,58 +207,82 @@ namespace
     {
         constexpr double step = 1.0e-3;
         const auto jac = camera.imageToBearingJacobian(image, Options);
-        ASSERT_TRUE(jac) << jac.message();
+        PLACAMERA_ASSERT_OK(jac);
         const auto state = FramePinholeNumericState::fromModel(camera);
         const auto numeric = state.imageToBearingJacobian(image, Options);
-        ASSERT_TRUE(numeric) << numeric.message();
-        EXPECT_EQ(jac.value(), numeric.value());
+        PLACAMERA_ASSERT_OK(numeric);
+        PT_EXPECT_EQ(jac.value(), numeric.value());
         for (std::size_t axis = 0; axis < 2; ++axis)
         {
-            SCOPED_TRACE(axis);
+            PT_SCOPED_TRACE(axis);
             const double ds = axis == 0 ? step : 0.0;
             const double dl = axis == 1 ? step : 0.0;
             const auto plus = camera.imageToImagingLocus({image.sample + ds, image.line + dl}, Options);
             const auto minus = camera.imageToImagingLocus({image.sample - ds, image.line - dl}, Options);
-            ASSERT_TRUE(plus) << plus.message();
-            ASSERT_TRUE(minus) << minus.message();
+            PLACAMERA_ASSERT_OK(plus);
+            PLACAMERA_ASSERT_OK(minus);
             for (std::size_t i = 0; i < 3; ++i)
             {
                 const double expected = (plus.value().direction[i] - minus.value().direction[i]) / (2.0 * step);
-                EXPECT_NEAR(jac.value()[i][axis], expected, 1.0e-10) << "world axis " << i;
+                PT_SCOPED_TRACE("world axis " << i);
+                PT_EXPECT_NEAR(jac.value()[i][axis], expected, 1.0e-10);
             }
         }
     }
 
-    TEST(FrameJacobianTest, ProjectionMatchesGroundAndSelectedOptimizationCentralDifferences)
+    PT_TEST(FrameJacobianTest, FixedDirectionCorrectionMatchesCentralDifferences)
+    {
+        FrameCalibration c;
+        c.f = 1000;
+        c.b1 = 200;
+        c.cx = 503;
+        c.cy = 398;
+        c.direction = DistortionDirection::ObservedToIdeal;
+        c.fixedDirection = FixedDirectionDecentering{0.7, 1.2};
+        c.k1 = -0.02;
+        c.k2 = 0.03;
+        c.k3 = -0.01;
+        c.p1 = 0.001;
+        c.p2 = -0.002;
+        const FrameId world("world");
+        const auto definition = FramePinholeDefinition::create(CameraDefinitionId("fixed"), c,
+            PixelConvention::PixelCenter, world, false, 0.01);
+        const auto camera = FramePinholeModel::create(CameraInstanceId("camera"), ImageId("image"), definition,
+            {1000, 800}, Pose::create(world, {}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
+        checkProjectionJacobian(camera, {0.35, -0.31, 1.0});
+        checkBearingJacobian(camera);
+    }
+
+    PT_TEST(FrameJacobianTest, ProjectionMatchesGroundAndSelectedOptimizationCentralDifferences)
     {
         for (const auto& test : Cases)
         {
-            SCOPED_TRACE(frameProjectionModelName(test.model));
+            PT_SCOPED_TRACE(frameProjectionModelName(test.model));
             checkProjectionJacobian(makeCamera(test));
         }
     }
 
-    TEST(FrameJacobianTest, BearingMatchesWorldDirectionCentralDifferences)
+    PT_TEST(FrameJacobianTest, BearingMatchesWorldDirectionCentralDifferences)
     {
         for (const auto& test : Cases)
         {
-            SCOPED_TRACE(frameProjectionModelName(test.model));
+            PT_SCOPED_TRACE(frameProjectionModelName(test.model));
             checkBearingJacobian(makeCamera(test));
         }
     }
 
-    TEST(FrameJacobianTest, NegativeDivisionProjectsAndDifferentiatesBehindCamera)
+    PT_TEST(FrameJacobianTest, NegativeDivisionProjectsAndDifferentiatesBehindCamera)
     {
         const auto camera = makeCamera({Model::Division, {.lambda = -1.75}});
         const GroundCoordinate rear{camera.groundFrame(), {2.9, -1.8, -0.75}};
         const auto pixel = camera.groundToImage(rear, Options);
-        ASSERT_TRUE(pixel) << pixel.message();
-        ASSERT_FALSE(pixel.value().positiveDepth);
+        PLACAMERA_ASSERT_OK(pixel);
+        PT_ASSERT_FALSE(pixel.value().positiveDepth);
         checkProjectionJacobian(camera, rear.position);
         checkBearingJacobian(camera, pixel.value().image);
     }
 
-    TEST(FrameJacobianTest, HandlesPinholeLimitsAndSingularBranches)
+    PT_TEST(FrameJacobianTest, HandlesPinholeLimitsAndSingularBranches)
     {
         const auto world = FrameId("world");
         const auto make = [&](Model kind, FrameProjectionParameters shape) {
@@ -263,20 +298,20 @@ namespace
         const GroundCoordinate point{world, {0.5, 0, 1}};
         const auto first = fov.groundToImageJacobian(point);
         const auto second = division.groundToImageJacobian(point);
-        ASSERT_TRUE(first && second);
-        EXPECT_DOUBLE_EQ(first.value().shape[0][3], 0.0);
-        EXPECT_DOUBLE_EQ(second.value().shape[0][4], 25.0);
-        EXPECT_EQ(first.value().ground, second.value().ground);
+        PT_ASSERT_TRUE(first && second);
+        PT_EXPECT_DOUBLE_EQ(first.value().shape[0][3], 0.0);
+        PT_EXPECT_DOUBLE_EQ(second.value().shape[0][4], 25.0);
+        PT_EXPECT_EQ(first.value().ground, second.value().ground);
         const auto folded = make(Model::Division, {.lambda = 1.0});
-        ASSERT_TRUE(folded.groundToImage(point));
-        EXPECT_FALSE(folded.groundToImageJacobian(point));
-        EXPECT_FALSE(folded.imageToBearingJacobian({700, 400}));
+        PT_ASSERT_TRUE(folded.groundToImage(point));
+        PT_EXPECT_FALSE(folded.groundToImageJacobian(point));
+        PT_EXPECT_FALSE(folded.imageToBearingJacobian({700, 400}));
         const auto sphere = make(Model::Spherical, {});
-        EXPECT_FALSE(sphere.groundToImageJacobian({world, {0, 0, -1}}));
-        EXPECT_FALSE(sphere.groundToImageJacobian({world, {0, 1, 0}}));
+        PT_EXPECT_FALSE(sphere.groundToImageJacobian({world, {0, 0, -1}}));
+        PT_EXPECT_FALSE(sphere.groundToImageJacobian({world, {0, 1, 0}}));
     }
 
-    TEST(FrameJacobianTest, OpenCvInputUsesSelectedTangentialOrderAndActiveRollingColumns)
+    PT_TEST(FrameJacobianTest, OpenCvInputUsesSelectedTangentialOrderAndActiveRollingColumns)
     {
         const auto base = makeCamera({Model::Perspective, {}});
         BrownConradyDistortion distortion;
@@ -288,7 +323,7 @@ namespace
                                            distortion, PixelConvention::PixelCenter, base.groundFrame());
         for (const auto mode : {RollingShutterMode::Disabled, RollingShutterMode::Regularized})
         {
-            SCOPED_TRACE(static_cast<int>(mode));
+            PT_SCOPED_TRACE(static_cast<int>(mode));
             CameraAcquisitionState acquisition;
             acquisition.rollingShutterMode = mode;
             if (mode == RollingShutterMode::Regularized)

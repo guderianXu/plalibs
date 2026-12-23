@@ -78,6 +78,7 @@ namespace placamera
         /** Pixel affine term applied as sample = fx*x + skew*y + cx. */
         double skew = 0.0;
         FrameProjectionParameters projection;
+        FrameAxisCorrection axes;
     };
 
     struct BrownConradyDistortion
@@ -91,6 +92,12 @@ namespace placamera
         double tangentialP3 = 0.0;
         double tangentialP4 = 0.0;
         BrownTangentialConvention tangentialConvention = BrownTangentialConvention::OpenCv;
+        DistortionDirection direction = DistortionDirection::IdealToObserved;
+        /** Add affineX*x + affineY*y to the first output using the original normalized input. */
+        double affineX = 0.0;
+        double affineY = 0.0;
+        /** Replaces the tangential field with fixed-direction p1/p2 amplitudes. */
+        std::optional<FixedDirectionDecentering> fixedDirection;
     };
 
     enum class FrameOptimizationParameter : std::size_t
@@ -139,6 +146,8 @@ namespace placamera
     public:
         static constexpr int ParameterSchemaVersion = 4;
         static constexpr int WideAngleParameterSchemaVersion = 5;
+        static constexpr int DirectedBrownParameterSchemaVersion = 6;
+        static constexpr int FixedDirectionParameterSchemaVersion = 7;
 
         static std::shared_ptr<const FramePinholeDefinition>
         create(CameraDefinitionId definitionId,
@@ -243,7 +252,7 @@ namespace placamera
         std::array<Vector3, 2> ground{};
         FramePoseJacobian pose{};                              // rotation, camera center
         FrameIntrinsicsJacobian intrinsics{};                  // f, cx, cy, b1, b2
-        FrameDistortionJacobian distortion{};                  // k1..k4, Metashape p1..p4
+        FrameDistortionJacobian distortion{};                  // k1..k4, calibration p1..p4
         std::array<std::array<double, 5>, 2> shape{};          // xi, alpha, beta, omega, lambda
         std::array<std::array<double, 6>, 2> rollingShutter{}; // rotation vector, translation
     };

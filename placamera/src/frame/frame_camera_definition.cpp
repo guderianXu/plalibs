@@ -2,6 +2,7 @@
 
 #include "internal/frame_camera_math.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 #include <utility>
@@ -63,6 +64,37 @@ namespace placamera
                                                                                  SensorMountState sensorMount)
     {
         validate(intrinsics, distortion);
+        if (distortion.fixedDirection)
+        {
+            const auto& fixed = *distortion.fixedDirection;
+            if (projectionModel != FrameProjectionModel::Perspective || depthAxisFlipped ||
+                intrinsics.uAxisSign != 1 || intrinsics.vAxisSign != 1 ||
+                distortion.direction != DistortionDirection::ObservedToIdeal)
+                throw CameraValidationError(CameraErrorCode::UnsupportedModel,
+                                            "fixed-direction correction requires a right/down/forward pinhole");
+            if (!finite(fixed.phiRadians) || !finite(fixed.aspect) || fixed.aspect <= 0 ||
+                distortion.radialK4 != 0 || distortion.tangentialP3 != 0 || distortion.tangentialP4 != 0 ||
+                distortion.affineX != 0 || distortion.affineY != 0)
+                throw CameraValidationError(CameraErrorCode::InvalidDistortion,
+                                            "invalid fixed-direction Brown coefficients or plane scale");
+        }
+        if (intrinsics.axes != FrameAxisCorrection{})
+        {
+            const auto& axes = intrinsics.axes.lower;
+            if (distortion.direction != DistortionDirection::ObservedToIdeal || depthAxisFlipped ||
+                intrinsics.uAxisSign != 1 || intrinsics.vAxisSign != 1 ||
+                axes[0] <= 0 || axes[2] <= 0 || axes[5] <= 0 ||
+                !std::all_of(axes.begin(), axes.end(), [](double value) { return std::isfinite(value); }))
+                throw CameraValidationError(CameraErrorCode::InvalidIntrinsics, "invalid calibrated camera axes");
+        }
+        if ((distortion.direction != DistortionDirection::IdealToObserved ||
+             distortion.affineX != 0.0 || distortion.affineY != 0.0) &&
+            projectionModel != FrameProjectionModel::Perspective &&
+            projectionModel != FrameProjectionModel::EquidistantFisheye)
+        {
+            throw CameraValidationError(CameraErrorCode::UnsupportedModel,
+                                        "directed Brown calibration requires perspective or equidistant projection");
+        }
         if (frameProjectionModelName(projectionModel) == "invalid_frame_projection")
         {
             throw CameraValidationError(CameraErrorCode::UnsupportedModel, "frame projection model is invalid");
@@ -156,6 +188,7 @@ namespace placamera
         }
         FrameIntrinsics intrinsics;
         intrinsics.projection = projectionParameters;
+        intrinsics.axes = calibration.axes;
         intrinsics.focalX = calibration.f + calibration.b1;
         intrinsics.focalY = calibration.f;
         intrinsics.principalX = calibration.cx;
@@ -166,6 +199,10 @@ namespace placamera
         intrinsics.skew = calibration.b2;
 
         BrownConradyDistortion distortion;
+        distortion.fixedDirection = calibration.fixedDirection;
+        distortion.direction = calibration.direction;
+        distortion.affineX = calibration.affineX;
+        distortion.affineY = calibration.affineY;
         distortion.radialK1 = calibration.k1;
         distortion.radialK2 = calibration.k2;
         distortion.radialK3 = calibration.k3;
@@ -207,6 +244,13 @@ namespace placamera
 
     int FramePinholeDefinition::parameterSchemaVersion() const noexcept
     {
+        if (_distortion.fixedDirection)
+            return FixedDirectionParameterSchemaVersion;
+        if (_distortion.direction != DistortionDirection::IdealToObserved ||
+            _distortion.affineX != 0.0 || _distortion.affineY != 0.0)
+        {
+            return DirectedBrownParameterSchemaVersion;
+        }
         switch (_projectionModel)
         {
         case FrameProjectionModel::Unified:
@@ -249,7 +293,12 @@ namespace placamera
         result.k2 = _distortion.radialK2;
         result.k3 = _distortion.radialK3;
         result.k4 = _distortion.radialK4;
-        if (_distortion.tangentialConvention == BrownTangentialConvention::Metashape)
+        result.fixedDirection = _distortion.fixedDirection;
+        result.direction = _distortion.direction;
+        result.affineX = _distortion.affineX;
+        result.affineY = _distortion.affineY;
+        result.axes = _intrinsics.axes;
+        if (_distortion.fixedDirection || _distortion.tangentialConvention == BrownTangentialConvention::Metashape)
         {
             result.p1 = _distortion.tangentialP1;
             result.p2 = _distortion.tangentialP2;
@@ -399,6 +448,7 @@ namespace placamera
         normalized.focalX = std::fabs(normalized.focalX);
         normalized.focalY = std::fabs(normalized.focalY);
         normalized.skew *= x_ratio_sign * y_ratio_sign;
+        distortion.affineY *= x_ratio_sign * y_ratio_sign;
         normalized.uAxisSign = u_sign * static_cast<int>(x_ratio_sign);
         normalized.vAxisSign = v_sign * static_cast<int>(y_ratio_sign);
         if (distortion.tangentialConvention == BrownTangentialConvention::Metashape)
@@ -452,7 +502,13 @@ namespace placamera
                                         "pinhole intrinsics must be finite, positive, and use signed axes");
         }
 
-        if (!finite(distortion.radialK1) || !finite(distortion.radialK2) || !finite(distortion.radialK3) ||
+        if (distortion.direction != DistortionDirection::IdealToObserved &&
+            distortion.direction != DistortionDirection::ObservedToIdeal)
+        {
+            throw CameraValidationError(CameraErrorCode::InvalidDistortion, "invalid Brown mapping direction");
+        }
+        if (!finite(distortion.affineX) || !finite(distortion.affineY) ||
+            !finite(distortion.radialK1) || !finite(distortion.radialK2) || !finite(distortion.radialK3) ||
             !finite(distortion.radialK4) || !finite(distortion.tangentialP1) || !finite(distortion.tangentialP2) ||
             !finite(distortion.tangentialP3) || !finite(distortion.tangentialP4))
         {

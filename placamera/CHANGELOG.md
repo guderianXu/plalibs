@@ -2,8 +2,26 @@
 
 ## Unreleased
 
+### Changed
+
+- Use PlaTest for all C++ test executables. CTest retains the existing suite
+  names and filters. Test dependencies stay private to test targets.
+
 ### Added
 
+- Header-only C++17 and CUDA C++17 projection, ray generation and Brown
+  correction for static pinhole and equidistant cameras. Load a packed
+  frame from TSAI in C++17 or snapshot a C++20 model with `makeFrameKernel`.
+  Enable `PLACAMERA_BUILD_CUDA_TESTS` for the optional device tests.
+- Read and write ASP BrownConrady pinhole files with fixed-direction
+  decentering, principal offsets and unequal focal lengths. Frame JSON
+  schema 7 preserves the lens angle and calibrated aspect.
+- Seven-parameter pinhole and equidistant fisheye files now default to
+  `VERSION_4` with a `BrownConradyAffine` block in millimetres. The reader
+  accepts legacy `sat_sim_` fields and `TsaiAffineFormat::LegacyExtensions`
+  enables legacy export. Frame JSON schema 6 preserves the correction
+  direction, input affine terms and measured axes. Rebuild clients that use
+  the frame calibration structs.
 - Native FOV and Division cameras with exact COLMAP import and state persistence.
 - Selectable projection coefficients and analytic frame projection and bearing
   Jacobians for both immutable models and numeric states.

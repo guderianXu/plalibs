@@ -1,6 +1,6 @@
 #include <placamera/rpc_adjustment.h>
 
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 
 #include <memory>
 #include <utility>
@@ -44,7 +44,7 @@ namespace
                                 correction);
     }
 
-    TEST(RpcBiasAdjustmentTest, RecoversAffineImageCorrectionFromControlPoints)
+    PT_TEST(RpcBiasAdjustmentTest, RecoversAffineImageCorrectionFromControlPoints)
     {
         RpcImageCorrection expected;
         expected.sampleOffsetPixels = 2.0;
@@ -65,64 +65,64 @@ namespace
         for (const GeodeticCoordinate& point : points)
         {
             const auto observed = adjusted.groundToImageGeodetic(point);
-            ASSERT_TRUE(observed) << observed.message();
+            PLACAMERA_ASSERT_OK(observed);
             observations.push_back({point, observed.value().image, 1.0});
         }
 
         const auto result = estimateRpcImageCorrection(adjusted, observations);
-        ASSERT_TRUE(result) << result.message();
-        EXPECT_NEAR(result.value().correction.sampleOffsetPixels, expected.sampleOffsetPixels, 1.0e-9);
-        EXPECT_NEAR(result.value().correction.sampleSamplePixels, expected.sampleSamplePixels, 1.0e-9);
-        EXPECT_NEAR(result.value().correction.sampleLinePixels, expected.sampleLinePixels, 1.0e-9);
-        EXPECT_NEAR(result.value().correction.lineOffsetPixels, expected.lineOffsetPixels, 1.0e-9);
-        EXPECT_NEAR(result.value().correction.lineSamplePixels, expected.lineSamplePixels, 1.0e-9);
-        EXPECT_NEAR(result.value().correction.lineLinePixels, expected.lineLinePixels, 1.0e-9);
-        EXPECT_LT(result.value().rmsAfterPixels, 1.0e-9);
-        EXPECT_GT(result.value().rmsBeforePixels, result.value().rmsAfterPixels);
+        PLACAMERA_ASSERT_OK(result);
+        PT_EXPECT_NEAR(result.value().correction.sampleOffsetPixels, expected.sampleOffsetPixels, 1.0e-9);
+        PT_EXPECT_NEAR(result.value().correction.sampleSamplePixels, expected.sampleSamplePixels, 1.0e-9);
+        PT_EXPECT_NEAR(result.value().correction.sampleLinePixels, expected.sampleLinePixels, 1.0e-9);
+        PT_EXPECT_NEAR(result.value().correction.lineOffsetPixels, expected.lineOffsetPixels, 1.0e-9);
+        PT_EXPECT_NEAR(result.value().correction.lineSamplePixels, expected.lineSamplePixels, 1.0e-9);
+        PT_EXPECT_NEAR(result.value().correction.lineLinePixels, expected.lineLinePixels, 1.0e-9);
+        PT_EXPECT_LT(result.value().rmsAfterPixels, 1.0e-9);
+        PT_EXPECT_GT(result.value().rmsBeforePixels, result.value().rmsAfterPixels);
     }
 
-    TEST(RpcIntersectionTest, RecoversGeodeticPointFromConvergingRpcRays)
+    PT_TEST(RpcIntersectionTest, RecoversGeodeticPointFromConvergingRpcRays)
     {
         const RpcModel first = makeModel("first", "first-image", makeDefinition("first-definition", 0.25));
         const RpcModel second = makeModel("second", "second-image", makeDefinition("second-definition", -0.25));
         const GeodeticCoordinate expected{110.012, 19.987, 1350.0};
         const auto first_image = first.groundToImageGeodetic(expected);
         const auto second_image = second.groundToImageGeodetic(expected);
-        ASSERT_TRUE(first_image);
-        ASSERT_TRUE(second_image);
+        PT_ASSERT_TRUE(first_image);
+        PT_ASSERT_TRUE(second_image);
 
         RpcIntersectionOptions options;
         options.pixelTolerance = 1.0e-6;
         options.positionToleranceMeters = 1.0e-4;
         const auto intersection =
             intersectRpc(first, first_image.value().image, second, second_image.value().image, options);
-        ASSERT_TRUE(intersection) << intersection.message();
-        EXPECT_NEAR(intersection.value().geodetic.longitudeDegrees, expected.longitudeDegrees, 1.0e-8);
-        EXPECT_NEAR(intersection.value().geodetic.latitudeDegrees, expected.latitudeDegrees, 1.0e-8);
-        EXPECT_NEAR(intersection.value().geodetic.heightMeters, expected.heightMeters, 1.0e-3);
-        EXPECT_LT(intersection.value().reprojectionRmsPixels, options.pixelTolerance);
+        PLACAMERA_ASSERT_OK(intersection);
+        PT_EXPECT_NEAR(intersection.value().geodetic.longitudeDegrees, expected.longitudeDegrees, 1.0e-8);
+        PT_EXPECT_NEAR(intersection.value().geodetic.latitudeDegrees, expected.latitudeDegrees, 1.0e-8);
+        PT_EXPECT_NEAR(intersection.value().geodetic.heightMeters, expected.heightMeters, 1.0e-3);
+        PT_EXPECT_LT(intersection.value().reprojectionRmsPixels, options.pixelTolerance);
 
         options.useAnalyticJacobian = false;
         const auto finite_difference_intersection =
             intersectRpc(first, first_image.value().image, second, second_image.value().image, options);
-        ASSERT_TRUE(finite_difference_intersection) << finite_difference_intersection.message();
-        EXPECT_NEAR(finite_difference_intersection.value().geodetic.longitudeDegrees,
+        PLACAMERA_ASSERT_OK(finite_difference_intersection);
+        PT_EXPECT_NEAR(finite_difference_intersection.value().geodetic.longitudeDegrees,
                     expected.longitudeDegrees,
                     1.0e-8);
     }
 
-    TEST(RpcIntersectionTest, RejectsMismatchedFramesAndDegenerateControlSets)
+    PT_TEST(RpcIntersectionTest, RejectsMismatchedFramesAndDegenerateControlSets)
     {
         const RpcModel first = makeModel("first", "first-image", makeDefinition("first-definition", 0.25));
         RpcParameters parameters = first.rpcDefinition().parameters();
         const auto other_definition =
             RpcDefinition::create(CameraDefinitionId("other-definition"), FrameId("other-ecef"), parameters);
         const RpcModel other = makeModel("other", "other-image", other_definition);
-        EXPECT_FALSE(intersectRpc(first, {500.0, 500.0}, other, {500.0, 500.0}));
+        PT_EXPECT_FALSE(intersectRpc(first, {500.0, 500.0}, other, {500.0, 500.0}));
 
         const auto adjustment = estimateRpcImageCorrection(
             first, {{GeodeticCoordinate{110.0, 20.0, 1000.0}, ImageCoordinate{500.0, 500.0}, 1.0}});
-        EXPECT_FALSE(adjustment);
+        PT_EXPECT_FALSE(adjustment);
     }
 
 } // namespace

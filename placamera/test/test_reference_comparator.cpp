@@ -3,7 +3,7 @@
 #include <placamera/frame_camera.h>
 #include <placamera/rpc_camera.h>
 
-#include <gtest/gtest.h>
+#include <platest/platest.hpp>
 
 namespace
 {
@@ -37,27 +37,27 @@ namespace
         return reference;
     }
 
-    TEST(CameraReferenceComparatorTest, ComparesStaticPinholePose)
+    PT_TEST(CameraReferenceComparatorTest, ComparesStaticPinholePose)
     {
         const CameraReferenceComparison comparison =
             CameraReferenceComparator::compare(pinholeInstance(), resolvedReference());
 
-        ASSERT_TRUE(comparison.compared());
-        ASSERT_TRUE(comparison.positionError.has_value());
-        EXPECT_DOUBLE_EQ(*comparison.positionError, 2.0);
-        ASSERT_TRUE(comparison.rotationErrorRadians.has_value());
-        EXPECT_NEAR(*comparison.rotationErrorRadians, 0.0, 1.0e-12);
+        PT_ASSERT_TRUE(comparison.compared());
+        PT_ASSERT_TRUE(comparison.positionError.has_value());
+        PT_EXPECT_DOUBLE_EQ(*comparison.positionError, 2.0);
+        PT_ASSERT_TRUE(comparison.rotationErrorRadians.has_value());
+        PT_EXPECT_NEAR(*comparison.rotationErrorRadians, 0.0, 1.0e-12);
     }
 
-    TEST(CameraReferenceComparatorTest, ReportsFrameMismatchBeforeGeometry)
+    PT_TEST(CameraReferenceComparatorTest, ReportsFrameMismatchBeforeGeometry)
     {
         const CameraReferenceComparison comparison =
             CameraReferenceComparator::compare(pinholeInstance(), resolvedReference("ecef"));
-        EXPECT_EQ(comparison.status, CameraReferenceComparisonStatus::FrameMismatch);
-        EXPECT_FALSE(comparison.positionError.has_value());
+        PT_EXPECT_EQ(comparison.status, CameraReferenceComparisonStatus::FrameMismatch);
+        PT_EXPECT_FALSE(comparison.positionError.has_value());
     }
 
-    TEST(CameraReferenceComparatorTest, ReportsRegionModelWithoutStaticPose)
+    PT_TEST(CameraReferenceComparatorTest, ReportsRegionModelWithoutStaticPose)
     {
         placamera::RpcParameters parameters;
         parameters.lineScale = 1.0;
@@ -75,8 +75,8 @@ namespace
             placamera::ImageSize{100, 100});
 
         const CameraReferenceComparison comparison = CameraReferenceComparator::compare(instance, resolvedReference());
-        EXPECT_EQ(comparison.status, CameraReferenceComparisonStatus::RegionModelWithoutStaticPose);
-        EXPECT_NE(comparison.reason.find("static pose"), std::string::npos);
+        PT_EXPECT_EQ(comparison.status, CameraReferenceComparisonStatus::RegionModelWithoutStaticPose);
+        PT_EXPECT_NE(comparison.reason.find("static pose"), std::string::npos);
     }
 
 } // namespace

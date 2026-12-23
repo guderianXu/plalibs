@@ -5,7 +5,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <initializer_list>
 #include <limits>
+#include <map>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -85,6 +87,8 @@ namespace placamera
             int uAxisSign = 1;
             int vAxisSign = 1;
             bool depthAxisFlipped = false;
+            std::optional<FrameCalibration> physical;
+            FrameProjectionModel projection = FrameProjectionModel::Perspective;
         };
 
         bool startsWithKey(const std::string& textLower, const std::string& keyLower)
@@ -127,6 +131,121 @@ namespace placamera
             {
                 *error = message;
             }
+        }
+
+        using Scalars = std::map<std::string, double>;
+
+        // Both serializations describe the same Y-up millimetre plane. In the
+        // Y-down normalized plane the second decentering term and shear flip sign.
+        bool readBrownAffine(TsaiParameters& camera, const Scalars& fields, TsaiAffineFormat format, std::string* error)
+        {
+            const auto require = [&](std::initializer_list<const char*> keys)
+            {
+                for (const char* key : keys)
+                {
+                    if (!fields.contains(key))
+                    {
+                        setError(error, std::string("missing seven-parameter calibration field ") + key);
+                        return false;
+                    }
+                }
+                return true;
+            };
+            if (!require({"k1", "k2", "k3", "p1", "p2"}))
+                return false;
+
+            const double pitch = camera.pixelPitchMillimeters;
+            double pixel = pitch;
+            double f = camera.focalXMillimeters;
+            double xp, yp, ap1, ap2;
+            if (format == TsaiAffineFormat::LegacyExtensions)
+            {
+                if (!require({"sat_sim_ap1", "sat_sim_ap2", "sat_sim_distortion_model", "sat_sim_focal_length_mm",
+                              "sat_sim_pixel_size_mm", "sat_sim_principal_x_mm", "sat_sim_principal_y_mm"}))
+                    return false;
+                const double model = fields.at("sat_sim_distortion_model");
+                f = fields.at("sat_sim_focal_length_mm");
+                pixel = fields.at("sat_sim_pixel_size_mm");
+                if ((model != 1 && model != 2) || f <= 0 || pixel <= 0 ||
+                    camera.uAxisSign != 1 || camera.vAxisSign != 1 || camera.depthAxisFlipped)
+                {
+                    setError(error, "invalid physical TSAI model, axes or millimetre scale");
+                    return false;
+                }
+                if (model == 2)
+                    camera.projection = FrameProjectionModel::EquidistantFisheye;
+                xp = fields.at("sat_sim_principal_x_mm");
+                yp = fields.at("sat_sim_principal_y_mm");
+                ap1 = fields.at("sat_sim_ap1");
+                ap2 = fields.at("sat_sim_ap2");
+            }
+            else
+            {
+                if (!require({"pitch", "xp", "yp", "ap1", "ap2"}))
+                    return false;
+                if (f != camera.focalYMillimeters)
+                {
+                    setError(error, "BrownConradyAffine requires equal millimetre focal lengths");
+                    return false;
+                }
+                xp = fields.at("xp");
+                yp = fields.at("yp");
+                ap1 = fields.at("ap1");
+                ap2 = fields.at("ap2");
+            }
+
+            const PrincipalPointDecomposition principal{camera.principalXMillimeters / pitch,
+                                                        camera.principalYMillimeters / pitch,
+                                                        xp / pixel, -yp / pixel};
+            auto& c = camera.physical.emplace();
+            c.f = f / pixel;
+            c.cx = principal.imageCenterX + principal.cxOffset;
+            c.cy = principal.imageCenterY + principal.cyOffset;
+            c.principalPointDecomposition = principal;
+            c.direction = DistortionDirection::ObservedToIdeal;
+            const double f2 = f * f;
+            c.k1 = fields.at("k1") * f2;
+            c.k2 = fields.at("k2") * f2 * f2;
+            c.k3 = fields.at("k3") * f2 * f2 * f2;
+            c.p1 = fields.at("p1") * f;
+            c.p2 = -fields.at("p2") * f;
+            c.affineX = ap1;
+            c.affineY = -ap2;
+            camera.pixelPitchMillimeters = pixel;
+            return true;
+        }
+
+        bool readFixedDirection(TsaiParameters& camera, const Scalars& fields, std::string* error)
+        {
+            for (const char* key : {"pitch", "xp", "yp", "k1", "k2", "k3", "p1", "p2", "phi"})
+            {
+                if (!fields.contains(key))
+                {
+                    setError(error, std::string("missing BrownConrady field ") + key);
+                    return false;
+                }
+            }
+            const double pitch = camera.pixelPitchMillimeters;
+            const double f = camera.focalYMillimeters;
+            const double f2 = f * f;
+            auto& c = camera.physical.emplace();
+            c.f = f / pitch;
+            c.b1 = camera.focalXMillimeters / pitch - c.f;
+            c.principalPointDecomposition = PrincipalPointDecomposition{
+                camera.principalXMillimeters / pitch, camera.principalYMillimeters / pitch,
+                fields.at("xp") / pitch, fields.at("yp") / pitch};
+            c.cx = (camera.principalXMillimeters + fields.at("xp")) / pitch;
+            c.cy = (camera.principalYMillimeters + fields.at("yp")) / pitch;
+            c.direction = DistortionDirection::ObservedToIdeal;
+            c.fixedDirection = FixedDirectionDecentering{fields.at("phi"), camera.focalXMillimeters / f};
+            // Normalize the entire millimetre plane by fv. The two amplitudes
+            // multiply r^2 and r^4, so their scale factors differ by fv^2.
+            c.k1 = fields.at("k1") * f2;
+            c.k2 = fields.at("k2") * f2 * f2;
+            c.k3 = fields.at("k3") * f2 * f2 * f2;
+            c.p1 = fields.at("p1") * f;
+            c.p2 = fields.at("p2") * f * f2;
+            return true;
         }
 
         std::string formatInterchangeNumber(double value)
@@ -219,16 +338,81 @@ namespace placamera
             bool has_center = false;
             bool has_rotation = false;
 
+            Scalars fields;
+            bool legacy_physical = false;
+            bool invalid_scalar = false;
+            int lenses = 0;
+            bool tsai = false;
+            bool brown = false;
+            bool brown_fields = false;
+            bool unsupported_brown_terms = false;
+            bool standard_axes = true;
+            bool affine = false;
+            bool affine_fields = false;
+            bool version4 = false;
+            int versions = 0;
+            int projections = 0;
+            bool equidistant = false;
             std::string line;
             while (std::getline(input, line))
             {
-                const std::string trimmed = trimAsciiWhitespace(line);
+                const std::string trimmed = trimAsciiWhitespace(line.substr(0, line.find('#')));
                 if (trimmed.empty())
                 {
                     continue;
                 }
                 const std::string lower = asciiLowerCopy(trimmed);
+                if (lower.starts_with("version_"))
+                {
+                    ++versions;
+                    version4 = lower == "version_4";
+                    continue;
+                }
+                if (lower == "pinhole" || lower == "equidistant_fisheye")
+                {
+                    ++projections;
+                    equidistant |= lower == "equidistant_fisheye";
+                    continue;
+                }
+                if (lower == "tsai" || lower == "null" || lower == "brownconrady" || lower == "brownconradyaffine")
+                {
+                    ++lenses;
+                    tsai = lower == "tsai";
+                    brown |= lower == "brownconrady";
+                    affine |= lower == "brownconradyaffine";
+                    continue;
+                }
+                const auto separator = lower.find_first_of("=:");
+                const auto key = trimAsciiWhitespace(lower.substr(0, separator));
+                const bool extension = key.starts_with("sat_sim_");
+                const bool brown_field = key == "xp" || key == "yp" || key == "phi";
+                const bool affine_field = key == "ap1" || key == "ap2";
+                affine_fields |= affine_field;
+                brown_fields |= brown_field;
+                unsupported_brown_terms |= key == "k4" || key == "p3" || key == "p4";
+                if (extension || brown_field || affine_field || key == "k1" || key == "k2" || key == "k3" ||
+                    key == "p1" || key == "p2" ||
+                    key == "fu" || key == "fv" || key == "cu" || key == "cv" || key == "pitch")
+                {
+                    std::istringstream scalar(trimmed.substr(separator + 1));
+                    double value = 0.0;
+                    std::string extra;
+                    if (separator == std::string::npos || !(scalar >> value) || !std::isfinite(value) ||
+                        scalar >> extra || !fields.emplace(key, value).second)
+                        invalid_scalar = true;
+                    if (extension)
+                    {
+                        legacy_physical |= key != "sat_sim_distortion_model" || value != 0.0 || invalid_scalar;
+                        continue;
+                    }
+                }
                 std::vector<double> values;
+                if (key == "u_direction" || key == "v_direction" || key == "w_direction")
+                {
+                    const std::size_t axis = key == "u_direction" ? 0 : key == "v_direction" ? 1 : 2;
+                    standard_axes &= extractDoublesFromText(trimmed, values) && values.size() == 3 &&
+                                     values[axis] == 1 && values[(axis+1)%3] == 0 && values[(axis+2)%3] == 0;
+                }
                 if (startsWithKey(lower, "fu"))
                 {
                     if (extractDoublesFromText(trimmed, values) && !values.empty())
@@ -366,6 +550,41 @@ namespace placamera
             parameters.uAxisSign = u_axis_sign;
             parameters.vAxisSign = v_axis_sign;
             parameters.depthAxisFlipped = depth_axis_flipped;
+            if (affine || affine_fields || equidistant)
+            {
+                if (!affine || versions != 1 || !version4 || projections != 1 || lenses != 1 || !standard_axes ||
+                    invalid_scalar || unsupported_brown_terms || fields.contains("phi") || legacy_physical ||
+                    fields.contains("sat_sim_distortion_model"))
+                {
+                    setError(error, "expected VERSION_4, one projection and one unmixed BrownConradyAffine block");
+                    return std::nullopt;
+                }
+                if (equidistant)
+                    parameters.projection = FrameProjectionModel::EquidistantFisheye;
+                if (!readBrownAffine(parameters, fields, TsaiAffineFormat::BrownConradyAffine, error))
+                    return std::nullopt;
+            }
+            else if (brown || brown_fields)
+            {
+                if (!brown || projections != 1 || !standard_axes || unsupported_brown_terms || invalid_scalar ||
+                    lenses != 1 || legacy_physical || fields.contains("sat_sim_distortion_model"))
+                {
+                    setError(error, "expected one BrownConrady block with standard pinhole axes and unique fields");
+                    return std::nullopt;
+                }
+                if (!readFixedDirection(parameters, fields, error))
+                    return std::nullopt;
+            }
+            else if (legacy_physical)
+            {
+                if (invalid_scalar || lenses != 1 || !tsai)
+                {
+                    setError(error, "invalid or duplicate physical TSAI scalar or lens block");
+                    return std::nullopt;
+                }
+                if (!readBrownAffine(parameters, fields, TsaiAffineFormat::LegacyExtensions, error))
+                    return std::nullopt;
+            }
             return parameters;
         }
 
@@ -390,6 +609,35 @@ namespace placamera
                 return Result<TsaiFramePinhole>::failure(CameraErrorCode::InvalidPose,
                                                          "Tsai camera rotation is not a proper near-orthonormal matrix",
                                                          "Tsai stream");
+            }
+            if (parameters->physical)
+            {
+                auto calibration = *parameters->physical;
+                if (!calibration.fixedDirection)
+                {
+                    // Seven-term TSAI stores measured axes. With Q the orthonormal
+                    // pose, R^T = L Q^T. Keeping L preserves the oblique rays.
+                    std::size_t index = 0;
+                    for (int row = 0; row < 3; ++row)
+                        for (int column = 0; column <= row; ++column)
+                        {
+                            double dot = 0;
+                            for (int k = 0; k < 3; ++k)
+                                dot += parameters->rotation[3*k + row] * (*rotation)[3*k + column];
+                            calibration.axes.lower[index++] = dot;
+                        }
+                }
+                const auto convention = calibration.fixedDirection ? PixelConvention::PixelCenter
+                                                                   : PixelConvention::PixelCorner;
+                auto definition = FramePinholeDefinition::create(std::move(definition_id),
+                                                                 calibration,
+                                                                 convention,
+                                                                 world_frame,
+                                                                 false,
+                                                                 parameters->pixelPitchMillimeters,
+                                                                 1, 1, parameters->projection);
+                return Result<TsaiFramePinhole>::success(
+                    {std::move(definition), Pose::create(world_frame, parameters->center, *rotation)});
             }
             const double inverse_pitch = 1.0 / parameters->pixelPitchMillimeters;
             const FrameIntrinsics intrinsics{parameters->focalXMillimeters * inverse_pitch,
@@ -451,13 +699,30 @@ namespace placamera
 
     Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera)
     {
+        return writeTsaiFramePinhole(output, camera, TsaiAffineFormat::BrownConradyAffine);
+    }
+
+    Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera, TsaiAffineFormat format)
+    {
         const auto fail = [](CameraErrorCode code, std::string message)
         { return Result<void>::failure(code, std::move(message), "Tsai stream"); };
         if (!camera.definition || camera.definition->groundFrame() != camera.pose.frame)
         {
             return fail(CameraErrorCode::FrameMismatch, "Tsai camera definition and pose must share a world frame");
         }
-        if (camera.definition->projectionModel() != FrameProjectionModel::Perspective)
+        const auto& intrinsics = camera.definition->intrinsics();
+        const auto& distortion = camera.definition->distortion();
+        const bool affine = !distortion.fixedDirection && distortion.direction == DistortionDirection::ObservedToIdeal;
+        const auto projection = camera.definition->projectionModel();
+        if (affine && (intrinsics.focalX != intrinsics.focalY || intrinsics.skew != 0 ||
+                         intrinsics.uAxisSign != 1 || intrinsics.vAxisSign != 1 || camera.definition->depthAxisFlipped() ||
+                         distortion.radialK4 != 0 || distortion.tangentialP3 != 0 || distortion.tangentialP4 != 0))
+        {
+            return fail(CameraErrorCode::UnsupportedModel, "calibration cannot be represented by seven physical terms");
+        }
+        if (!affine && (distortion.affineX != 0 || distortion.affineY != 0))
+            return fail(CameraErrorCode::UnsupportedModel, "standard TSAI cannot store input affine terms");
+        if (!affine && projection != FrameProjectionModel::Perspective)
         {
             return fail(CameraErrorCode::UnsupportedModel, "Tsai export requires a perspective camera");
         }
@@ -470,9 +735,72 @@ namespace placamera
             return fail(CameraErrorCode::InvalidPose, "invalid Tsai camera pose: " + std::string(exception.what()));
         }
 
-        const auto& intrinsics = camera.definition->intrinsics();
-        const auto& distortion = camera.definition->distortion();
+        if (format != TsaiAffineFormat::BrownConradyAffine && format != TsaiAffineFormat::LegacyExtensions)
+            return fail(CameraErrorCode::InvalidArgument, "unknown seven-parameter TSAI format");
+
         output << std::setprecision(std::numeric_limits<double>::max_digits10);
+        if (affine || distortion.fixedDirection)
+        {
+            if (distortion.fixedDirection)
+            {
+                const double aspect = intrinsics.focalX / intrinsics.focalY;
+                const double calibrated = distortion.fixedDirection->aspect;
+                if (intrinsics.skew != 0 || intrinsics.axes != FrameAxisCorrection{} ||
+                    camera.definition->pixelConvention() != PixelConvention::PixelCenter ||
+                    std::abs(aspect - calibrated) > 8 * std::numeric_limits<double>::epsilon() * calibrated)
+                    return fail(CameraErrorCode::UnsupportedModel, "BrownConrady requires a single pixel pitch and standard axes");
+            }
+            const auto c = camera.definition->calibration();
+            const bool legacy = affine && format == TsaiAffineFormat::LegacyExtensions;
+            const double pixel = intrinsics.pixelPitch;
+            const double pitch = legacy ? 1.0 : pixel;
+            const double f = c.f * pixel;
+            const double f2 = f * f;
+            const auto& principal = c.principalPointDecomposition;
+            const double cu = principal ? principal->imageCenterX : c.cx;
+            const double cv = principal ? principal->imageCenterY : c.cy;
+            const double dx = principal && cu + principal->cxOffset == c.cx ? principal->cxOffset : c.cx - cu;
+            const double dy = principal && cv + principal->cyOffset == c.cy ? principal->cyOffset : c.cy - cv;
+            const double xp = dx * pixel;
+            const double yp = (affine ? -dy : dy) * pixel;
+
+            if (legacy)
+                output << "VERSION_3\n";
+            else
+                output << "VERSION_4\n" << (projection == FrameProjectionModel::Perspective
+                                             ? "PINHOLE\n" : "EQUIDISTANT_FISHEYE\n");
+            output << "fu = " << intrinsics.focalX * pitch << "\nfv = " << intrinsics.focalY * pitch
+                   << "\ncu = " << cu * pitch << "\ncv = " << cv * pitch
+                   << "\nu_direction = 1 0 0\nv_direction = 0 1 0\nw_direction = 0 0 1\nC =";
+            for (double v : camera.pose.center)
+                output << ' ' << v;
+            output << "\nR =";
+            const auto& q = camera.pose.cameraToWorldRotation;
+            for (int i = 0; i < 9; i += 3)
+                for (double v : intrinsics.axes.apply({q[i], q[i+1], q[i+2]}))
+                    output << ' ' << v;
+            output << "\npitch = " << pitch;
+            if (legacy)
+                output << "\nTSAI";
+            else
+                output << (affine ? "\nBrownConradyAffine" : "\nBrownConrady")
+                       << "\nxp = " << xp << "\nyp = " << yp;
+            output << "\nk1 = " << c.k1 / f2 << "\nk2 = " << c.k2 / f2 / f2
+                   << "\nk3 = " << c.k3 / f2 / f2 / f2 << "\np1 = " << c.p1 / f;
+            if (distortion.fixedDirection)
+                output << "\np2 = " << c.p2 / f / f2 << "\nphi = " << distortion.fixedDirection->phiRadians;
+            else if (legacy)
+                output << "\np2 = " << -c.p2 / f << "\nsat_sim_ap1 = " << c.affineX << "\nsat_sim_ap2 = " << -c.affineY
+                       << "\nsat_sim_distortion_model = " << (projection == FrameProjectionModel::Perspective ? 1 : 2)
+                       << "\nsat_sim_focal_length_mm = " << f << "\nsat_sim_pixel_size_mm = " << pixel
+                       << "\nsat_sim_principal_x_mm = " << xp << "\nsat_sim_principal_y_mm = " << yp;
+            else
+                output << "\np2 = " << -c.p2 / f << "\nap1 = " << c.affineX << "\nap2 = " << -c.affineY;
+            output << '\n';
+            if (!output.good())
+                return fail(CameraErrorCode::IoFailure, "cannot write physical TSAI output");
+            return Result<void>::success();
+        }
         output << "fu = " << intrinsics.focalX * intrinsics.pixelPitch << "\n";
         output << "fv = " << intrinsics.focalY * intrinsics.pixelPitch << "\n";
         output << "cu = " << intrinsics.principalX * intrinsics.pixelPitch << "\n";
@@ -507,12 +835,18 @@ namespace placamera
 
     Result<void> saveTsaiFramePinhole(const TsaiFramePinhole& camera, const std::filesystem::path& path)
     {
+        return saveTsaiFramePinhole(camera, path, TsaiAffineFormat::BrownConradyAffine);
+    }
+
+    Result<void> saveTsaiFramePinhole(const TsaiFramePinhole& camera, const std::filesystem::path& path,
+                                      TsaiAffineFormat format)
+    {
         if (path.empty())
         {
             return Result<void>::failure(CameraErrorCode::InvalidArgument, "Tsai output path is empty");
         }
         std::ostringstream serialized;
-        const auto serialized_result = writeTsaiFramePinhole(serialized, camera);
+        const auto serialized_result = writeTsaiFramePinhole(serialized, camera, format);
         if (!serialized_result)
         {
             return serialized_result;

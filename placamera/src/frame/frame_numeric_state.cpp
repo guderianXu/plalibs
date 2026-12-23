@@ -105,7 +105,12 @@ namespace placamera
         result.k2 = _distortion.radialK2;
         result.k3 = _distortion.radialK3;
         result.k4 = _distortion.radialK4;
-        if (_distortion.tangentialConvention == BrownTangentialConvention::Metashape)
+        result.fixedDirection = _distortion.fixedDirection;
+        result.direction = _distortion.direction;
+        result.affineX = _distortion.affineX;
+        result.affineY = _distortion.affineY;
+        result.axes = _intrinsics.axes;
+        if (_distortion.fixedDirection || _distortion.tangentialConvention == BrownTangentialConvention::Metashape)
         {
             result.p1 = _distortion.tangentialP1;
             result.p2 = _distortion.tangentialP2;
@@ -316,7 +321,8 @@ namespace placamera
             _intrinsics.uAxisSign != normalized_intrinsics.uAxisSign ||
             _intrinsics.vAxisSign != normalized_intrinsics.vAxisSign ||
             _distortion.tangentialP1 != normalized_distortion.tangentialP1 ||
-            _distortion.tangentialP2 != normalized_distortion.tangentialP2;
+            _distortion.tangentialP2 != normalized_distortion.tangentialP2 ||
+            _distortion.affineY != normalized_distortion.affineY;
         result._intrinsics = normalized_intrinsics;
         result._distortion = normalized_distortion;
         result._acquisition = internal::normalizedAcquisition(_acquisition, axis_signs);

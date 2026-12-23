@@ -38,6 +38,12 @@ namespace placamera
                                                       FrameOptimizationSelection selection) noexcept
         {
             const FrameProjectionModel projection = model.pinholeDefinition().projectionModel();
+            if (model.pinholeDefinition().distortion().fixedDirection)
+            {
+                selection.set(FrameOptimizationParameter::K4, false)
+                         .set(FrameOptimizationParameter::P3, false)
+                         .set(FrameOptimizationParameter::P4, false);
+            }
             if (projection == FrameProjectionModel::Spherical || projection == FrameProjectionModel::Cylindrical)
             {
                 for (const FrameOptimizationParameter parameter : {FrameOptimizationParameter::F,
@@ -362,7 +368,8 @@ namespace placamera
                 calibration.k1 += update.delta[10];
                 calibration.k2 += update.delta[11];
                 calibration.k3 += update.delta[12];
-                if (_definition->distortion().tangentialConvention == BrownTangentialConvention::Metashape)
+                if (calibration.fixedDirection ||
+                    _definition->distortion().tangentialConvention == BrownTangentialConvention::Metashape)
                 {
                     calibration.p1 += update.delta[13];
                     calibration.p2 += update.delta[14];

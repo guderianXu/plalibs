@@ -1,4 +1,5 @@
 #include "frame_camera_math.h"
+#include "kernel_brown.h"
 
 #include "../../internal/fov_division.h"
 #include "../../internal/radial_polynomial.h"
@@ -304,25 +305,41 @@ namespace placamera::internal
             return false;
         }
 
-        bool projectCameraPoint(const FrameIntrinsics& intrinsics,
-                                const BrownConradyDistortion& distortion,
-                                FrameProjectionModel model,
-                                const Vector3& camera,
-                                ImageCoordinate* image) noexcept
+        EvaluationResult<ImageCoordinate> projectCameraPoint(const FrameIntrinsics& intrinsics,
+                                                              const BrownConradyDistortion& distortion,
+                                                              FrameProjectionModel model,
+                                                              const Vector3& camera,
+                                                              const EvaluationOptions& options)
         {
+            using Result = EvaluationResult<ImageCoordinate>;
+            const bool reverse = distortion.direction == DistortionDirection::ObservedToIdeal;
+            const auto measured = reverse ? intrinsics.axes.apply(camera) : camera;
             NormalizedCoordinate plane{};
-            if (!cameraPlane(model, intrinsics.projection, camera, &plane))
+            if ((reverse && model == FrameProjectionModel::EquidistantFisheye && measured[2] <= 0.0) ||
+                !cameraPlane(model, intrinsics.projection, measured, &plane))
             {
-                return false;
+                return Result::failure(CameraErrorCode::OutsideModelDomain, "point outside the projection domain");
             }
-            double x = plane[0];
-            double y = plane[1];
-            if (usesBrownDistortion(model))
+            auto [x, y] = plane;
+            double precision = 0.0;
+            if (reverse)
+            {
+                // Solve the correction polynomial for the observed point.
+                const auto observed = invertBrown(intrinsics, distortion, plane, pixelFromPlane(intrinsics, x, y), options);
+                if (!observed)
+                    return Result::failure(observed.error());
+                x = observed.value()[0];
+                y = observed.value()[1];
+                precision = observed.achievedPrecisionPixels();
+            }
+            else if (usesBrownDistortion(model))
             {
                 distort(distortion, plane[0], plane[1], &x, &y);
             }
-            *image = pixelFromPlane(intrinsics, x, y);
-            return finiteImage(*image);
+            const auto image = pixelFromPlane(intrinsics, x, y);
+            if (!finiteImage(image))
+                return Result::failure(CameraErrorCode::OutsideModelDomain, "non-finite projected point");
+            return Result::success(image, precision);
         }
 
         EvaluationResult<Vector3>
@@ -372,12 +389,13 @@ namespace placamera::internal
                 {
                     // Pixel rounding and Brown inversion can place a true horizon ray slightly outside the unit disk.
                     bearing = {x / radius, y / radius, 0.0};
-                    ImageCoordinate boundary{};
-                    if (!projectCameraPoint(intrinsics, distortion, model, bearing, &boundary))
+                    const auto projected = projectCameraPoint(intrinsics, distortion, model, bearing, options);
+                    if (!projected)
                     {
                         return EvaluationResult<Vector3>::failure(CameraErrorCode::OutsideModelDomain,
                                                                   "invalid orthographic horizon ray");
                     }
+                    const auto boundary = projected.value();
                     achieved_precision = std::max(std::abs(boundary.sample - image.sample),
                                                   std::abs(boundary.line - image.line));
                     if (achieved_precision > options.desiredPrecisionPixels)
@@ -393,7 +411,8 @@ namespace placamera::internal
             {
                 const double radius = std::hypot(x, y);
                 if ((model == FrameProjectionModel::Fisheye && radius >= HalfPi) ||
-                    (model == FrameProjectionModel::EquidistantFisheye && radius >= Pi) ||
+                    (model == FrameProjectionModel::EquidistantFisheye &&
+                     radius >= (distortion.direction == DistortionDirection::ObservedToIdeal ? HalfPi : Pi)) ||
                     (model == FrameProjectionModel::EquisolidFisheye && radius >= 2.0))
                 {
                     return EvaluationResult<Vector3>::failure(
@@ -462,6 +481,8 @@ namespace placamera::internal
                 return EvaluationResult<Vector3>::failure(CameraErrorCode::UnsupportedModel,
                                                           "frame projection model is unsupported");
             }
+            if (distortion.direction == DistortionDirection::ObservedToIdeal)
+                bearing = intrinsics.axes.solve(bearing);
             const double norm_squared = bearing[0] * bearing[0] + bearing[1] * bearing[1] + bearing[2] * bearing[2];
             if (!std::isfinite(norm_squared) || norm_squared <= MinimumDirectionNorm)
             {
@@ -513,65 +534,27 @@ namespace placamera::internal
                options.maximumIterations > 0;
     }
 
+    FixedDirectionPlane fixedDirectionPlane(const FixedDirectionDecentering& fixed, double x, double y) noexcept
+    {
+        // The Apollo 15 mapping camera is one example of this pinhole lens correction.
+        // Use the same length unit on both axes before evaluating the physical radius.
+        const double u = fixed.aspect * x;
+        return {u*u + y*y, -std::sin(fixed.phiRadians) / fixed.aspect, std::cos(fixed.phiRadians)};
+    }
+
     std::array<NormalizedCoordinate, 2>
     brownJacobian(const BrownConradyDistortion& d, double x, double y) noexcept
     {
-        // The decentering field is r² p + 2 (p . v) v, with v = (x,y).
-        const bool meta = d.tangentialConvention == BrownTangentialConvention::Metashape;
-        const double px = meta ? d.tangentialP1 : d.tangentialP2;
-        const double py = meta ? d.tangentialP2 : d.tangentialP1;
-        const double s = x * x + y * y;
-        const double radial = 1 + s * (d.radialK1 + s * (d.radialK2 + s * (d.radialK3 + s * d.radialK4)));
-        const double dr = 2 * (d.radialK1 + s * (2 * d.radialK2 + s * (3 * d.radialK3 + 4 * s * d.radialK4)));
-        const double scale = 1 + s * (d.tangentialP3 + s * d.tangentialP4);
-        const double ds = 2 * (d.tangentialP3 + 2 * s * d.tangentialP4);
-        const double dot2 = 2 * (px * x + py * y);
-        const double tx = ds * (px * s + dot2 * x);
-        const double ty = ds * (py * s + dot2 * y);
-        const double off = dr * x * y + 2 * scale * (py * x + px * y);
-        return {{{radial + dr * x * x + scale * (dot2 + 4 * px * x) + tx * x, off + tx * y},
-                 {off + ty * x, radial + dr * y * y + scale * (dot2 + 4 * py * y) + ty * y}}};
+        const auto j = kernel::detail::derivative(kernelBrown(d), x, y);
+        return {{{j.xx, j.xy}, {j.yx, j.yy}}};
     }
 
     void distort(
         const BrownConradyDistortion& distortion, double x, double y, double* distortedX, double* distortedY) noexcept
     {
-        const double x_squared = x * x;
-        const double y_squared = y * y;
-        const double radius_squared = x_squared + y_squared;
-        const double radius_fourth = radius_squared * radius_squared;
-        const double radius_sixth = radius_fourth * radius_squared;
-        const double radius_eighth = radius_fourth * radius_fourth;
-        const double radial_delta = distortion.radialK1 * radius_squared + distortion.radialK2 * radius_fourth +
-                                    distortion.radialK3 * radius_sixth + distortion.radialK4 * radius_eighth;
-        if (distortion.tangentialConvention == BrownTangentialConvention::Metashape)
-        {
-            double diagonal_x = 3.0 * x;
-            diagonal_x *= x;
-            diagonal_x += y_squared;
-            double diagonal_y = 3.0 * y;
-            diagonal_y *= y;
-            diagonal_y += x_squared;
-            double cross_x = distortion.tangentialP2 + distortion.tangentialP2;
-            cross_x *= x;
-            cross_x *= y;
-            double cross_y = distortion.tangentialP1 + distortion.tangentialP1;
-            cross_y *= x;
-            cross_y *= y;
-            const double tangential_scale =
-                1.0 + distortion.tangentialP3 * radius_squared + distortion.tangentialP4 * radius_fourth;
-            const double tangential_x = (distortion.tangentialP1 * diagonal_x + cross_x) * tangential_scale;
-            const double tangential_y = (cross_y + distortion.tangentialP2 * diagonal_y) * tangential_scale;
-            *distortedX = x + (x * radial_delta + tangential_x);
-            *distortedY = y + (y * radial_delta + tangential_y);
-            return;
-        }
-
-        const double radial = 1.0 + radial_delta;
-        *distortedX = x * radial + 2.0 * distortion.tangentialP1 * x * y +
-                      distortion.tangentialP2 * (radius_squared + 2.0 * x_squared);
-        *distortedY = y * radial + distortion.tangentialP1 * (radius_squared + 2.0 * y_squared) +
-                      2.0 * distortion.tangentialP2 * x * y;
+        const auto p = kernel::detail::evaluate(kernelBrown(distortion), x, y);
+        *distortedX = p.x;
+        *distortedY = p.y;
     }
 
     Vector3 worldToCamera(const Pose& pose, const Vector3& world) noexcept
@@ -637,6 +620,52 @@ namespace placamera::internal
         return normalized;
     }
 
+    EvaluationResult<NormalizedCoordinate> invertBrown(const FrameIntrinsics& intrinsics,
+                                                        const BrownConradyDistortion& distortion,
+                                                        const NormalizedCoordinate& initial,
+                                                        const ImageCoordinate& image,
+                                                        const EvaluationOptions& options)
+    {
+        auto [x, y] = initial;
+        const auto brown = kernelBrown(distortion);
+        double achieved_precision = 0.0;
+        for (int iteration = 0; iteration < options.maximumIterations; ++iteration)
+        {
+            const auto [distorted_x, distorted_y] = kernel::detail::evaluate(brown, x, y);
+            const ImageCoordinate current = pixelFromPlane(intrinsics, distorted_x, distorted_y);
+            const double residual_sample = current.sample - image.sample;
+            const double residual_line = current.line - image.line;
+            achieved_precision = std::max(std::abs(residual_sample), std::abs(residual_line));
+            // Aim for sub-nanopixel round trips on the physical path. Honour a smaller
+            // iteration budget once the caller's requested accuracy is met.
+            if (achieved_precision <= options.desiredPrecisionPixels &&
+                (distortion.direction == DistortionDirection::IdealToObserved ||
+                 achieved_precision <= 1.0e-12 || iteration + 1 == options.maximumIterations))
+            {
+                return EvaluationResult<NormalizedCoordinate>::success({x, y}, achieved_precision);
+            }
+
+            const auto [j00, j01, j10, j11] = kernel::detail::derivative(brown, x, y);
+            const double determinant = j00 * j11 - j01 * j10;
+            if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-15)
+            {
+                return EvaluationResult<NormalizedCoordinate>::failure(
+                    CameraErrorCode::NonConvergence, "frame distortion inverse has a singular Jacobian");
+            }
+            const double dx = distorted_x - initial[0];
+            const double dy = distorted_y - initial[1];
+            x -= (j11 * dx - j01 * dy) / determinant;
+            y -= (-j10 * dx + j00 * dy) / determinant;
+            if (!std::isfinite(x) || !std::isfinite(y))
+            {
+                return EvaluationResult<NormalizedCoordinate>::failure(
+                    CameraErrorCode::NonConvergence, "frame distortion inverse produced a non-finite iterate");
+            }
+        }
+        return EvaluationResult<NormalizedCoordinate>::failure(
+            CameraErrorCode::NonConvergence, "frame distortion inverse did not reach the requested pixel precision");
+    }
+
     EvaluationResult<NormalizedCoordinate>
     undistort(const FramePinholeDefinition& definition, const ImageCoordinate& image, const EvaluationOptions& options)
     {
@@ -671,7 +700,17 @@ namespace placamera::internal
 
         double x = initial[0];
         double y = initial[1];
-        if (distortion.radialK1 == 0.0 && distortion.radialK2 == 0.0 && distortion.radialK3 == 0.0 &&
+        if (distortion.direction == DistortionDirection::ObservedToIdeal)
+        {
+            double ideal_x, ideal_y;
+            distort(distortion, x, y, &ideal_x, &ideal_y);
+            if (!std::isfinite(ideal_x) || !std::isfinite(ideal_y))
+                return EvaluationResult<NormalizedCoordinate>::failure(
+                    CameraErrorCode::OutsideModelDomain, "non-finite corrected image coordinate");
+            return EvaluationResult<NormalizedCoordinate>::success({ideal_x, ideal_y}, 0.0);
+        }
+        if (distortion.affineX == 0.0 && distortion.affineY == 0.0 &&
+            distortion.radialK1 == 0.0 && distortion.radialK2 == 0.0 && distortion.radialK3 == 0.0 &&
             distortion.radialK4 == 0.0 && distortion.tangentialP1 == 0.0 && distortion.tangentialP2 == 0.0 &&
             distortion.tangentialP3 == 0.0 && distortion.tangentialP4 == 0.0)
         {
@@ -707,42 +746,7 @@ namespace placamera::internal
             return EvaluationResult<NormalizedCoordinate>::success({x, y}, achieved_precision);
         }
 
-        double achieved_precision = 0.0;
-        for (int iteration = 0; iteration < options.maximumIterations; ++iteration)
-        {
-            double distorted_x = 0.0;
-            double distorted_y = 0.0;
-            distort(distortion, x, y, &distorted_x, &distorted_y);
-            const ImageCoordinate current = pixelFromPlane(intrinsics, distorted_x, distorted_y);
-            const double residual_sample = current.sample - image.sample;
-            const double residual_line = current.line - image.line;
-            achieved_precision = std::max(std::abs(residual_sample), std::abs(residual_line));
-            if (achieved_precision <= options.desiredPrecisionPixels)
-            {
-                return EvaluationResult<NormalizedCoordinate>::success({x, y}, achieved_precision);
-            }
-
-            const auto jacobian = brownJacobian(distortion, x, y);
-            const auto& [j00, j01] = jacobian[0];
-            const auto& [j10, j11] = jacobian[1];
-            const double determinant = j00 * j11 - j01 * j10;
-            if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-15)
-            {
-                return EvaluationResult<NormalizedCoordinate>::failure(
-                    CameraErrorCode::NonConvergence, "frame distortion inverse has a singular Jacobian");
-            }
-            const double dx = distorted_x - initial[0];
-            const double dy = distorted_y - initial[1];
-            x -= (j11 * dx - j01 * dy) / determinant;
-            y -= (-j10 * dx + j00 * dy) / determinant;
-            if (!std::isfinite(x) || !std::isfinite(y))
-            {
-                return EvaluationResult<NormalizedCoordinate>::failure(
-                    CameraErrorCode::NonConvergence, "frame distortion inverse produced a non-finite iterate");
-            }
-        }
-        return EvaluationResult<NormalizedCoordinate>::failure(
-            CameraErrorCode::NonConvergence, "frame distortion inverse did not reach the requested pixel precision");
+        return invertBrown(intrinsics, distortion, initial, image, options);
     }
 
     EvaluationResult<Projection> projectFrame(const FrameId& groundFrame,
@@ -812,28 +816,23 @@ namespace placamera::internal
 
         const Vector3 base_camera = worldToCamera(pose, ground.position);
         Vector3 effective_camera = base_camera;
-        double precision = 0.0;
-        ImageCoordinate image{};
-        if (!projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, &image))
-        {
-            return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
-                                                         "ground coordinate lies outside the projection domain");
-        }
+        const auto initial = projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, options);
+        if (!initial)
+            return EvaluationResult<Projection>::failure(initial.error());
+        auto image = initial.value();
+        double precision = initial.achievedPrecisionPixels();
         if (acquisition.rollingShutterMode != RollingShutterMode::Disabled && !acquisition.rollingShutter.isIdentity())
         {
             for (int iteration = 0; iteration < options.maximumIterations; ++iteration)
             {
                 effective_camera =
                     applyRollingMotion(acquisition.rollingShutter, base_camera, rollingScan(image.line, imageSize));
-                ImageCoordinate next{};
-                if (!projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, &next))
-                {
-                    return EvaluationResult<Projection>::failure(
-                        CameraErrorCode::OutsideModelDomain,
-                        "rolling-shutter motion moved the coordinate outside the projection domain");
-                }
-                // Evaluate the fixed-point residual at the returned pixel.
-                precision = std::max(std::abs(next.sample - image.sample), std::abs(next.line - image.line));
+                const auto step = projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, options);
+                if (!step)
+                    return EvaluationResult<Projection>::failure(step.error());
+                const auto& next = step.value();
+                precision = std::max({std::abs(next.sample - image.sample), std::abs(next.line - image.line),
+                                      step.achievedPrecisionPixels()});
                 if (precision <= options.desiredPrecisionPixels)
                 {
                     break;
@@ -892,12 +891,10 @@ namespace placamera::internal
                                                   effective_camera,
                                                   rollingScan(observationLine, imageSize));
         }
-        ImageCoordinate image{};
-        if (!projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, &image))
-        {
-            return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
-                                                         "ground coordinate lies outside the projection domain");
-        }
+        const auto initial = projectCameraPoint(intrinsics, distortion, projectionModel, effective_camera, options);
+        if (!initial)
+            return EvaluationResult<Projection>::failure(initial.error());
+        auto image = initial.value();
         if (options.requireInsideImage && !insideImage(image, imageSize))
         {
             return EvaluationResult<Projection>::failure(CameraErrorCode::OutsideModelDomain,
@@ -913,7 +910,8 @@ namespace placamera::internal
                                                          "ground coordinate is outside the forward projection domain");
         }
         return EvaluationResult<Projection>::success(
-            Projection{image, in_front ? std::optional<double>(forward_depth) : std::nullopt, captureTime});
+            Projection{image, in_front ? std::optional<double>(forward_depth) : std::nullopt, captureTime},
+            initial.achievedPrecisionPixels());
     }
 
     EvaluationResult<ImagingLocus>

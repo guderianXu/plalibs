@@ -3,7 +3,7 @@
 
 #include <cpl_vsi.h>
 #include <gdal_priv.h>
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 
 #include <placamera/rpc_raster.h>
 
@@ -67,7 +67,7 @@ namespace
 
 } // namespace
 
-TEST(RpcRasterIO, ParsesStandardGdalMetadata)
+PT_TEST(RpcRasterIO, ParsesStandardGdalMetadata)
 {
     const placamera::RpcParameters source = linearRpcParameters(-0.25);
     RpcMetadata metadata = metadataFor(source);
@@ -75,36 +75,36 @@ TEST(RpcRasterIO, ParsesStandardGdalMetadata)
     metadata["err_rand"] = "1.25";
 
     const auto restored_result = rpcParametersFromMetadata(metadata);
-    ASSERT_TRUE(restored_result) << restored_result.message();
+    PLACAMERA_ASSERT_OK(restored_result);
     const auto& restored = restored_result.value();
-    ASSERT_TRUE(restored.errorBiasMeters.has_value());
-    ASSERT_TRUE(restored.errorRandomMeters.has_value());
-    EXPECT_DOUBLE_EQ(*restored.errorBiasMeters, 2.5);
-    EXPECT_DOUBLE_EQ(*restored.errorRandomMeters, 1.25);
-    EXPECT_EQ(restored.sampleNumerator, source.sampleNumerator);
+    PT_ASSERT_TRUE(restored.errorBiasMeters.has_value());
+    PT_ASSERT_TRUE(restored.errorRandomMeters.has_value());
+    PT_EXPECT_DOUBLE_EQ(*restored.errorBiasMeters, 2.5);
+    PT_EXPECT_DOUBLE_EQ(*restored.errorRandomMeters, 1.25);
+    PT_EXPECT_EQ(restored.sampleNumerator, source.sampleNumerator);
 }
 
-TEST(RpcRasterIO, RejectsIncompleteMetadata)
+PT_TEST(RpcRasterIO, RejectsIncompleteMetadata)
 {
     RpcMetadata metadata = metadataFor(linearRpcParameters(0.25));
     metadata.erase("LINE_NUM_COEFF");
     const auto parameters = rpcParametersFromMetadata(metadata);
-    EXPECT_FALSE(parameters);
-    EXPECT_NE(parameters.message().find("LINE_NUM_COEFF"), std::string::npos);
+    PT_EXPECT_FALSE(parameters);
+    PT_EXPECT_NE(parameters.message().find("LINE_NUM_COEFF"), std::string::npos);
 }
 
-TEST(RpcRasterIO, ImportsIdentifiedTypedInstanceFromGdalRaster)
+PT_TEST(RpcRasterIO, ImportsIdentifiedTypedInstanceFromGdalRaster)
 {
     GDALAllRegister();
     constexpr const char* rasterPath = "/vsimem/plascan_rpc_camera_test.tif";
     GDALDriver* driver = GetGDALDriverManager()->GetDriverByName("GTiff");
-    ASSERT_NE(driver, nullptr);
+    PT_ASSERT_NE(driver, nullptr);
     GDALDataset* dataset = driver->Create(rasterPath, 16, 12, 1, GDT_Byte, nullptr);
-    ASSERT_NE(dataset, nullptr);
+    PT_ASSERT_NE(dataset, nullptr);
     const RpcMetadata metadata = metadataFor(linearRpcParameters(0.25));
     for (const auto& [key, value] : metadata)
     {
-        ASSERT_EQ(dataset->SetMetadataItem(key.c_str(), value.c_str(), "RPC"), CE_None);
+        PT_ASSERT_EQ(dataset->SetMetadataItem(key.c_str(), value.c_str(), "RPC"), CE_None);
     }
     GDALClose(dataset);
 
@@ -113,10 +113,10 @@ TEST(RpcRasterIO, ImportsIdentifiedTypedInstanceFromGdalRaster)
                                              placamera::CameraInstanceId("rpc-instance"),
                                              placamera::ImageId("rpc-image"),
                                              placamera::FrameId("EPSG:4978"));
-    ASSERT_TRUE(camera) << camera.message();
-    EXPECT_EQ(camera.value()->imageSize().samples, 16);
-    EXPECT_EQ(camera.value()->imageSize().lines, 12);
-    EXPECT_DOUBLE_EQ(camera.value()->rpcDefinition().parameters().longitudeOffset, 110.0);
-    EXPECT_EQ(camera.value()->instanceId().value(), "rpc-instance");
-    EXPECT_EQ(VSIUnlink(rasterPath), 0);
+    PLACAMERA_ASSERT_OK(camera);
+    PT_EXPECT_EQ(camera.value()->imageSize().samples, 16);
+    PT_EXPECT_EQ(camera.value()->imageSize().lines, 12);
+    PT_EXPECT_DOUBLE_EQ(camera.value()->rpcDefinition().parameters().longitudeOffset, 110.0);
+    PT_EXPECT_EQ(camera.value()->instanceId().value(), "rpc-instance");
+    PT_EXPECT_EQ(VSIUnlink(rasterPath), 0);
 }

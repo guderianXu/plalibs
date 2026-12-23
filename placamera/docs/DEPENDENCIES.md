@@ -9,6 +9,9 @@ becoming the library's public ABI.
 
 | Scope | Dependency | Linkage | Reason |
 |---|---|---|---|
+| `placamera::kernel` | C++17 or CUDA C++17 | Header only | Fixed-size numeric types and functions. Installed kernel-only consumers do not need the core dependencies. |
+| `placamera::kernel_io` | C++17 consumer, C++20 library build | Private core linkage | Loads TSAI on the host without exposing the full model headers. |
+| Device tests | CUDA compiler and runtime | Optional, test only | `PLACAMERA_BUILD_CUDA_TESTS=ON` adds device tests when unit tests are enabled. |
 | Runtime core | C++20 standard library | Required | Arrays, ownership, strings, errors, and API containers. |
 | Runtime core | PlaMatrix | Required, private | Shared fixed-size matrices, rotations, quaternions, and numerical validation without exporting matrix types through the camera API. |
 | Dataset import | TinyXML2 | Required, private | Structured Metashape XML traversal and strict numeric field extraction without regex-based parsing. |
@@ -17,7 +20,7 @@ becoming the library's public ABI.
 | Canonical state and ISD decoding | nlohmann/json | Optional, private | Used only by `placamera::state`; public APIs exchange strings and opaque state rather than JSON DOM types. |
 | RPC raster files | GDAL | Optional, private | Used only by `placamera::gdal` to open rasters and sidecars; public APIs expose PlaCamera and standard-library types. |
 | Build/install | CMake 3.21+ | Required at build time | Target export, relocatable package config, and consumer discovery. |
-| Unit tests | GTest | Optional, private | Used only when `PLACAMERA_BUILD_TESTS=ON`; never appears in installed headers or link interfaces. |
+| Unit tests | PlaTest 0.3 | Optional, private | Used only when `PLACAMERA_BUILD_TESTS=ON`; never appears in installed headers or link interfaces. |
 
 The core deliberately does not require Qt, OpenCV, GDAL, Eigen, PlaBundle, Boost,
 fmt, spdlog, PROJ, a JSON implementation, or csmapi. General

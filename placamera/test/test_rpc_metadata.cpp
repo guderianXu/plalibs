@@ -1,11 +1,11 @@
 #include <placamera/rpc_metadata.h>
 
-#include <gtest/gtest.h>
+#include <platest/platest.hpp>
 
-TEST(PlaCameraRpcMetadata, RejectsIncompleteDomainWithKeyName)
+PT_TEST(PlaCameraRpcMetadata, RejectsIncompleteDomainWithKeyName)
 {
     const auto parameters = placamera::rpcParametersFromMetadata({{"line_off", "1"}});
-    EXPECT_FALSE(parameters);
-    EXPECT_EQ(parameters.errorCode(), placamera::CameraErrorCode::ParseFailure);
-    EXPECT_NE(parameters.message().find("SAMP_OFF"), std::string::npos);
+    PT_EXPECT_FALSE(parameters);
+    PT_EXPECT_EQ(parameters.errorCode(), placamera::CameraErrorCode::ParseFailure);
+    PT_EXPECT_NE(parameters.message().find("SAMP_OFF"), std::string::npos);
 }

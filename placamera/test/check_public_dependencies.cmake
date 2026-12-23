@@ -13,7 +13,7 @@ foreach(_header IN LISTS _placamera_public_headers)
     endif()
     foreach(_forbidden
             "xjw::" "PlaScan" "plascan" "PlaPoint" "plapoint"
-            "PlaMatrix" "plamatrix" "PlaBundle" "plabundle"
+            "PlaMatrix" "plamatrix" "PlaBundle" "plabundle" "PlaTest" "platest"
             "OpenCV" "opencv" "GDAL" "gdal" "nlohmann" "Eigen"
             "/home/" "/Users/" "/workspace/")
         string(FIND "${_contents}" "${_forbidden}" _position)

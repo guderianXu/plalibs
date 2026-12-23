@@ -1,4 +1,15 @@
-include(GoogleTest)
+add_executable(test_frame_kernel test_frame_kernel.cpp)
+target_link_libraries(test_frame_kernel PRIVATE placamera::kernel_io platest::main)
+target_compile_definitions(test_frame_kernel PRIVATE PLACAMERA_TSAI_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tsai")
+set_target_properties(test_frame_kernel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+if(PLACAMERA_BUILD_CUDA_TESTS)
+    target_sources(test_frame_kernel PRIVATE test_frame_kernel_cuda.cu)
+    if(MSVC)
+        target_compile_options(test_frame_kernel PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=/utf-8>)
+    endif()
+    set_target_properties(test_frame_kernel PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON CUDA_EXTENSIONS OFF)
+endif()
+platest_discover_tests(test_frame_kernel TEST_PREFIX "PlaCamera.")
 
 add_executable(test_placamera
     public_header_calibration.cpp
@@ -44,13 +55,15 @@ add_executable(test_placamera
     test_rpc_camera.cpp
     test_rpc_metadata.cpp
     test_result.cpp
+    test_fixed_direction_tsai.cpp
+    test_physical_tsai.cpp
     test_tsai_file.cpp
     test_types.cpp
     test_tsai.cpp
 )
 target_link_libraries(test_placamera PRIVATE
     placamera::placamera
-    GTest::gtest_main
+    platest::main
 )
 if(PROJECT_IS_TOP_LEVEL)
     set(_placamera_test_tmp_root "${CMAKE_BINARY_DIR}/tmp/placamera-project-import")
@@ -62,18 +75,18 @@ target_compile_definitions(test_placamera PRIVATE
     PLACAMERA_TSAI_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tsai"
 )
 set_target_properties(test_placamera PROPERTIES CXX_EXTENSIONS OFF)
-gtest_discover_tests(test_placamera TEST_PREFIX "PlaCamera.")
+platest_discover_tests(test_placamera TEST_PREFIX "PlaCamera.")
 
 add_executable(test_linescan_hot_path_allocations test_linescan_hot_path_allocations.cpp)
-target_link_libraries(test_linescan_hot_path_allocations PRIVATE placamera::placamera)
+target_link_libraries(test_linescan_hot_path_allocations PRIVATE placamera::placamera platest::main)
 set_target_properties(test_linescan_hot_path_allocations PROPERTIES CXX_EXTENSIONS OFF)
-add_test(NAME PlaCamera.LineScanHotPathZeroAllocations COMMAND test_linescan_hot_path_allocations)
+platest_discover_tests(test_linescan_hot_path_allocations)
 
 if(TARGET placamera::state)
     add_executable(test_placamera_state test_isd.cpp test_isd_file.cpp test_state_codec.cpp)
     target_link_libraries(test_placamera_state PRIVATE
         placamera::state
-        GTest::gtest_main
+        platest::main
     )
     target_compile_definitions(test_placamera_state PRIVATE PLACAMERA_TEST_TMP_ROOT="${_placamera_test_tmp_root}")
     if(NOT PROJECT_IS_TOP_LEVEL AND EXISTS "${CMAKE_SOURCE_DIR}/testData")
@@ -82,7 +95,7 @@ if(TARGET placamera::state)
         )
     endif()
     set_target_properties(test_placamera_state PROPERTIES CXX_EXTENSIONS OFF)
-    gtest_discover_tests(test_placamera_state TEST_PREFIX "PlaCameraState.")
+    platest_discover_tests(test_placamera_state TEST_PREFIX "PlaCameraState.")
 endif()
 
 if(TARGET placamera::gdal)
@@ -90,10 +103,10 @@ if(TARGET placamera::gdal)
     target_link_libraries(test_placamera_gdal PRIVATE
         placamera::gdal
         GDAL::GDAL
-        GTest::gtest_main
+        platest::main
     )
     set_target_properties(test_placamera_gdal PROPERTIES CXX_EXTENSIONS OFF)
-    gtest_discover_tests(test_placamera_gdal TEST_PREFIX "PlaCameraGdal.")
+    platest_discover_tests(test_placamera_gdal TEST_PREFIX "PlaCameraGdal.")
 endif()
 
 if(TARGET placamera::reference)
@@ -108,14 +121,14 @@ if(TARGET placamera::reference)
     )
     target_link_libraries(test_placamera_reference PRIVATE
         placamera::reference
-        GTest::gtest_main
+        platest::main
         nlohmann_json::nlohmann_json
     )
     target_compile_definitions(test_placamera_reference PRIVATE
         PLACAMERA_METALIGN_CAMERA_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/metalign/camera_contract_v1.json"
     )
     set_target_properties(test_placamera_reference PROPERTIES CXX_EXTENSIONS OFF)
-    gtest_discover_tests(test_placamera_reference TEST_PREFIX "PlaCameraReference.")
+    platest_discover_tests(test_placamera_reference TEST_PREFIX "PlaCameraReference.")
 endif()
 
 add_test(

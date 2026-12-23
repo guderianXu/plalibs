@@ -33,11 +33,23 @@ namespace placamera
     Result<TsaiFramePinhole>
     loadTsaiFramePinhole(const std::filesystem::path& path, CameraDefinitionId definitionId, FrameId worldFrame);
 
-    /** Write a PlaCamera frame camera using ASP/Tsai units and field names. */
+    /** Serialization of seven-parameter lenses only. Other lens types retain their own formats. */
+    enum class TsaiAffineFormat
+    {
+        BrownConradyAffine,
+        LegacyExtensions,
+    };
+
+    /** Seven-parameter lenses default to VERSION_4 with millimetre intrinsics. */
     Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera);
+
+    Result<void> writeTsaiFramePinhole(std::ostream& output, const TsaiFramePinhole& camera, TsaiAffineFormat format);
 
     /** Validate and write an ASP/Tsai camera file. */
     Result<void> saveTsaiFramePinhole(const TsaiFramePinhole& camera, const std::filesystem::path& path);
+
+    Result<void> saveTsaiFramePinhole(const TsaiFramePinhole& camera, const std::filesystem::path& path,
+                                      TsaiAffineFormat format);
 
     /** Write a versioned Tsai record with pitch one and deterministic 12-digit numeric fields. */
     Result<void> writeTsaiPixelCamera(std::ostream& output, const TsaiPixelCamera& camera);

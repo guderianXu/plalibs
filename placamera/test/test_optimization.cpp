@@ -2,7 +2,7 @@
 #include <placamera/linescan_camera.h>
 #include <placamera/rpc_camera.h>
 
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 
 #include <array>
 #include <limits>
@@ -80,65 +80,65 @@ namespace
                                      LineTiming{0.5, 0.0, 0.1, TimeScale::Tdb, {}});
     }
 
-    TEST(OptimizationContractTest, AppliesFramePoseAndCalibrationUpdatesWithIdentityRules)
+    PT_TEST(OptimizationContractTest, AppliesFramePoseAndCalibrationUpdatesWithIdentityRules)
     {
         const FramePinholeModel model = makeFrameModel();
         const OptimizationLayout layout = model.optimizationLayout();
-        EXPECT_TRUE(layout.isValid());
-        EXPECT_EQ(layout.parameterCount(), 15U);
-        EXPECT_TRUE(model.capabilities().contains(CapabilityKind::Optimization));
+        PT_EXPECT_TRUE(layout.isValid());
+        PT_EXPECT_EQ(layout.parameterCount(), 15U);
+        PT_EXPECT_TRUE(model.capabilities().contains(CapabilityKind::Optimization));
 
         std::vector<double> pose_delta(15, 0.0);
         pose_delta[3] = 1.0;
         auto pose_update =
             model.withOptimizationUpdate({CameraInstanceId("frame-pose-updated"), std::nullopt, pose_delta});
-        ASSERT_TRUE(pose_update) << pose_update.message();
+        PLACAMERA_ASSERT_OK(pose_update);
         const auto* pose_model = dynamic_cast<const FramePinholeModel*>(pose_update.value().get());
-        ASSERT_NE(pose_model, nullptr);
-        EXPECT_DOUBLE_EQ(pose_model->pose().center[0], 1.0);
+        PT_ASSERT_NE(pose_model, nullptr);
+        PT_EXPECT_DOUBLE_EQ(pose_model->pose().center[0], 1.0);
 
         std::vector<double> calibration_delta(15, 0.0);
         calibration_delta[6] = 10.0;
         const auto missing_definition =
             model.withOptimizationUpdate({CameraInstanceId("frame-invalid"), std::nullopt, calibration_delta});
-        EXPECT_FALSE(missing_definition);
+        PT_EXPECT_FALSE(missing_definition);
 
         auto calibration_update = model.withOptimizationUpdate(
             {CameraInstanceId("frame-calibrated"), CameraDefinitionId("frame-definition-2"), calibration_delta});
-        ASSERT_TRUE(calibration_update) << calibration_update.message();
+        PLACAMERA_ASSERT_OK(calibration_update);
         const auto* calibrated = dynamic_cast<const FramePinholeModel*>(calibration_update.value().get());
-        ASSERT_NE(calibrated, nullptr);
-        EXPECT_DOUBLE_EQ(calibrated->pinholeDefinition().intrinsics().focalX, 110.0);
-        EXPECT_EQ(calibrated->definitionId(), CameraDefinitionId("frame-definition-2"));
+        PT_ASSERT_NE(calibrated, nullptr);
+        PT_EXPECT_DOUBLE_EQ(calibrated->pinholeDefinition().intrinsics().focalX, 110.0);
+        PT_EXPECT_EQ(calibrated->definitionId(), CameraDefinitionId("frame-definition-2"));
     }
 
-    TEST(OptimizationContractTest, AppliesRpcAndLineScanInstanceUpdates)
+    PT_TEST(OptimizationContractTest, AppliesRpcAndLineScanInstanceUpdates)
     {
         const RpcModel rpc = makeRpcModel();
-        EXPECT_TRUE(rpc.optimizationLayout().isValid());
-        EXPECT_EQ(rpc.optimizationLayout().parameterCount(), 6U);
+        PT_EXPECT_TRUE(rpc.optimizationLayout().isValid());
+        PT_EXPECT_EQ(rpc.optimizationLayout().parameterCount(), 6U);
         auto rpc_update =
             rpc.withOptimizationUpdate({CameraInstanceId("rpc-updated"), std::nullopt, {1.0, 2.0, 3.0, 4.0, 5.0, 6.0}});
-        ASSERT_TRUE(rpc_update) << rpc_update.message();
+        PLACAMERA_ASSERT_OK(rpc_update);
         const auto* updated_rpc = dynamic_cast<const RpcModel*>(rpc_update.value().get());
-        ASSERT_NE(updated_rpc, nullptr);
-        EXPECT_DOUBLE_EQ(updated_rpc->imageCorrection().sampleOffsetPixels, 1.0);
-        EXPECT_DOUBLE_EQ(updated_rpc->imageCorrection().lineLinePixels, 6.0);
-        EXPECT_TRUE(updated_rpc->capabilities().contains(CapabilityKind::Optimization));
+        PT_ASSERT_NE(updated_rpc, nullptr);
+        PT_EXPECT_DOUBLE_EQ(updated_rpc->imageCorrection().sampleOffsetPixels, 1.0);
+        PT_EXPECT_DOUBLE_EQ(updated_rpc->imageCorrection().lineLinePixels, 6.0);
+        PT_EXPECT_TRUE(updated_rpc->capabilities().contains(CapabilityKind::Optimization));
 
         const LineScanModel line_scan = makeLineScanModel();
-        EXPECT_TRUE(line_scan.optimizationLayout().isValid());
-        EXPECT_EQ(line_scan.optimizationLayout().parameterCount(), 7U);
+        PT_EXPECT_TRUE(line_scan.optimizationLayout().isValid());
+        PT_EXPECT_EQ(line_scan.optimizationLayout().parameterCount(), 7U);
         auto line_update = line_scan.withOptimizationUpdate(
             {CameraInstanceId("line-updated"), std::nullopt, {1.0, 2.0, 3.0, 0.1, 0.2, 0.3, 0.5}});
-        ASSERT_TRUE(line_update) << line_update.message();
+        PLACAMERA_ASSERT_OK(line_update);
         const auto* updated_line = dynamic_cast<const LineScanModel*>(line_update.value().get());
-        ASSERT_NE(updated_line, nullptr);
-        EXPECT_DOUBLE_EQ(updated_line->trajectoryBias().translationMeters[1], 2.0);
-        EXPECT_DOUBLE_EQ(updated_line->trajectoryBias().timeOffsetSeconds, 0.5);
+        PT_ASSERT_NE(updated_line, nullptr);
+        PT_EXPECT_DOUBLE_EQ(updated_line->trajectoryBias().translationMeters[1], 2.0);
+        PT_EXPECT_DOUBLE_EQ(updated_line->trajectoryBias().timeOffsetSeconds, 0.5);
     }
 
-    TEST(OptimizationContractTest, SelectsExtendedFrameCalibrationParameters)
+    PT_TEST(OptimizationContractTest, SelectsExtendedFrameCalibrationParameters)
     {
         const FramePinholeModel model = makeFrameModel();
         auto selection = FrameOptimizationSelection::none();
@@ -149,29 +149,29 @@ namespace
             .set(FrameOptimizationParameter::P3)
             .set(FrameOptimizationParameter::P4);
         const OptimizationLayout layout = model.optimizationLayout(selection);
-        ASSERT_TRUE(layout.isValid());
-        ASSERT_EQ(layout.parameterCount(), 6U);
-        EXPECT_EQ(layout.blocks[0].name, "calibration.f");
-        EXPECT_EQ(layout.blocks[5].name, "calibration.p4");
+        PT_ASSERT_TRUE(layout.isValid());
+        PT_ASSERT_EQ(layout.parameterCount(), 6U);
+        PT_EXPECT_EQ(layout.blocks[0].name, "calibration.f");
+        PT_EXPECT_EQ(layout.blocks[5].name, "calibration.p4");
 
         const std::vector<double> delta{10.0, 2.0, -0.5, 0.01, 0.02, -0.03};
         const auto updated = model.withOptimizationUpdate(
             {CameraInstanceId("extended-updated"), CameraDefinitionId("extended-definition"), delta}, selection);
-        ASSERT_TRUE(updated) << updated.message();
+        PLACAMERA_ASSERT_OK(updated);
         const auto* frame = dynamic_cast<const FramePinholeModel*>(updated.value().get());
-        ASSERT_NE(frame, nullptr);
+        PT_ASSERT_NE(frame, nullptr);
         const FrameCalibration calibration = frame->pinholeDefinition().calibration();
-        EXPECT_DOUBLE_EQ(calibration.f, 110.0);
-        EXPECT_DOUBLE_EQ(calibration.b1, 2.0);
-        EXPECT_DOUBLE_EQ(calibration.b2, -0.5);
-        EXPECT_DOUBLE_EQ(calibration.k4, 0.01);
-        EXPECT_DOUBLE_EQ(calibration.p3, 0.02);
-        EXPECT_DOUBLE_EQ(calibration.p4, -0.03);
-        EXPECT_FALSE(model.withOptimizationUpdate(
+        PT_EXPECT_DOUBLE_EQ(calibration.f, 110.0);
+        PT_EXPECT_DOUBLE_EQ(calibration.b1, 2.0);
+        PT_EXPECT_DOUBLE_EQ(calibration.b2, -0.5);
+        PT_EXPECT_DOUBLE_EQ(calibration.k4, 0.01);
+        PT_EXPECT_DOUBLE_EQ(calibration.p3, 0.02);
+        PT_EXPECT_DOUBLE_EQ(calibration.p4, -0.03);
+        PT_EXPECT_FALSE(model.withOptimizationUpdate(
             {CameraInstanceId("wrong-size"), CameraDefinitionId("wrong-definition"), {0.0}}, selection));
     }
 
-    TEST(OptimizationContractTest, SelectsOnlyApplicableProjectionParametersAndValidatesUpdates)
+    PT_TEST(OptimizationContractTest, SelectsOnlyApplicableProjectionParametersAndValidatesUpdates)
     {
         using Model = FrameProjectionModel;
         using Parameter = FrameOptimizationParameter;
@@ -181,9 +181,9 @@ namespace
             .set(Parameter::Beta)
             .set(Parameter::Omega)
             .set(Parameter::Lambda);
-        EXPECT_EQ(makeFrameModel().optimizationLayout(selection).parameterCount(), 0U);
-        EXPECT_EQ(makeFrameModel(Model::Fisheye).optimizationLayout(selection).parameterCount(), 0U);
-        EXPECT_EQ(makeFrameModel(Model::Spherical).optimizationLayout().parameterCount(), 6U);
+        PT_EXPECT_EQ(makeFrameModel().optimizationLayout(selection).parameterCount(), 0U);
+        PT_EXPECT_EQ(makeFrameModel(Model::Fisheye).optimizationLayout(selection).parameterCount(), 0U);
+        PT_EXPECT_EQ(makeFrameModel(Model::Spherical).optimizationLayout().parameterCount(), 6U);
 
         struct Case
         {
@@ -205,54 +205,54 @@ namespace
                  {Model::Division, {.lambda = 0.125}, {"projection.lambda"}, {-0.25}, {.lambda = -0.125},
                   {std::numeric_limits<double>::infinity()}}})
         {
-            SCOPED_TRACE(frameProjectionModelName(test.projection));
+            PT_SCOPED_TRACE(frameProjectionModelName(test.projection));
             const auto model = makeFrameModel(test.projection, test.initial);
             const auto layout = model.optimizationLayout(selection);
-            ASSERT_TRUE(layout.isValid());
-            ASSERT_EQ(layout.parameterCount(), test.names.size());
-            ASSERT_EQ(layout.blocks.size(), test.names.size());
-            EXPECT_EQ(model.optimizationLayout().parameterCount(), 19U + test.names.size());
+            PT_ASSERT_TRUE(layout.isValid());
+            PT_ASSERT_EQ(layout.parameterCount(), test.names.size());
+            PT_ASSERT_EQ(layout.blocks.size(), test.names.size());
+            PT_EXPECT_EQ(model.optimizationLayout().parameterCount(), 19U + test.names.size());
             for (std::size_t i = 0; i < test.names.size(); ++i)
             {
-                EXPECT_EQ(layout.blocks[i].name, test.names[i]);
-                EXPECT_EQ(layout.blocks[i].offset, i);
-                EXPECT_TRUE(layout.blocks[i].affectsDefinition);
+                PT_EXPECT_EQ(layout.blocks[i].name, test.names[i]);
+                PT_EXPECT_EQ(layout.blocks[i].offset, i);
+                PT_EXPECT_TRUE(layout.blocks[i].affectsDefinition);
             }
             const CameraInstanceId instance("updated");
             const CameraDefinitionId definition("new-definition");
-            EXPECT_FALSE(model.withOptimizationUpdate({instance, std::nullopt, test.delta}, selection));
-            EXPECT_FALSE(model.withOptimizationUpdate({instance, definition, test.invalid}, selection));
+            PT_EXPECT_FALSE(model.withOptimizationUpdate({instance, std::nullopt, test.delta}, selection));
+            PT_EXPECT_FALSE(model.withOptimizationUpdate({instance, definition, test.invalid}, selection));
             const auto result = model.withOptimizationUpdate({instance, definition, test.delta}, selection);
-            ASSERT_TRUE(result) << result.message();
+            PLACAMERA_ASSERT_OK(result);
             const auto* updated = dynamic_cast<const FramePinholeModel*>(result.value().get());
-            ASSERT_NE(updated, nullptr);
-            EXPECT_EQ(updated->pinholeDefinition().intrinsics().projection, test.expected);
-            EXPECT_EQ(model.pinholeDefinition().intrinsics().projection, test.initial);
+            PT_ASSERT_NE(updated, nullptr);
+            PT_EXPECT_EQ(updated->pinholeDefinition().intrinsics().projection, test.expected);
+            PT_EXPECT_EQ(model.pinholeDefinition().intrinsics().projection, test.initial);
         }
     }
 
-    TEST(OptimizationContractTest, RejectsOutOfRangeAndUnusedProjectionCoefficients)
+    PT_TEST(OptimizationContractTest, RejectsOutOfRangeAndUnusedProjectionCoefficients)
     {
         using Model = FrameProjectionModel;
         for (const auto model : {Model::Perspective, Model::Unified, Model::ExtendedUnified, Model::DoubleSphere})
         {
-            EXPECT_THROW(makeFrameModel(model, {.omega = 0.25}), CameraValidationError);
-            EXPECT_THROW(makeFrameModel(model, {.lambda = 0.25}), CameraValidationError);
+            PT_EXPECT_THROW(makeFrameModel(model, {.omega = 0.25}), CameraValidationError);
+            PT_EXPECT_THROW(makeFrameModel(model, {.lambda = 0.25}), CameraValidationError);
         }
-        EXPECT_THROW(makeFrameModel(Model::Fov, {.omega = std::numbers::pi}), CameraValidationError);
-        EXPECT_THROW(makeFrameModel(Model::Fov, {.omega = -std::numbers::pi}), CameraValidationError);
-        EXPECT_THROW(makeFrameModel(Model::Fov, {.lambda = 0.1}), CameraValidationError);
-        EXPECT_THROW(makeFrameModel(Model::Division, {.omega = 0.2}), CameraValidationError);
-        EXPECT_THROW(makeFrameModel(Model::Division, {.lambda = std::numeric_limits<double>::quiet_NaN()}),
+        PT_EXPECT_THROW(makeFrameModel(Model::Fov, {.omega = std::numbers::pi}), CameraValidationError);
+        PT_EXPECT_THROW(makeFrameModel(Model::Fov, {.omega = -std::numbers::pi}), CameraValidationError);
+        PT_EXPECT_THROW(makeFrameModel(Model::Fov, {.lambda = 0.1}), CameraValidationError);
+        PT_EXPECT_THROW(makeFrameModel(Model::Division, {.omega = 0.2}), CameraValidationError);
+        PT_EXPECT_THROW(makeFrameModel(Model::Division, {.lambda = std::numeric_limits<double>::quiet_NaN()}),
                      CameraValidationError);
         for (const auto model : {Model::Fov, Model::Division})
         {
-            EXPECT_THROW(makeFrameModel(model, {.xi = 0.1}), CameraValidationError);
-            EXPECT_THROW(makeFrameModel(model, {.frontHemisphereOnly = true}), CameraValidationError);
+            PT_EXPECT_THROW(makeFrameModel(model, {.xi = 0.1}), CameraValidationError);
+            PT_EXPECT_THROW(makeFrameModel(model, {.frontHemisphereOnly = true}), CameraValidationError);
         }
     }
 
-    TEST(OptimizationContractTest, PlacesSelectedShapeBetweenBrownAndRollingShutter)
+    PT_TEST(OptimizationContractTest, PlacesSelectedShapeBetweenBrownAndRollingShutter)
     {
         CameraAcquisitionState acquisition;
         acquisition.rollingShutterMode = RollingShutterMode::Regularized;
@@ -262,33 +262,33 @@ namespace
             .set(FrameOptimizationParameter::Alpha)
             .set(FrameOptimizationParameter::P4);
         const auto layout = model.optimizationLayout(selection);
-        ASSERT_EQ(layout.blocks.size(), 3U);
-        EXPECT_EQ(layout.blocks[0].name, "calibration.p4");
-        EXPECT_EQ(layout.blocks[1].name, "projection.alpha");
-        EXPECT_EQ(layout.blocks[2].name, "rolling_shutter.translation");
-        EXPECT_EQ(layout.parameterCount(), 4U);
+        PT_ASSERT_EQ(layout.blocks.size(), 3U);
+        PT_EXPECT_EQ(layout.blocks[0].name, "calibration.p4");
+        PT_EXPECT_EQ(layout.blocks[1].name, "projection.alpha");
+        PT_EXPECT_EQ(layout.blocks[2].name, "rolling_shutter.translation");
+        PT_EXPECT_EQ(layout.parameterCount(), 4U);
         const auto result = model.withOptimizationUpdate(
             {CameraInstanceId("updated"), CameraDefinitionId("new-definition"), {0.01, 0.125, 0.1, -0.2}}, selection);
-        ASSERT_TRUE(result) << result.message();
+        PLACAMERA_ASSERT_OK(result);
         const auto* updated = dynamic_cast<const FramePinholeModel*>(result.value().get());
-        ASSERT_NE(updated, nullptr);
-        EXPECT_DOUBLE_EQ(updated->pinholeDefinition().calibration().p4, 0.01);
-        EXPECT_DOUBLE_EQ(updated->pinholeDefinition().intrinsics().projection.xi, 0.5);
-        EXPECT_DOUBLE_EQ(updated->pinholeDefinition().intrinsics().projection.alpha, 0.375);
-        EXPECT_DOUBLE_EQ(updated->acquisition().rollingShutter.translation[0], 0.1);
-        EXPECT_DOUBLE_EQ(updated->acquisition().rollingShutter.translation[1], -0.2);
+        PT_ASSERT_NE(updated, nullptr);
+        PT_EXPECT_DOUBLE_EQ(updated->pinholeDefinition().calibration().p4, 0.01);
+        PT_EXPECT_DOUBLE_EQ(updated->pinholeDefinition().intrinsics().projection.xi, 0.5);
+        PT_EXPECT_DOUBLE_EQ(updated->pinholeDefinition().intrinsics().projection.alpha, 0.375);
+        PT_EXPECT_DOUBLE_EQ(updated->acquisition().rollingShutter.translation[0], 0.1);
+        PT_EXPECT_DOUBLE_EQ(updated->acquisition().rollingShutter.translation[1], -0.2);
     }
 
-    TEST(OptimizationContractTest, RejectsWrongSizedOrNonFiniteUpdates)
+    PT_TEST(OptimizationContractTest, RejectsWrongSizedOrNonFiniteUpdates)
     {
         const FramePinholeModel model = makeFrameModel();
-        EXPECT_FALSE(model.withOptimizationUpdate({CameraInstanceId("short"), std::nullopt, {0.0}}));
+        PT_EXPECT_FALSE(model.withOptimizationUpdate({CameraInstanceId("short"), std::nullopt, {0.0}}));
         std::vector<double> invalid(15, 0.0);
         invalid[0] = std::numeric_limits<double>::quiet_NaN();
-        EXPECT_FALSE(model.withOptimizationUpdate({CameraInstanceId("nan"), std::nullopt, invalid}));
+        PT_EXPECT_FALSE(model.withOptimizationUpdate({CameraInstanceId("nan"), std::nullopt, invalid}));
     }
 
-    TEST(OptimizationContractTest, SelectsRollingShutterParametersByModeAndInitialization)
+    PT_TEST(OptimizationContractTest, SelectsRollingShutterParametersByModeAndInitialization)
     {
         const FramePinholeModel base = makeFrameModel();
         const auto definition = FramePinholeDefinition::create(CameraDefinitionId("rolling-definition"),
@@ -306,9 +306,9 @@ namespace
                                                                               base.captureTime(),
                                                                               regularized);
         const OptimizationLayout regularized_layout = regularized_model.optimizationLayout();
-        EXPECT_EQ(regularized_layout.parameterCount(), 21U);
-        EXPECT_EQ(regularized_layout.blocks.back().name, "rolling_shutter.translation");
-        EXPECT_EQ(regularized_layout.blocks.back().size, 2U);
+        PT_EXPECT_EQ(regularized_layout.parameterCount(), 21U);
+        PT_EXPECT_EQ(regularized_layout.blocks.back().name, "rolling_shutter.translation");
+        PT_EXPECT_EQ(regularized_layout.blocks.back().size, 2U);
 
         CameraAcquisitionState full;
         full.rollingShutterMode = RollingShutterMode::Full;
@@ -319,7 +319,7 @@ namespace
                                                                        base.pose(),
                                                                        base.captureTime(),
                                                                        full);
-        EXPECT_EQ(full_model.optimizationLayout().parameterCount(), 25U);
+        PT_EXPECT_EQ(full_model.optimizationLayout().parameterCount(), 25U);
 
         full.rollingShutterInitialized = true;
         const FramePinholeModel initialized_model = FramePinholeModel::create(CameraInstanceId("initialized"),
@@ -329,7 +329,7 @@ namespace
                                                                               base.pose(),
                                                                               base.captureTime(),
                                                                               full);
-        EXPECT_EQ(initialized_model.optimizationLayout().parameterCount(), 25U);
+        PT_EXPECT_EQ(initialized_model.optimizationLayout().parameterCount(), 25U);
 
         FrameCalibration spherical_calibration;
         spherical_calibration.f = 100.0;
@@ -346,7 +346,7 @@ namespace
                                                                          FrameProjectionModel::Spherical);
         const auto spherical_model = FramePinholeModel::create(
             CameraInstanceId("spherical"), base.imageId(), spherical_definition, base.imageSize(), base.pose());
-        EXPECT_EQ(spherical_model.optimizationLayout().parameterCount(), 6U);
+        PT_EXPECT_EQ(spherical_model.optimizationLayout().parameterCount(), 6U);
     }
 
 } // namespace

@@ -3,7 +3,7 @@
 #include <placamera/reference/MetashapeCameraReferenceAdapter.h>
 #include <placamera/rpc_camera.h>
 
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 #include <nlohmann/json.hpp>
 
 #include <array>
@@ -75,7 +75,7 @@ namespace
         return calibration;
     }
 
-    TEST(MetalignDifferentialFixtureTest, MatchesLineScanProjectionAndSceneTimeOffset)
+    PT_TEST(MetalignDifferentialFixtureTest, MatchesLineScanProjectionAndSceneTimeOffset)
     {
         const Json& source = fixture().at("line_scan");
         LineScanOptics optics;
@@ -111,18 +111,18 @@ namespace
                                                      timing,
                                                      bias);
             const auto projected = model.groundToImage(ground);
-            ASSERT_TRUE(projected) << projected.message();
+            PLACAMERA_ASSERT_OK(projected);
             const auto expected = source.at(case_name).at("expected_pixel").get<std::array<double, 2>>();
-            EXPECT_NEAR(projected.value().image.sample, expected[0], 1.0e-7);
-            EXPECT_NEAR(projected.value().image.line, expected[1], 1.0e-7);
-            ASSERT_TRUE(projected.value().acquisitionTime);
-            EXPECT_NEAR(projected.value().acquisitionTime->seconds,
+            PT_EXPECT_NEAR(projected.value().image.sample, expected[0], 1.0e-7);
+            PT_EXPECT_NEAR(projected.value().image.line, expected[1], 1.0e-7);
+            PT_ASSERT_TRUE(projected.value().acquisitionTime);
+            PT_EXPECT_NEAR(projected.value().acquisitionTime->seconds,
                         source.at(case_name).at("expected_time").get<double>(),
                         1.0e-9);
         }
     }
 
-    TEST(MetalignDifferentialFixtureTest, MatchesCompleteLineScanCalibrationAndDetectorComposition)
+    PT_TEST(MetalignDifferentialFixtureTest, MatchesCompleteLineScanCalibrationAndDetectorComposition)
     {
         const Json& source = fixture().at("line_scan").at("complete_calibration");
         LineScanOptics optics;
@@ -137,10 +137,10 @@ namespace
                                                                 optics,
                                                                 LineScanPixelConvention::ZeroBased);
         const auto projected = lineScanUndistortedFocalToPixel(*zero_definition, focal);
-        ASSERT_TRUE(projected) << projected.message();
+        PLACAMERA_ASSERT_OK(projected);
         const auto expected = source.at("expected_zero_based_projection").get<std::array<double, 2>>();
-        EXPECT_NEAR(projected.value().sample, expected[0], 1.0e-12);
-        EXPECT_NEAR(projected.value().lineResidualPixels, expected[1], 1.0e-12);
+        PT_EXPECT_NEAR(projected.value().sample, expected[0], 1.0e-12);
+        PT_EXPECT_NEAR(projected.value().lineResidualPixels, expected[1], 1.0e-12);
 
         const Json& detector_source = source.at("detector_geometry");
         LineScanDetectorGeometry detector;
@@ -156,14 +156,14 @@ namespace
         const auto detector_definition = LineScanDefinition::create(
             CameraDefinitionId("metalign-complete-detector"), FrameId("fixture-world"), optics);
         const auto detector_projected = lineScanUndistortedFocalToPixel(*detector_definition, focal);
-        ASSERT_TRUE(detector_projected) << detector_projected.message();
+        PLACAMERA_ASSERT_OK(detector_projected);
         const auto detector_expected =
             source.at("expected_pixel_center_detector_projection").get<std::array<double, 2>>();
-        EXPECT_NEAR(detector_projected.value().sample, detector_expected[0], 1.0e-12);
-        EXPECT_NEAR(detector_projected.value().lineResidualPixels, detector_expected[1], 1.0e-12);
+        PT_EXPECT_NEAR(detector_projected.value().sample, detector_expected[0], 1.0e-12);
+        PT_EXPECT_NEAR(detector_projected.value().lineResidualPixels, detector_expected[1], 1.0e-12);
     }
 
-    TEST(MetalignDifferentialFixtureTest, PreservesExactPrincipalPointDecomposition)
+    PT_TEST(MetalignDifferentialFixtureTest, PreservesExactPrincipalPointDecomposition)
     {
         const Json& source = fixture().at("exact_principal_point");
         const auto center = source.at("image_center").get<std::array<double, 2>>();
@@ -181,15 +181,15 @@ namespace
                                                                FrameId("fixture-world"));
         const auto pixel = source.at("pixel").get<std::array<double, 2>>();
         const auto normalized = definition->undistortPixel({pixel[0], pixel[1]});
-        ASSERT_TRUE(normalized) << normalized.message();
+        PLACAMERA_ASSERT_OK(normalized);
         const auto expected = source.at("expected_normalized").get<std::array<double, 2>>();
-        EXPECT_DOUBLE_EQ(normalized.value()[0], expected[0]);
-        EXPECT_DOUBLE_EQ(normalized.value()[1], expected[1]);
-        EXPECT_DOUBLE_EQ(definition->intrinsics().principalX, absolute[0]);
-        EXPECT_DOUBLE_EQ(definition->intrinsics().principalY, absolute[1]);
+        PT_EXPECT_DOUBLE_EQ(normalized.value()[0], expected[0]);
+        PT_EXPECT_DOUBLE_EQ(normalized.value()[1], expected[1]);
+        PT_EXPECT_DOUBLE_EQ(definition->intrinsics().principalX, absolute[0]);
+        PT_EXPECT_DOUBLE_EQ(definition->intrinsics().principalY, absolute[1]);
     }
 
-    TEST(MetalignDifferentialFixtureTest, MatchesGroundRpcAndKeepsNormalizedImageRpcExplicit)
+    PT_TEST(MetalignDifferentialFixtureTest, MatchesGroundRpcAndKeepsNormalizedImageRpcExplicit)
     {
         const Json& source = fixture().at("rpc");
         const auto definition =
@@ -200,10 +200,10 @@ namespace
         const auto identity = RpcModel::create(
             CameraInstanceId("rpc-identity"), ImageId("rpc-image-identity"), definition, ImageSize{1200, 1000});
         const auto uncorrected = identity.groundToImageGeodetic(ground);
-        ASSERT_TRUE(uncorrected) << uncorrected.message();
+        PLACAMERA_ASSERT_OK(uncorrected);
         const auto expected_uncorrected = source.at("expected_uncorrected").get<std::array<double, 2>>();
-        EXPECT_NEAR(uncorrected.value().image.sample, expected_uncorrected[0], 1.0e-10);
-        EXPECT_NEAR(uncorrected.value().image.line, expected_uncorrected[1], 1.0e-10);
+        PT_EXPECT_NEAR(uncorrected.value().image.sample, expected_uncorrected[0], 1.0e-10);
+        PT_EXPECT_NEAR(uncorrected.value().image.line, expected_uncorrected[1], 1.0e-10);
 
         const Json& ground_source = source.at("ground_correction");
         RpcGroundCorrection ground_correction;
@@ -221,11 +221,11 @@ namespace
                                                                  ImageSize{1200, 1000},
                                                                  RpcCorrection::groundCoordinates(ground_correction));
         const auto ground_projected = ground_model.groundToImageGeodetic(ground);
-        ASSERT_TRUE(ground_projected) << ground_projected.message();
+        PLACAMERA_ASSERT_OK(ground_projected);
         const auto expected_ground = ground_source.at("expected_pixel").get<std::array<double, 2>>();
-        EXPECT_NEAR(ground_projected.value().image.sample, expected_ground[0], 1.0e-10);
-        EXPECT_NEAR(ground_projected.value().image.line, expected_ground[1], 1.0e-10);
-        EXPECT_EQ(ground_model.correctionDomain(), RpcCorrectionDomain::GroundCoordinates);
+        PT_EXPECT_NEAR(ground_projected.value().image.sample, expected_ground[0], 1.0e-10);
+        PT_EXPECT_NEAR(ground_projected.value().image.line, expected_ground[1], 1.0e-10);
+        PT_EXPECT_EQ(ground_model.correctionDomain(), RpcCorrectionDomain::GroundCoordinates);
 
         const Json& image_source = source.at("normalized_image_correction");
         RpcImageCorrection image_correction;
@@ -241,15 +241,15 @@ namespace
                                                   ImageSize{1200, 1000},
                                                   image_correction);
         const auto image_projected = image_model.groundToImageGeodetic(ground);
-        ASSERT_TRUE(image_projected) << image_projected.message();
+        PLACAMERA_ASSERT_OK(image_projected);
         const auto expected_image = image_source.at("expected_pixel").get<std::array<double, 2>>();
-        EXPECT_NEAR(image_projected.value().image.sample, expected_image[0], 1.0e-10);
-        EXPECT_NEAR(image_projected.value().image.line, expected_image[1], 1.0e-10);
-        EXPECT_EQ(image_model.correctionDomain(), RpcCorrectionDomain::NormalizedImage);
-        EXPECT_NE(image_projected.value().image.line, ground_projected.value().image.line);
+        PT_EXPECT_NEAR(image_projected.value().image.sample, expected_image[0], 1.0e-10);
+        PT_EXPECT_NEAR(image_projected.value().image.line, expected_image[1], 1.0e-10);
+        PT_EXPECT_EQ(image_model.correctionDomain(), RpcCorrectionDomain::NormalizedImage);
+        PT_EXPECT_NE(image_projected.value().image.line, ground_projected.value().image.line);
     }
 
-    TEST(MetalignDifferentialFixtureTest, ConvertsAnisotropicYprCovarianceToCanonicalTangent)
+    PT_TEST(MetalignDifferentialFixtureTest, ConvertsAnisotropicYprCovarianceToCanonicalTangent)
     {
         const Json& source = fixture().at("reference");
         MetashapeCameraReference reference;
@@ -258,14 +258,14 @@ namespace
             source.at("yaw_pitch_roll_covariance_degrees_squared").get<std::array<double, 9>>();
         const auto adapted = adaptMetashapeCameraReference(
             ImageId("reference-image"), ReferenceSourceId("metalign"), FrameId("fixture-world"), reference);
-        ASSERT_TRUE(adapted) << adapted.message();
-        ASSERT_TRUE(adapted.value().orientation);
-        ASSERT_TRUE(adapted.value().covariance);
+        PLACAMERA_ASSERT_OK(adapted);
+        PT_ASSERT_TRUE(adapted.value().orientation);
+        PT_ASSERT_TRUE(adapted.value().covariance);
 
         const auto expected_rotation = source.at("expected_rotation").get<RotationMatrix>();
         for (std::size_t index = 0; index < expected_rotation.size(); ++index)
         {
-            EXPECT_NEAR((*adapted.value().orientation)[index], expected_rotation[index], 1.0e-14);
+            PT_EXPECT_NEAR((*adapted.value().orientation)[index], expected_rotation[index], 1.0e-14);
         }
         const auto expected_covariance =
             source.at("expected_left_tangent_covariance_radians_squared").get<std::array<double, 9>>();
@@ -274,16 +274,16 @@ namespace
         {
             for (std::size_t column = 0; column < 3; ++column)
             {
-                EXPECT_NEAR(covariance[(row + 3) * 6 + column + 3], expected_covariance[row * 3 + column], 1.0e-15);
+                PT_EXPECT_NEAR(covariance[(row + 3) * 6 + column + 3], expected_covariance[row * 3 + column], 1.0e-15);
             }
         }
-        EXPECT_EQ(adapted.value().covariance->components(), PoseCovarianceComponents::RotationOnly);
+        PT_EXPECT_EQ(adapted.value().covariance->components(), PoseCovarianceComponents::RotationOnly);
     }
 
-    TEST(MetalignDifferentialFixtureTest, RecordsFrozenReferenceRevision)
+    PT_TEST(MetalignDifferentialFixtureTest, RecordsFrozenReferenceRevision)
     {
-        EXPECT_EQ(fixture().at("format"), "placamera-metalignment-camera-contract-v1");
-        EXPECT_EQ(fixture().at("provenance").at("commit"), "e5c7b819f49114df3b93010cb17998593a6b53aa");
+        PT_EXPECT_EQ(fixture().at("format"), "placamera-metalignment-camera-contract-v1");
+        PT_EXPECT_EQ(fixture().at("provenance").at("commit"), "e5c7b819f49114df3b93010cb17998593a6b53aa");
     }
 
 } // namespace

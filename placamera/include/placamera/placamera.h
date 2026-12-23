@@ -6,6 +6,7 @@
 #include "placamera/errors.h"
 #include "placamera/formats.h"
 #include "placamera/frame_camera.h"
+#include "placamera/frame_kernel_adapter.h"
 #include "placamera/frame_numeric_state.h"
 #include "placamera/linescan_camera.h"
 #include "placamera/linescan_numeric_state.h"

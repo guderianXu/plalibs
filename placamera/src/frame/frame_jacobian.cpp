@@ -191,6 +191,13 @@ namespace placamera
         // Parameter derivatives use the explicit calibration layout, even for OpenCV input.
         auto distortionColumns(const BrownConradyDistortion& d, double x, double y)
         {
+            if (d.fixedDirection)
+            {
+                const auto [q, a, b] = internal::fixedDirectionPlane(*d.fixedDirection, x, y);
+                return FrameDistortionJacobian{
+                    {{x*q, x*q*q, x*q*q*q, 0, a*q, a*q*q, 0, 0},
+                     {y*q, y*q*q, y*q*q*q, 0, b*q, b*q*q, 0, 0}}};
+            }
             const bool meta = d.tangentialConvention == BrownTangentialConvention::Metashape;
             const double px = meta ? d.tangentialP1 : d.tangentialP2;
             const double py = meta ? d.tangentialP2 : d.tangentialP1;
@@ -206,16 +213,23 @@ namespace placamera
                  {y * s, y * s * s, y * s * s * s, y * s * s * s * s, xy * scale, yy * scale, dy * s, dy * s * s}}};
         }
 
-        bool cameraDerivatives(const auto& lens, const Vector3& p, Jacobian& j)
+        bool cameraDerivatives(const auto& lens, const Vector3& p, const ImageCoordinate& image, Jacobian& j)
         {
             const auto& k = lens.intrinsics();
             const auto& d = lens.distortion();
             const Model model = lens.projectionModel();
             Point plane{};
-            if (!cameraPlane(model, k.projection, p, &plane) ||
-                !planeDerivatives(model, k.projection, p, plane, j.ground, j.shape))
+            const auto measured = k.axes.apply(p);
+            if (!cameraPlane(model, k.projection, measured, &plane) ||
+                !planeDerivatives(model, k.projection, measured, plane, j.ground, j.shape))
             {
                 return false;
+            }
+            if (d.direction == DistortionDirection::ObservedToIdeal)
+            {
+                const auto& [a, b, c, l, m, n] = k.axes.lower;
+                for (auto& row : j.ground)
+                    row = {a*row[0] + b*row[1] + l*row[2], c*row[1] + m*row[2], n*row[2]};
             }
             const auto [x, y] = plane;
             const double u = k.uAxisSign;
@@ -224,7 +238,25 @@ namespace placamera
             auto pixel = raster;
             double dx = x;
             double dy = y;
-            if (usesBrownDistortion(model))
+            if (d.direction == DistortionDirection::ObservedToIdeal)
+            {
+                // Implicit derivative of B(observed, coefficients) = ideal.
+                dy = v * (image.line - k.principalY) / k.focalY;
+                dx = (u * (image.sample - k.principalX) - k.skew * dy) / k.focalX;
+                const auto jac = internal::brownJacobian(d, dx, dy);
+                const auto& [a, b] = jac[0];
+                const auto& [c, e] = jac[1];
+                const double det = a * e - b * c;
+                if (!std::isfinite(det) || std::abs(det) <= Singular)
+                    return false;
+                const std::array<Point, 2> inverse{{{e / det, -b / det}, {-c / det, a / det}}};
+                pixel = compose(raster, inverse);
+                j.distortion = compose(pixel, distortionColumns(d, dx, dy));
+                for (auto& row : j.distortion)
+                    for (double& value : row)
+                        value = -value;
+            }
+            else if (usesBrownDistortion(model))
             {
                 internal::distort(d, x, y, &dx, &dy);
                 pixel = compose(raster, internal::brownJacobian(d, x, y));
@@ -268,7 +300,7 @@ namespace placamera
             const auto base = internal::worldToCamera(pose, point.position);
             const auto local = multiply(rotation, subtract(base, scaled(motion.translation, scan)));
             Jacobian j;
-            if (!cameraDerivatives(lens, local, j))
+            if (!cameraDerivatives(lens, local, projected.value().image, j))
             {
                 return Result::failure(CameraErrorCode::OutsideModelDomain, "projection derivative is undefined");
             }
@@ -341,7 +373,7 @@ namespace placamera
             const auto rotation = rodrigues(scaled(omega, rollingScan(image.line, camera.imageSize())));
             const auto local = multiply(rotation, transposeMultiply(pose, ray.value().direction));
             Jacobian j;
-            if (!cameraDerivatives(lens, local, j))
+            if (!cameraDerivatives(lens, local, image, j))
             {
                 return Result::failure(CameraErrorCode::OutsideModelDomain, "bearing derivative is undefined");
             }

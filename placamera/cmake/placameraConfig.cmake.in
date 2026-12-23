@@ -1,5 +1,11 @@
 @PACKAGE_INIT@
 
+include("${CMAKE_CURRENT_LIST_DIR}/placameraKernelTargets.cmake")
+set(placamera_kernel_FOUND TRUE)
+if("${placamera_FIND_COMPONENTS}" STREQUAL "kernel")
+    return()
+endif()
+
 include(CMakeFindDependencyMacro)
 find_dependency(placoordinate 0.1 CONFIG REQUIRED COMPONENTS types)
 find_dependency(plamatrix CONFIG REQUIRED)
@@ -8,6 +14,7 @@ find_dependency(OpenMP REQUIRED COMPONENTS CXX)
 
 include("${CMAKE_CURRENT_LIST_DIR}/placameraTargets.cmake")
 set(placamera_core_FOUND TRUE)
+set(placamera_kernel_io_FOUND TRUE)
 set(placamera_state_FOUND FALSE)
 set(placamera_reference_FOUND FALSE)
 set(placamera_gdal_FOUND FALSE)

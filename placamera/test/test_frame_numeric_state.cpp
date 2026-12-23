@@ -1,6 +1,6 @@
 #include <placamera/frame_numeric_state.h>
 
-#include <gtest/gtest.h>
+#include "result_assertions.h"
 
 #include <array>
 #include <cmath>
@@ -34,38 +34,38 @@ namespace
             Pose::create(FrameId("world"), center, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}));
     }
 
-    TEST(FramePinholeNumericStateTest, AppliesPoseAndPromotesBackToTypedModel)
+    PT_TEST(FramePinholeNumericStateTest, AppliesPoseAndPromotesBackToTypedModel)
     {
         FramePinholeNumericState state =
             FramePinholeNumericState::fromModel(makeModel("instance", "image", {0.0, 0.0, 0.0}));
-        EXPECT_FALSE(state.definitionDirty());
+        PT_EXPECT_FALSE(state.definitionDirty());
         state.applyPoseDelta({0.0, 0.0, 0.0, 1.0, 2.0, 3.0});
-        EXPECT_EQ(state.pose().center, (Vector3{1.0, 2.0, 3.0}));
+        PT_EXPECT_EQ(state.pose().center, (Vector3{1.0, 2.0, 3.0}));
 
         const auto promoted = state.toModel(CameraInstanceId("updated"));
-        ASSERT_TRUE(promoted) << promoted.message();
-        EXPECT_EQ(promoted.value()->instanceId(), CameraInstanceId("updated"));
-        EXPECT_EQ(promoted.value()->definitionId(), CameraDefinitionId("definition"));
-        EXPECT_EQ(promoted.value()->pose().center, (Vector3{1.0, 2.0, 3.0}));
+        PLACAMERA_ASSERT_OK(promoted);
+        PT_EXPECT_EQ(promoted.value()->instanceId(), CameraInstanceId("updated"));
+        PT_EXPECT_EQ(promoted.value()->definitionId(), CameraDefinitionId("definition"));
+        PT_EXPECT_EQ(promoted.value()->pose().center, (Vector3{1.0, 2.0, 3.0}));
     }
 
-    TEST(FramePinholeNumericStateTest, RequiresNewDefinitionIdentityForCalibrationChanges)
+    PT_TEST(FramePinholeNumericStateTest, RequiresNewDefinitionIdentityForCalibrationChanges)
     {
         FramePinholeNumericState state =
             FramePinholeNumericState::fromModel(makeModel("instance", "image", {0.0, 0.0, 0.0}));
         FrameIntrinsics intrinsics = state.intrinsics();
         intrinsics.focalX = 120.0;
         state.setIntrinsics(intrinsics);
-        EXPECT_TRUE(state.definitionDirty());
-        EXPECT_FALSE(state.toModel(CameraInstanceId("missing-definition")));
+        PT_EXPECT_TRUE(state.definitionDirty());
+        PT_EXPECT_FALSE(state.toModel(CameraInstanceId("missing-definition")));
 
         const auto promoted = state.toModel(CameraInstanceId("updated"), CameraDefinitionId("updated-definition"));
-        ASSERT_TRUE(promoted) << promoted.message();
-        EXPECT_EQ(promoted.value()->definitionId(), CameraDefinitionId("updated-definition"));
-        EXPECT_DOUBLE_EQ(promoted.value()->pinholeDefinition().intrinsics().focalX, 120.0);
+        PLACAMERA_ASSERT_OK(promoted);
+        PT_EXPECT_EQ(promoted.value()->definitionId(), CameraDefinitionId("updated-definition"));
+        PT_EXPECT_DOUBLE_EQ(promoted.value()->pinholeDefinition().intrinsics().focalX, 120.0);
     }
 
-    TEST(FramePinholeNumericStateTest, TriangulatesPairAndReportsReprojectionRms)
+    PT_TEST(FramePinholeNumericStateTest, TriangulatesPairAndReportsReprojectionRms)
     {
         const FramePinholeNumericState left =
             FramePinholeNumericState::fromModel(makeModel("left-instance", "left-image", {0.0, 0.0, 0.0}));
@@ -74,24 +74,24 @@ namespace
         const GroundCoordinate expected{FrameId("world"), {0.0, 0.0, 10.0}};
         const auto left_image = left.groundToImage(expected);
         const auto right_image = right.groundToImage(expected);
-        ASSERT_TRUE(left_image);
-        ASSERT_TRUE(right_image);
+        PT_ASSERT_TRUE(left_image);
+        PT_ASSERT_TRUE(right_image);
 
         const auto intersection =
             FramePinholeNumericState::triangulatePair(left, left_image.value().image, right, right_image.value().image);
-        ASSERT_TRUE(intersection) << intersection.message();
-        EXPECT_NEAR(intersection.value().point.position[0], expected.position[0], 1.0e-10);
-        EXPECT_NEAR(intersection.value().point.position[1], expected.position[1], 1.0e-10);
-        EXPECT_NEAR(intersection.value().point.position[2], expected.position[2], 1.0e-9);
-        EXPECT_NEAR(
+        PLACAMERA_ASSERT_OK(intersection);
+        PT_EXPECT_NEAR(intersection.value().point.position[0], expected.position[0], 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().point.position[1], expected.position[1], 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().point.position[2], expected.position[2], 1.0e-9);
+        PT_EXPECT_NEAR(
             intersection.value().triangulationAngleDegrees, std::atan(0.1) * 180.0 / 3.14159265358979323846, 1.0e-10);
-        EXPECT_NEAR(intersection.value().rayMissDistance, 0.0, 1.0e-10);
-        EXPECT_NEAR(intersection.value().firstReprojectionPixels, 0.0, 1.0e-10);
-        EXPECT_NEAR(intersection.value().secondReprojectionPixels, 0.0, 1.0e-10);
-        EXPECT_NEAR(intersection.value().rmsReprojectionPixels, 0.0, 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().rayMissDistance, 0.0, 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().firstReprojectionPixels, 0.0, 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().secondReprojectionPixels, 0.0, 1.0e-10);
+        PT_EXPECT_NEAR(intersection.value().rmsReprojectionPixels, 0.0, 1.0e-10);
     }
 
-    TEST(FramePinholeNumericStateTest, PairRmsUsesEuclideanResidualPerImage)
+    PT_TEST(FramePinholeNumericStateTest, PairRmsUsesEuclideanResidualPerImage)
     {
         const FramePinholeNumericState left =
             FramePinholeNumericState::fromModel(makeModel("left-instance", "left-image", {0.0, 0.0, 0.0}));
@@ -100,23 +100,23 @@ namespace
         const GroundCoordinate point{FrameId("world"), {0.0, 0.0, 10.0}};
         const auto left_image = left.groundToImage(point);
         const auto right_image = right.groundToImage(point);
-        ASSERT_TRUE(left_image);
-        ASSERT_TRUE(right_image);
+        PT_ASSERT_TRUE(left_image);
+        PT_ASSERT_TRUE(right_image);
 
         ImageCoordinate perturbed = right_image.value().image;
         perturbed.line += 0.5;
         const auto intersection =
             FramePinholeNumericState::triangulatePair(left, left_image.value().image, right, perturbed);
-        ASSERT_TRUE(intersection) << intersection.message();
+        PLACAMERA_ASSERT_OK(intersection);
         const double first_error = intersection.value().firstReprojectionPixels;
         const double second_error = intersection.value().secondReprojectionPixels;
-        EXPECT_GT(intersection.value().rayMissDistance, 0.0);
-        EXPECT_NEAR(intersection.value().rmsReprojectionPixels,
+        PT_EXPECT_GT(intersection.value().rayMissDistance, 0.0);
+        PT_EXPECT_NEAR(intersection.value().rmsReprojectionPixels,
                     std::sqrt(0.5 * (first_error * first_error + second_error * second_error)),
                     1.0e-12);
     }
 
-    TEST(FramePinholeNumericStateTest, PairRejectsRaysBehindCameras)
+    PT_TEST(FramePinholeNumericStateTest, PairRejectsRaysBehindCameras)
     {
         const FramePinholeNumericState left =
             FramePinholeNumericState::fromModel(makeModel("left-instance", "left-image", {0.0, 0.0, 0.0}));
@@ -125,10 +125,10 @@ namespace
         // Two rays diverging outward from the baseline cannot meet in front of both cameras.
         const auto intersection = FramePinholeNumericState::triangulatePair(
             left, ImageCoordinate{40.0, 50.0}, right, ImageCoordinate{60.0, 50.0});
-        EXPECT_FALSE(intersection);
+        PT_EXPECT_FALSE(intersection);
     }
 
-    TEST(FramePinholeNumericStateTest, PairRejectsMixedGroundFrames)
+    PT_TEST(FramePinholeNumericStateTest, PairRejectsMixedGroundFrames)
     {
         const FramePinholeNumericState left =
             FramePinholeNumericState::fromModel(makeModel("left-instance", "left-image", {0.0, 0.0, 0.0}));
@@ -148,11 +148,11 @@ namespace
 
         const auto intersection = FramePinholeNumericState::triangulatePair(
             left, ImageCoordinate{50.0, 50.0}, right, ImageCoordinate{50.0, 50.0});
-        EXPECT_FALSE(intersection);
-        EXPECT_EQ(intersection.errorCode(), CameraErrorCode::FrameMismatch);
+        PT_EXPECT_FALSE(intersection);
+        PT_EXPECT_EQ(intersection.errorCode(), CameraErrorCode::FrameMismatch);
     }
 
-    TEST(FramePinholeNumericStateTest, MatchesTypedModelForDistortedFlippedCamera)
+    PT_TEST(FramePinholeNumericStateTest, MatchesTypedModelForDistortedFlippedCamera)
     {
         FrameIntrinsics intrinsics{120.0, 125.0, 50.0, 45.0, 1.0, -1, 1};
         BrownConradyDistortion distortion{0.01, -0.002, 0.0001, 0.001, -0.0005};
@@ -174,37 +174,37 @@ namespace
 
         const auto model_projection = model.groundToImage(ground);
         const auto state_projection = state.groundToImage(ground);
-        ASSERT_TRUE(model_projection);
-        ASSERT_TRUE(state_projection);
-        EXPECT_NEAR(state_projection.value().image.sample, model_projection.value().image.sample, 1.0e-12);
-        EXPECT_NEAR(state_projection.value().image.line, model_projection.value().image.line, 1.0e-12);
-        EXPECT_EQ(state_projection.value().positiveDepth, model_projection.value().positiveDepth);
+        PT_ASSERT_TRUE(model_projection);
+        PT_ASSERT_TRUE(state_projection);
+        PT_EXPECT_NEAR(state_projection.value().image.sample, model_projection.value().image.sample, 1.0e-12);
+        PT_EXPECT_NEAR(state_projection.value().image.line, model_projection.value().image.line, 1.0e-12);
+        PT_EXPECT_EQ(state_projection.value().positiveDepth, model_projection.value().positiveDepth);
 
         const auto model_ground = model.imageToGroundAtDepth(model_projection.value().image, 10.0);
         const auto state_ground = state.imageToGroundAtDepth(model_projection.value().image, 10.0);
-        ASSERT_TRUE(model_ground);
-        ASSERT_TRUE(state_ground);
+        PT_ASSERT_TRUE(model_ground);
+        PT_ASSERT_TRUE(state_ground);
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            EXPECT_NEAR(state_ground.value().position[axis], model_ground.value().position[axis], 1.0e-12);
-            EXPECT_NEAR(state_ground.value().position[axis], ground.position[axis], 1.0e-8);
+            PT_EXPECT_NEAR(state_ground.value().position[axis], model_ground.value().position[axis], 1.0e-12);
+            PT_EXPECT_NEAR(state_ground.value().position[axis], ground.position[axis], 1.0e-8);
         }
-        EXPECT_EQ(state.imageToGroundAtDepth(model_projection.value().image, -1.0).errorCode(),
+        PT_EXPECT_EQ(state.imageToGroundAtDepth(model_projection.value().image, -1.0).errorCode(),
                   CameraErrorCode::InvalidArgument);
 
         const auto model_ray = model.imageToImagingLocus(model_projection.value().image);
         const auto state_ray = state.imageToImagingLocus(model_projection.value().image);
-        ASSERT_TRUE(model_ray);
-        ASSERT_TRUE(state_ray);
+        PT_ASSERT_TRUE(model_ray);
+        PT_ASSERT_TRUE(state_ray);
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            EXPECT_NEAR(state_ray.value().direction[axis], model_ray.value().direction[axis], 1.0e-12);
+            PT_EXPECT_NEAR(state_ray.value().direction[axis], model_ray.value().direction[axis], 1.0e-12);
         }
-        EXPECT_EQ(state.groundToImage({FrameId("other-frame"), ground.position}).errorCode(),
+        PT_EXPECT_EQ(state.groundToImage({FrameId("other-frame"), ground.position}).errorCode(),
                   CameraErrorCode::FrameMismatch);
     }
 
-    TEST(FramePinholeNumericStateTest, SignedDepthMatchesTypedModelOnBothSidesOfCamera)
+    PT_TEST(FramePinholeNumericStateTest, SignedDepthMatchesTypedModelOnBothSidesOfCamera)
     {
         const FrameId frame("world");
         for (const bool flipped : {false, true})
@@ -227,18 +227,18 @@ namespace
                 const GroundCoordinate ground{frame, {1.0, 2.0, z}};
                 const auto typed_depth = model.signedDepth(ground);
                 const auto numeric_depth = state.signedDepth(ground);
-                ASSERT_TRUE(typed_depth);
-                ASSERT_TRUE(numeric_depth);
-                EXPECT_DOUBLE_EQ(numeric_depth.value(), typed_depth.value());
+                PT_ASSERT_TRUE(typed_depth);
+                PT_ASSERT_TRUE(numeric_depth);
+                PT_EXPECT_DOUBLE_EQ(numeric_depth.value(), typed_depth.value());
             }
-            EXPECT_EQ(state.signedDepth({FrameId("other-frame"), {1.0, 2.0, 13.0}}).errorCode(),
+            PT_EXPECT_EQ(state.signedDepth({FrameId("other-frame"), {1.0, 2.0, 13.0}}).errorCode(),
                       CameraErrorCode::FrameMismatch);
-            EXPECT_EQ(state.signedDepth({frame, {1.0, 2.0, std::numeric_limits<double>::quiet_NaN()}}).errorCode(),
+            PT_EXPECT_EQ(state.signedDepth({frame, {1.0, 2.0, std::numeric_limits<double>::quiet_NaN()}}).errorCode(),
                       CameraErrorCode::InvalidArgument);
         }
     }
 
-    TEST(FramePinholeNumericStateTest, EvaluatesModifiedStateBeforeDefinitionWriteback)
+    PT_TEST(FramePinholeNumericStateTest, EvaluatesModifiedStateBeforeDefinitionWriteback)
     {
         FramePinholeNumericState state =
             FramePinholeNumericState::fromModel(makeModel("working-instance", "image", {0.0, 0.0, 0.0}));
@@ -246,55 +246,55 @@ namespace
         intrinsics.focalX = 130.0;
         state.setIntrinsics(intrinsics);
         state.applyPoseDelta({0.0, 0.0, 0.0, 1.0, 0.0, 0.0});
-        EXPECT_TRUE(state.definitionDirty());
+        PT_EXPECT_TRUE(state.definitionDirty());
 
         const GroundCoordinate ground{FrameId("world"), {2.0, 0.0, 10.0}};
         const auto projected = state.groundToImage(ground);
-        ASSERT_TRUE(projected) << projected.message();
-        EXPECT_NEAR(projected.value().image.sample, 63.0, 1.0e-12);
+        PLACAMERA_ASSERT_OK(projected);
+        PT_EXPECT_NEAR(projected.value().image.sample, 63.0, 1.0e-12);
 
         const auto committed =
             state.toModel(CameraInstanceId("result-instance"), CameraDefinitionId("result-definition"));
-        ASSERT_TRUE(committed) << committed.message();
+        PLACAMERA_ASSERT_OK(committed);
         const auto committed_projection = committed.value()->groundToImage(ground);
-        ASSERT_TRUE(committed_projection) << committed_projection.message();
-        EXPECT_EQ(projected.value().image.sample, committed_projection.value().image.sample);
-        EXPECT_EQ(projected.value().image.line, committed_projection.value().image.line);
+        PLACAMERA_ASSERT_OK(committed_projection);
+        PT_EXPECT_EQ(projected.value().image.sample, committed_projection.value().image.sample);
+        PT_EXPECT_EQ(projected.value().image.line, committed_projection.value().image.line);
     }
 
-    TEST(FramePinholeNumericStateTest, ScalesBoundImageGridAndCalibrationTogether)
+    PT_TEST(FramePinholeNumericStateTest, ScalesBoundImageGridAndCalibrationTogether)
     {
         const FramePinholeNumericState state =
             FramePinholeNumericState::fromModel(makeModel("scale-instance", "scale-image", {1.0, 2.0, 3.0}));
         const auto scaled = state.scaledIntrinsics(2.0, 0.5);
-        EXPECT_EQ(scaled.instanceId(), state.instanceId());
-        EXPECT_EQ(scaled.imageId(), state.imageId());
-        EXPECT_EQ(scaled.groundFrame(), state.groundFrame());
-        EXPECT_EQ(scaled.pose().center, state.pose().center);
-        EXPECT_EQ(scaled.imageSize().samples, 200);
-        EXPECT_EQ(scaled.imageSize().lines, 50);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().focalX, 200.0);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().focalY, 50.0);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 100.5);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 24.75);
-        EXPECT_TRUE(scaled.definitionDirty());
-        EXPECT_FALSE(scaled.toModel(CameraInstanceId("scaled-without-definition")));
+        PT_EXPECT_EQ(scaled.instanceId(), state.instanceId());
+        PT_EXPECT_EQ(scaled.imageId(), state.imageId());
+        PT_EXPECT_EQ(scaled.groundFrame(), state.groundFrame());
+        PT_EXPECT_EQ(scaled.pose().center, state.pose().center);
+        PT_EXPECT_EQ(scaled.imageSize().samples, 200);
+        PT_EXPECT_EQ(scaled.imageSize().lines, 50);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().focalX, 200.0);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().focalY, 50.0);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 100.5);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 24.75);
+        PT_EXPECT_TRUE(scaled.definitionDirty());
+        PT_EXPECT_FALSE(scaled.toModel(CameraInstanceId("scaled-without-definition")));
 
         const auto committed =
             scaled.toModel(CameraInstanceId("scaled-instance"), CameraDefinitionId("scaled-definition"));
-        ASSERT_TRUE(committed) << committed.message();
-        EXPECT_EQ(committed.value()->imageSize().samples, 200);
-        EXPECT_EQ(committed.value()->pinholeDefinition().intrinsics().principalX, 100.5);
-        EXPECT_EQ(state.imageSize().samples, 100);
-        EXPECT_FALSE(state.definitionDirty());
+        PLACAMERA_ASSERT_OK(committed);
+        PT_EXPECT_EQ(committed.value()->imageSize().samples, 200);
+        PT_EXPECT_EQ(committed.value()->pinholeDefinition().intrinsics().principalX, 100.5);
+        PT_EXPECT_EQ(state.imageSize().samples, 100);
+        PT_EXPECT_FALSE(state.definitionDirty());
 
-        EXPECT_THROW(state.scaledIntrinsics(0.0, 1.0), CameraValidationError);
-        EXPECT_THROW(state.scaledIntrinsics(std::numeric_limits<double>::infinity(), 1.0), CameraValidationError);
-        EXPECT_THROW(state.scaledIntrinsics(1.0e-4, 1.0), CameraValidationError);
-        EXPECT_THROW(state.scaledIntrinsics(1.0e30, 1.0), CameraValidationError);
+        PT_EXPECT_THROW(state.scaledIntrinsics(0.0, 1.0), CameraValidationError);
+        PT_EXPECT_THROW(state.scaledIntrinsics(std::numeric_limits<double>::infinity(), 1.0), CameraValidationError);
+        PT_EXPECT_THROW(state.scaledIntrinsics(1.0e-4, 1.0), CameraValidationError);
+        PT_EXPECT_THROW(state.scaledIntrinsics(1.0e30, 1.0), CameraValidationError);
     }
 
-    TEST(FramePinholeNumericStateTest, ScalingRespectsPixelCornerConvention)
+    PT_TEST(FramePinholeNumericStateTest, ScalingRespectsPixelCornerConvention)
     {
         FrameIntrinsics intrinsics{80.0, 90.0, 25.0, 40.0};
         const auto definition = FramePinholeDefinition::create(
@@ -306,13 +306,13 @@ namespace
             {100, 80},
             Pose::create(FrameId("world"), {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}));
         const auto scaled = FramePinholeNumericState::fromModel(model).scaledIntrinsics(2.0, 0.5);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 50.0);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 20.0);
-        EXPECT_EQ(scaled.imageSize().samples, 200);
-        EXPECT_EQ(scaled.imageSize().lines, 40);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 50.0);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 20.0);
+        PT_EXPECT_EQ(scaled.imageSize().samples, 200);
+        PT_EXPECT_EQ(scaled.imageSize().lines, 40);
     }
 
-    TEST(FramePinholeNumericStateTest, PreservesPrincipalDecompositionThroughScalingAndWriteback)
+    PT_TEST(FramePinholeNumericStateTest, PreservesPrincipalDecompositionThroughScalingAndWriteback)
     {
         FrameCalibration calibration;
         calibration.f = 100.0;
@@ -329,29 +329,29 @@ namespace
             Pose::create(FrameId("world"), {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}));
 
         const FramePinholeNumericState state = FramePinholeNumericState::fromModel(model);
-        ASSERT_TRUE(state.principalPointDecomposition());
-        EXPECT_EQ(state.principalPointDecomposition(), calibration.principalPointDecomposition);
+        PT_ASSERT_TRUE(state.principalPointDecomposition());
+        PT_EXPECT_EQ(state.principalPointDecomposition(), calibration.principalPointDecomposition);
 
         const FramePinholeNumericState scaled = state.scaledIntrinsics(2.0, 0.5);
-        ASSERT_TRUE(scaled.principalPointDecomposition());
-        EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->imageCenterX, 100.5);
-        EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->imageCenterY, 24.75);
-        EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->cxOffset, 24.5);
-        EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->cyOffset, -2.75);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 125.0);
-        EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 22.0);
+        PT_ASSERT_TRUE(scaled.principalPointDecomposition());
+        PT_EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->imageCenterX, 100.5);
+        PT_EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->imageCenterY, 24.75);
+        PT_EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->cxOffset, 24.5);
+        PT_EXPECT_DOUBLE_EQ(scaled.principalPointDecomposition()->cyOffset, -2.75);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalX, 125.0);
+        PT_EXPECT_DOUBLE_EQ(scaled.intrinsics().principalY, 22.0);
 
         const auto committed =
             scaled.toModel(CameraInstanceId("decomposed-scaled"), CameraDefinitionId("decomposed-scaled-definition"));
-        ASSERT_TRUE(committed) << committed.message();
+        PLACAMERA_ASSERT_OK(committed);
         const auto& restored = committed.value()->pinholeDefinition().principalPointDecomposition();
-        ASSERT_TRUE(restored);
-        EXPECT_EQ(restored, scaled.principalPointDecomposition());
-        EXPECT_DOUBLE_EQ(committed.value()->pinholeDefinition().intrinsics().principalX, 125.0);
-        EXPECT_DOUBLE_EQ(committed.value()->pinholeDefinition().intrinsics().principalY, 22.0);
+        PT_ASSERT_TRUE(restored);
+        PT_EXPECT_EQ(restored, scaled.principalPointDecomposition());
+        PT_EXPECT_DOUBLE_EQ(committed.value()->pinholeDefinition().intrinsics().principalX, 125.0);
+        PT_EXPECT_DOUBLE_EQ(committed.value()->pinholeDefinition().intrinsics().principalY, 22.0);
     }
 
-    TEST(FramePinholeNumericStateTest, NormalizedStateMatchesTypedModelForEveryAxisParity)
+    PT_TEST(FramePinholeNumericStateTest, NormalizedStateMatchesTypedModelForEveryAxisParity)
     {
         const FrameId frame("world");
         const BrownConradyDistortion distortion{0.01, -0.002, 0.0001, 0.001, -0.0005};
@@ -378,42 +378,42 @@ namespace
                     const auto normalized = state.normalizedForPositiveDepth();
                     const auto expected = model.normalizedForPositiveDepth(CameraDefinitionId("normalized-definition"),
                                                                            CameraInstanceId("normalized-instance"));
-                    EXPECT_FALSE(normalized.depthAxisFlipped());
+                    PT_EXPECT_FALSE(normalized.depthAxisFlipped());
                     if (flipped)
                     {
-                        EXPECT_TRUE(normalized.definitionDirty());
-                        EXPECT_FALSE(normalized.toModel(CameraInstanceId("missing-definition")));
+                        PT_EXPECT_TRUE(normalized.definitionDirty());
+                        PT_EXPECT_FALSE(normalized.toModel(CameraInstanceId("missing-definition")));
                     }
                     if (!flipped && u_sign == 1 && v_sign == 1)
                     {
-                        EXPECT_FALSE(normalized.definitionDirty());
+                        PT_EXPECT_FALSE(normalized.definitionDirty());
                     }
-                    EXPECT_EQ(normalized.pose().cameraToWorldRotation, expected.pose().cameraToWorldRotation);
-                    EXPECT_EQ(normalized.intrinsics().uAxisSign, expected.pinholeDefinition().intrinsics().uAxisSign);
-                    EXPECT_EQ(normalized.intrinsics().vAxisSign, expected.pinholeDefinition().intrinsics().vAxisSign);
-                    EXPECT_EQ(normalized.distortion().tangentialP1,
+                    PT_EXPECT_EQ(normalized.pose().cameraToWorldRotation, expected.pose().cameraToWorldRotation);
+                    PT_EXPECT_EQ(normalized.intrinsics().uAxisSign, expected.pinholeDefinition().intrinsics().uAxisSign);
+                    PT_EXPECT_EQ(normalized.intrinsics().vAxisSign, expected.pinholeDefinition().intrinsics().vAxisSign);
+                    PT_EXPECT_EQ(normalized.distortion().tangentialP1,
                               expected.pinholeDefinition().distortion().tangentialP1);
-                    EXPECT_EQ(normalized.distortion().tangentialP2,
+                    PT_EXPECT_EQ(normalized.distortion().tangentialP2,
                               expected.pinholeDefinition().distortion().tangentialP2);
 
                     const GroundCoordinate ground{frame, {1.2, 1.7, flipped ? -7.0 : 13.0}};
                     const auto initial_projection = state.groundToImage(ground);
                     const auto normalized_projection = normalized.groundToImage(ground);
-                    ASSERT_TRUE(initial_projection) << initial_projection.message();
-                    ASSERT_TRUE(normalized_projection) << normalized_projection.message();
-                    EXPECT_NEAR(
+                    PLACAMERA_ASSERT_OK(initial_projection);
+                    PLACAMERA_ASSERT_OK(normalized_projection);
+                    PT_EXPECT_NEAR(
                         normalized_projection.value().image.sample, initial_projection.value().image.sample, 1.0e-9);
-                    EXPECT_NEAR(
+                    PT_EXPECT_NEAR(
                         normalized_projection.value().image.line, initial_projection.value().image.line, 1.0e-9);
 
                     const auto committed = normalized.toModel(CameraInstanceId("committed-instance"),
                                                               CameraDefinitionId("committed-definition"));
-                    ASSERT_TRUE(committed) << committed.message();
+                    PLACAMERA_ASSERT_OK(committed);
                     const auto committed_projection = committed.value()->groundToImage(ground);
-                    ASSERT_TRUE(committed_projection) << committed_projection.message();
-                    EXPECT_NEAR(
+                    PLACAMERA_ASSERT_OK(committed_projection);
+                    PT_EXPECT_NEAR(
                         committed_projection.value().image.sample, normalized_projection.value().image.sample, 1.0e-12);
-                    EXPECT_NEAR(
+                    PT_EXPECT_NEAR(
                         committed_projection.value().image.line, normalized_projection.value().image.line, 1.0e-12);
                 }
             }

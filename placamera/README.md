@@ -5,6 +5,11 @@ photogrammetric applications. It provides a typed coordinate-frame boundary,
 immutable calibration definitions, image-bound model instances, capability
 discovery, and a uniform raster-model projection interface.
 
+For [C++17 and CUDA C++17](docs/USAGE.md#static-frame-kernel), use
+`placamera::kernel` for header-only projection and `placamera::kernel_io`
+for host-side TSAI loading. These interfaces support static pinhole and
+equidistant fisheye cameras. CUDA is optional.
+
 The project is designed to grow toward the integration role served by USGS
 CSM without claiming CSM API or plugin compatibility. A real CSM bridge will
 be an optional component that links csmapi; the core library stays independent.
@@ -76,7 +81,11 @@ and the `placoordinate::types` target. PlaCamera aliases `FrameId`, `TimeScale`,
 DEM, DOM, and LiDAR code share one coordinate identity. CMake 3.21 or newer is
 required to build and install it. The optional `placamera::state` component
 uses nlohmann/json privately and does not expose its DOM types. Unit tests use
-GTest only when `PLACAMERA_BUILD_TESTS=ON`.
+PlaTest 0.3 when `PLACAMERA_BUILD_TESTS=ON`. Provide the `platest::main`
+target in a parent project or add the installed PlaTest prefix to
+`CMAKE_PREFIX_PATH`. Individual test executables accept `--pt_list_tests`
+and `--pt_filter=Suite.Name`. CTest discovers each case separately and
+reports a missing optional fixture as a skipped case.
 The optional `placamera::reference` component depends on `placoordinate::transform`.
 The optional `placamera::gdal` component depends on GDAL and keeps its types out of public headers.
 
@@ -104,7 +113,12 @@ layout does not change installed headers or exported CMake targets.
 ## External camera formats
 
 `<placamera/tsai.h>` reads and writes Tsai cameras through standard C++ streams or
-`std::filesystem::path`.
+`std::filesystem::path`. The [BrownConradyAffine extension](docs/USAGE.md#physical-tsai-calibration)
+stores seven-parameter millimetre pinhole and equidistant fisheye calibrations.
+The reader recognizes legacy files automatically. Use `TsaiAffineFormat::LegacyExtensions`
+to export for older readers.
+ASP [BrownConrady pinhole files](docs/USAGE.md#fixed-direction-brownconrady-pinhole-calibration)
+support fixed-direction decentering on import and export.
 Callers supply a definition ID and world frame; PlaCamera does not infer them
 from the file path. `<placamera/colmap.h>` parses one `cameras.txt` row and one
 `images.txt` header, converts COLMAP's `(0.5, 0.5)` first pixel center to the
@@ -148,13 +162,21 @@ The exact mapping and remaining lossless gaps relative to the frozen
 
 ## Build and test
 
+For sibling source checkouts, install PlaTest into a local prefix first.
+The example assumes the runtime dependencies are already on the CMake search
+path. Skip the PlaTest steps for a library-only build and set
+`PLACAMERA_BUILD_TESTS=OFF`.
+
 ```bash
+cmake -S ../platest -B build/platest -DCMAKE_BUILD_TYPE=Release
+cmake --build build/platest --config Release
+cmake --install build/platest --config Release --prefix build/test-deps
 cmake -S . -B build/release \
   -DCMAKE_BUILD_TYPE=Release \
   -DPLACAMERA_BUILD_TESTS=ON \
-  -DCMAKE_PREFIX_PATH=/path/to/placoordinate/install
-cmake --build build/release
-ctest --test-dir build/release --output-on-failure
+  -Dplatest_DIR="$PWD/build/test-deps/lib/cmake/platest"
+cmake --build build/release --config Release
+ctest --test-dir build/release -C Release --output-on-failure
 ```
 
 Install and consume the exported target:

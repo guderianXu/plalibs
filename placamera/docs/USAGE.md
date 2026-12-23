@@ -184,6 +184,100 @@ Negative lambda permits some rays with negative optical-axis depth.
 Unused fields must retain their defaults. A shape update outside the domain
 returns an error and leaves the original model unchanged.
 
+## Static frame kernel
+
+Use `<placamera/frame_kernel.h>` in C++17 or CUDA C++17 translation units.
+The functions are inline, double precision and allocation free. A
+`placamera::kernel::Frame` holds a lens, optical centre in world coordinates,
+two row-major camera transforms and the first pixel centre. It is trivially
+copyable. Pass it by value to a CUDA kernel or copy an array of frames to
+device memory. The caller controls memory, streams and image bounds.
+
+For an installed header-only consumer, use
+`find_package(placamera CONFIG REQUIRED COMPONENTS kernel)` and link
+`placamera::kernel`. This component can be used without locating the core
+dependencies. To load files in a C++17 application, use the host adapter
+instead. Building the library itself still requires C++20.
+
+```cmake
+find_package(placamera CONFIG REQUIRED COMPONENTS kernel_io)
+target_link_libraries(renderer PRIVATE placamera::kernel_io)
+set_target_properties(renderer PROPERTIES CXX_STANDARD 17 CUDA_STANDARD 17)
+```
+
+```cpp
+#include <placamera/frame_kernel_io.h>
+
+bool firstRay(const std::filesystem::path& path, placamera::kernel::Vec3& ray)
+{
+    const auto frame = placamera::loadTsaiFrameKernel(path);
+    if (!frame)
+        return false;
+    const double p = frame->firstPixelCenter;
+    return placamera::kernel::unproject(*frame, {p, p}, ray) == placamera::kernel::Status::Ok;
+}
+```
+
+In a C++20 application, include `<placamera/frame_kernel_adapter.h>` and
+link `placamera::placamera`. Call `makeFrameKernel` with a
+`FramePinholeGeometry`, `FramePinholeModel` or `FramePinholeNumericState`.
+The result is a snapshot. Make a new snapshot after calibration or pose
+changes. The adapter rejects rolling shutter and projections other than
+`Perspective` and `EquidistantFisheye`. It preserves signed raster axes,
+skew, flipped pinhole depth and measured axes. It precomputes the fixed
+decentering direction and both transforms on the host.
+
+```cpp
+#include <placamera/frame_kernel.h>
+
+__global__ void makeRays(placamera::kernel::Frame frame, int width, int height,
+                         placamera::kernel::Vec3* rays, unsigned char* valid)
+{
+    using namespace placamera::kernel;
+    const int x = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height)
+        return;
+    const int i = y * width + x;
+    const double p = frame.firstPixelCenter;
+    valid[i] = unproject(frame, {x + p, y + p}, rays[i]) == Status::Ok;
+}
+```
+
+| Function in `placamera::kernel` | Input | Output |
+|---|---|---|
+| `unproject` | Frame, pixel | World unit direction from `frame.center` |
+| `project` | Frame, world point in the centre's length units | Pixel |
+| `projectDirection` | Frame, world direction | Pixel, ignoring translation |
+| `unprojectCamera` / `projectCamera` | Lens, pixel or camera vector | Unit bearing or pixel in the measured camera axes |
+| `undistort` / `distort` | Lens, observed or ideal normalized point | Ideal or observed normalized point |
+
+Coordinates are continuous. `firstPixelCenter` is 0.5 for the seven-term
+physical files and 0 for fixed-direction BrownConrady. Add it only when
+converting integer indices to coordinates. The functions never add it
+automatically. A pinhole accepts positive camera depth. An equidistant
+lens with observed-to-ideal correction covers the front hemisphere. Other
+equidistant lenses use the full sphere excluding the antipode.
+
+When filling a lens directly, supply normalized coefficients and the
+matching `Field` and `Mapping`. `OpenCv` uses p1 for the Y diagonal term,
+`Metashape` uses p1 for X, and `FixedDirection` uses p1 and p2 for the
+quadratic and quartic amplitudes. The physical-file conversions below are
+handled by the host loader. To disable all corrections while retaining
+projection, principal point and the calibrated field of view, reset
+`frame.lens.brown = {}` and keep `frame.lens.mapping` unchanged.
+
+A call returns `Status::Ok`, `InvalidArgument`, `OutsideDomain` or
+`NonConvergence`. Failed calls leave output arguments unchanged. The
+optional final `Options` argument bounds the Newton iteration count and
+sets the maximum residual in pixels. Defaults are 20 and 1e-10. The
+caller must handle failure before using output coordinates.
+
+For device regression tests, configure with `PLACAMERA_BUILD_TESTS=ON`
+and `PLACAMERA_BUILD_CUDA_TESTS=ON`, set `CMAKE_CUDA_ARCHITECTURES` to
+the target device architecture, build and run `ctest -R FrameKernel`.
+CPU-only builds leave the CUDA option off.
+
 ## Rolling shutter and capture topology
 
 Projection and topology are independent. The definition carries a
@@ -550,6 +644,150 @@ auto model = placamera::bindCentralCamera(
 
 `saveTsaiFramePinhole` writes geometry back with a `Result<void>` status. See
 `examples/tsai_projector.cpp` for loading, binding, and projection.
+
+### Fixed-direction BrownConrady pinhole calibration
+
+Use the same `loadTsaiFramePinhole` and `saveTsaiFramePinhole` functions for
+ASP `VERSION_4` / `PINHOLE` files with a `BrownConrady` lens block. The
+projection remains `FrameProjectionModel::Perspective`. The Apollo 15 mapping
+camera is one application of this lens correction. The file supplies all
+parameters, including the decentering direction in radians.
+
+The first pixel centre is (0, 0). With right/down/forward axes, the measured
+millimetre coordinates and the corrected ray are given by
+
+```text
+u0 = (cu + xp) / pitch
+v0 = (cv + yp) / pitch
+x = (u - u0) * pitch
+y = (v - v0) * pitch
+q = x*x + y*y
+s = 1 + q*(k1 + q*(k2 + q*k3))
+d = q*(p1 + q*p2)
+X = x*s - d*sin(phi)
+Y = y*s + d*cos(phi)
+ray = normalize(R * [X/fu, Y/fv, 1])
+```
+
+Projection solves the inverse of this observed-to-ideal correction with
+Newton iterations. The loader requires `pitch` and the full lens block
+(`xp yp k1 k2 k3 p1 p2 phi`), including zero terms. Use the original file
+directly, without fitting its coefficients to another distortion model.
+
+In `FrameCalibration`, set `direction` to `ObservedToIdeal` and
+`fixedDirection` to `FixedDirectionDecentering{phi, fu/fv}`. The stored
+k1, k2, k3 are scaled by fv², fv⁴, fv⁶ and the two amplitudes p1, p2 by
+fv and fv³, using fv in millimetres. The tangential convention is ignored.
+The optimizer keeps the angle and calibrated aspect fixed. The k4, p3 and
+p4 columns are inactive. Frame JSON schema 7 preserves the lens parameters.
+Nonuniform raster resampling preserves rays in memory. The writer rejects a
+resampled grid whose two scales cannot be expressed by one pixel pitch.
+
+### Physical TSAI calibration
+
+PlaCamera writes seven-parameter calibrations using its `VERSION_4`
+`BrownConradyAffine` extension. The projection line is `PINHOLE` for a
+perspective lens or `EQUIDISTANT_FISHEYE` for an equidistant lens. Both
+use the front hemisphere. External readers need support for this extension.
+The projection and lens block remain explicit even for zero coefficients.
+
+```text
+VERSION_4
+PINHOLE
+fu = 11.952178
+fv = 11.952178
+cu = 5.632
+cv = 5.632
+u_direction = 1 0 0
+v_direction = 0 1 0
+w_direction = 0 0 1
+C = 0 0 0
+R = 1 0 0 0 1 0 0 0 1
+pitch = 0.0055
+BrownConradyAffine
+xp = 0.030997
+yp = -0.004935
+k1 = 0.00034
+k2 = -8e-06
+k3 = 0.0
+p1 = -2.1e-05
+p2 = -4.3e-05
+ap1 = -3e-06
+ap2 = -0.000114
+```
+
+Supply the raster dimensions when binding. The first pixel centre is
+`{0.5, 0.5}`. The common focal length `F = fu = fv`, reference centre
+`(cu, cv)`, principal offsets `(xp, yp)` and pixel size `S = pitch` are in
+millimetres. The effective focal length is F/S pixels. The physical plane
+is right/up, so the principal point is `((cu + xp)/S, (cv - yp)/S)` in
+right/down raster coordinates. Observed pixel `(u,v)` maps to the corrected
+millimetre plane as follows.
+
+```text
+x = u*S - cu - xp
+y = cv - v*S - yp
+q = x*x + y*y
+s = 1 + q*(k1 + q*(k2 + q*k3))
+X = x*s + p1*(q + 2*x*x) + 2*p2*x*y + ap1*x + ap2*y
+Y = y*s + p2*(q + 2*y*y) + 2*p1*x*y
+```
+
+In the Y-down normalized plane the three radial terms scale by F², F⁴ and F⁶.
+Metashape tangential coefficients become (F p1, −F p2).
+`affineX = ap1` and `affineY = -ap2` add a linear term to the first Brown
+output using the original polynomial input. The usual `b1` and `b2` act later
+in the pixel transform.
+
+`DistortionDirection::ObservedToIdeal` applies the polynomial when constructing
+a ray. Projection solves the inverse with Newton iterations and reports
+`NonConvergence` when the requested precision cannot be reached. The default
+`IdealToObserved` keeps the original projection direction. Directed calibration
+and input affine terms are currently supported for perspective and equidistant
+frame cameras. The existing optimization columns keep their original meanings.
+The two input affine coefficients and measured axis correction are fixed.
+
+For a measured rotation R, the reader keeps a proper pose Q and a lower
+triangular factor L such that Rᵀ = L Qᵀ. This preserves the measured axes
+even when the input matrix is slightly non-orthogonal.
+The writer reconstructs the measured axes on export. Frame JSON schema 6
+preserves direction, input affine terms and the axis factor. Standard definitions
+keep their previous schemas. Rebuild binary consumers after the public
+calibration layout changes.
+
+#### Legacy seven-parameter files
+
+`loadTsaiFramePinhole` and `readTsaiFramePinhole` also accept the older
+`TSAI` block with `sat_sim_distortion_model` set to 1 (pinhole) or 2
+(equidistant fisheye). The physical focal length and pixel size come from
+`sat_sim_focal_length_mm` and `sat_sim_pixel_size_mm`, even when the nominal
+pixel focal length differs. The reference centre stays at `(cu/pitch, cv/pitch)`
+pixels. The offsets `sat_sim_principal_x_mm` and `sat_sim_principal_y_mm`
+become `xp` and `yp`. The two `sat_sim_ap1` and `sat_sim_ap2` coefficients
+become `ap1` and `ap2`. Incomplete or mixed lens blocks fail at import.
+
+Loading an old file and saving it normally converts it to `BrownConradyAffine`.
+To supply an older reader, select `TsaiAffineFormat::LegacyExtensions` on
+either the stream or path writer. This writes `pitch = 1` and effective
+pixel focal lengths. The choice only affects seven-parameter lenses.
+
+```cpp
+auto geometry = placamera::loadTsaiFramePinhole(path, definitionId, worldFrame);
+if (geometry)
+{
+    auto current = placamera::saveTsaiFramePinhole(geometry.value(), "current.tsai");
+    auto legacy = placamera::saveTsaiFramePinhole(
+        geometry.value(), "legacy.tsai", placamera::TsaiAffineFormat::LegacyExtensions);
+}
+```
+
+The `test/fixtures/tsai/` directory contains two pinhole calibrations
+(`physical_pinhole_01.tsai` and `physical_pinhole_02.tsai`) and two equidistant
+fisheye calibrations (`physical_equidistant_fisheye_01.tsai` and
+`physical_equidistant_fisheye_02.tsai`). Each uses a zero camera centre and
+a measured mounting matrix. Run `ctest -R 'PhysicalTsai|RetainsObservedToIdeal'`
+from the build directory for reference rays, projection, file and state round
+trips, Jacobians, failure paths and the fisheye boundary.
 
 ## RPC correction domains
 

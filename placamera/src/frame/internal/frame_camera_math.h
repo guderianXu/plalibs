@@ -26,8 +26,21 @@ namespace placamera::internal
     bool insideImage(const ImageCoordinate& value, const ImageSize& size) noexcept;
     bool validOptions(const EvaluationOptions& options) noexcept;
 
+    struct FixedDirectionPlane
+    {
+        double q;
+        double offsetX;
+        double offsetY;
+    };
+    FixedDirectionPlane fixedDirectionPlane(const FixedDirectionDecentering& fixed, double x, double y) noexcept;
+
     std::array<NormalizedCoordinate, 2>
     brownJacobian(const BrownConradyDistortion& d, double x, double y) noexcept;
+    EvaluationResult<NormalizedCoordinate> invertBrown(const FrameIntrinsics& intrinsics,
+                                                        const BrownConradyDistortion& distortion,
+                                                        const NormalizedCoordinate& initial,
+                                                        const ImageCoordinate& image,
+                                                        const EvaluationOptions& options);
     void distort(
         const BrownConradyDistortion& distortion, double x, double y, double* distortedX, double* distortedY) noexcept;
 

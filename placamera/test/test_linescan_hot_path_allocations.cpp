@@ -1,5 +1,7 @@
 #include <placamera/linescan_numeric_state.h>
 
+#include <platest/platest.hpp>
+
 #include <atomic>
 #include <cstdlib>
 #include <new>
@@ -48,7 +50,7 @@ void operator delete[](void* memory, std::size_t) noexcept
     std::free(memory);
 }
 
-int main()
+PT_TEST(PlaCamera, LineScanHotPathZeroAllocations)
 {
     using namespace placamera;
 
@@ -98,17 +100,13 @@ int main()
                                                       LineTiming{0.5, 0.0, 0.1, TimeScale::Tdb, {}});
     auto state_result = LineScanNumericState::fromModel(model);
     auto complete_state_result = LineScanNumericState::fromModel(complete_model);
-    if (!state_result || !complete_state_result)
-    {
-        return 1;
-    }
+    PT_ASSERT_TRUE(state_result);
+    PT_ASSERT_TRUE(complete_state_result);
     auto state = state_result.takeValue();
     auto complete_state = complete_state_result.takeValue();
     const GroundCoordinate ground{FrameId("body-fixed"), {2.0, 0.0, 10.0}};
-    if (!state.projectAtLine(ground, 5.5) || !complete_state.projectAtLine(ground, 5.5))
-    {
-        return 2;
-    }
+    PT_ASSERT_TRUE(state.projectAtLine(ground, 5.5));
+    PT_ASSERT_TRUE(complete_state.projectAtLine(ground, 5.5));
 
     allocationCount.store(0, std::memory_order_relaxed);
     countAllocations = true;
@@ -121,5 +119,6 @@ int main()
                     complete_projection.ok() && complete_projection.value().projection.image.sample > 0.0;
     }
     countAllocations = false;
-    return all_valid && allocationCount.load(std::memory_order_relaxed) == 0 ? 0 : 3;
+    PT_EXPECT_TRUE(all_valid);
+    PT_EXPECT_EQ(allocationCount.load(std::memory_order_relaxed), 0u);
 }

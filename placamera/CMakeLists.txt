@@ -20,6 +20,7 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 option(PLACAMERA_BUILD_TESTS "Build PlaCamera unit tests" ${PROJECT_IS_TOP_LEVEL})
+option(PLACAMERA_BUILD_CUDA_TESTS "Run frame kernel tests on a CUDA device" OFF)
 option(PLACAMERA_BUILD_BENCHMARKS "Build frame inverse projection benchmark" OFF)
 option(PLACAMERA_BUILD_EXAMPLES "Build PlaCamera examples" OFF)
 option(PLACAMERA_BUILD_STATE "Build the canonical JSON camera-state component" ON)
@@ -55,6 +56,7 @@ add_library(placamera STATIC
     src/frame/camera_topology.cpp
     src/frame/frame_camera_definition.cpp
     src/frame/frame_jacobian.cpp
+    src/frame/frame_kernel_adapter.cpp
     src/frame/frame_camera_model.cpp
     src/frame/frame_camera_optimization.cpp
     src/frame/frame_numeric_state.cpp
@@ -101,6 +103,21 @@ set_target_properties(placamera PROPERTIES
     VERSION ${PROJECT_VERSION}
     SOVERSION ${PROJECT_VERSION_MAJOR}
 )
+
+# A CUDA translation unit only needs this C++17 numeric header.
+add_library(placamera_kernel INTERFACE)
+add_library(placamera::kernel ALIAS placamera_kernel)
+set_target_properties(placamera_kernel PROPERTIES EXPORT_NAME kernel)
+target_include_directories(placamera_kernel INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_compile_features(placamera_kernel INTERFACE cxx_std_17)
+
+# Keep the full model and its C++20 requirement behind the host I/O boundary.
+add_library(placamera_kernel_io STATIC src/frame/frame_kernel_io.cpp)
+add_library(placamera::kernel_io ALIAS placamera_kernel_io)
+set_target_properties(placamera_kernel_io PROPERTIES EXPORT_NAME kernel_io CXX_EXTENSIONS OFF)
+target_link_libraries(placamera_kernel_io PUBLIC placamera::kernel PRIVATE placamera::placamera)
 
 if(PLACAMERA_BUILD_BENCHMARKS)
     add_executable(placamera_frame_inverse benchmarks/frame_inverse.cpp)
@@ -192,7 +209,12 @@ endif()
 if(PLACAMERA_BUILD_TESTS)
     include(CTest)
     enable_testing()
-    find_package(GTest REQUIRED)
+    if(NOT TARGET platest::main)
+        find_package(platest 0.3 CONFIG REQUIRED)
+    endif()
+    if(PLACAMERA_BUILD_CUDA_TESTS)
+        enable_language(CUDA)
+    endif()
     add_subdirectory(test)
 endif()
 
@@ -245,7 +267,10 @@ if(PLACAMERA_INSTALL)
     set(PLACAMERA_CONFIG_HAS_STATE ${PLACAMERA_BUILD_STATE})
     set(PLACAMERA_CONFIG_HAS_REFERENCE ${PLACAMERA_BUILD_REFERENCE})
     set(PLACAMERA_CONFIG_HAS_GDAL ${PLACAMERA_BUILD_GDAL})
-    install(TARGETS placamera
+    install(TARGETS placamera_kernel EXPORT placameraKernelTargets)
+    install(EXPORT placameraKernelTargets NAMESPACE placamera::
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/placamera)
+    install(TARGETS placamera placamera_kernel_io
         EXPORT placameraTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
