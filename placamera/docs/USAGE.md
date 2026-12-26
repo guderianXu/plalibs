@@ -211,6 +211,41 @@ Use `imageRect(frame, width, height)` for the full sensor, or pass a
   fixed-direction fields. Equidistant rays must be bounded strictly inside
   the forward hemisphere. On failure (including a required nonlinear inverse)
   retain all candidates. Never substitute the sampled angles for this bound.
+- `intersectsSphere(frustum, center, radius, padding)` tests the four planes
+  with an optional outward margin in world units. False proves separation.
+  Tangencies, uncertain input and possible corner overlaps return true.
+  Supply a frustum from a successful `cameraFrustum` call.
+
+For projection sensitivity, include `<placamera/frame_kernel_projection_bounds.h>`.
+The following C++17 functions also run in CUDA device code.
+
+```cpp
+using namespace placamera::kernel;
+ProjectionScaleBound scale{};
+double pixels{};
+if (projectionScaleBound(frame, {lower, upper}, padding, scale) == Status::Ok &&
+    projectionErrorBound(scale, worldError, pixels) == Status::Ok) {
+    // pixels bounds the Euclidean separation of the two image positions.
+}
+```
+
+- `lower` and `upper` enclose **both** endpoints in world coordinates.
+  Padding expands each side of the box. The distance between endpoints
+  must be at most `worldError`, in the same units as the camera centre.
+  The bound applies to successful projections on the forward branch.
+  It does not predict occlusion, visibility, intensity or sampling errors.
+- `pixelsPerWorldUnit` bounds the projection derivative throughout that
+  box, including non-orthogonal camera axes. `inverseErrorPixels` accounts
+  for two inverse solves using the supplied projection options.
+- `distortionDerivativeBound(brown, radius, result)` uses a disk on the
+  normalized plane. It bounds the displacement and its derivative, excluding
+  the identity. A bound for the full stored map is `1 + result.derivative`.
+- Scale bounds cover zero-skew ideal pinhole and equidistant lenses, and
+  observed-to-ideal seven-coefficient Metashape and fixed-direction fields.
+  `supportsProjectionScaleBound(lens)` checks structural eligibility only.
+  Unsupported models, nonpositive depths and uncertain inverse branches
+  require the caller to keep the original geometry. Do not use an output
+  after any non-OK status.
 
 For an installed header-only consumer, use
 `find_package(placamera CONFIG REQUIRED COMPONENTS kernel)` and link

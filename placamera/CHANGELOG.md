@@ -9,6 +9,10 @@
 
 ### Added
 
+- Bound projection scale and pixel error over spatial boxes, bound Brown
+  displacement derivatives and test frustum/sphere overlap in C++17 and
+  CUDA C++17. Includes fixed-direction decentering with unequal axis scales.
+
 - Add C++17 and CUDA C++17 world-space field of view and conservative
   ray and frustum bounds in `placamera/frame_kernel_bounds.h`.
 

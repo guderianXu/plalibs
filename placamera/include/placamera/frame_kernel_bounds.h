@@ -25,6 +25,28 @@ namespace placamera::kernel
     struct RayBounds { double minX, minY, maxX, maxY; };
     struct Frustum { Vec3 eye; Vec3 inward[4]; };
 
+    // Conservative plane test. A true result includes tangencies and uncertain
+    // inputs. Radius and optional outward padding use the frame's world units.
+    PLACAMERA_BOUNDS_HD bool intersectsSphere(const Frustum& view, Vec3 center, double radius,
+                                             double padding = 0) noexcept
+    {
+        const Vec3 delta{center.x-view.eye.x, center.y-view.eye.y, center.z-view.eye.z};
+        if (!detail::valid(delta) || !(radius >= 0 && padding >= 0) || !detail::finite(radius+padding))
+            return true;
+        bool keep = true;
+        for (const auto& n : view.inward)
+        {
+            const double distance = n.x*delta.x + n.y*delta.y + n.z*delta.z;
+            const double length = ::sqrt(n.x*n.x + n.y*n.y + n.z*n.z);
+            if (!detail::finite(distance) || !detail::finite(length) || !(length > 0))
+                return true;
+            const double roundoff = 1e-14*(::fabs(n.x*delta.x)+::fabs(n.y*delta.y)+::fabs(n.z*delta.z));
+            if (distance < -(radius+padding)*length-roundoff)
+                keep = false;
+        }
+        return keep;
+    }
+
     namespace detail
     {
         PLACAMERA_BOUNDS_HD bool validRect(PixelRect r) noexcept

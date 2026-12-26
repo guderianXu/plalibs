@@ -1,5 +1,6 @@
 #include <placamera/frame_kernel.h>
 #include <placamera/frame_kernel_bounds.h>
+#include <placamera/frame_kernel_projection_bounds.h>
 #include <placamera/frame_kernel_io.h>
 #include "result_assertions.h"
 
@@ -11,6 +12,138 @@ namespace
 {
     using namespace placamera::kernel;
     static_assert(std::is_standard_layout_v<Frame> && std::is_trivially_copyable_v<Frame>);
+
+    PT_TEST(FrameKernel, SphereTestKeepsTangenciesAndUncertainInput)
+    {
+        Frame f{};
+        f.center = {3,-1,2};
+        Frustum fr{};
+        PT_ASSERT_EQ(cameraFrustum(f, {-1,-1,1,1}, fr), Status::Ok);
+        PT_EXPECT_TRUE(intersectsSphere(fr, {3,-1,3}, 0));
+        PT_EXPECT_TRUE(intersectsSphere(fr, {5,-1,3}, std::sqrt(.5)));
+        PT_EXPECT_FALSE(intersectsSphere(fr, {5,-1,3}, .7));
+        PT_EXPECT_TRUE(intersectsSphere(fr, {5,-1,3}, .7, .01));
+        PT_EXPECT_FALSE(intersectsSphere(fr, {3,-1,1}, 0));
+        PT_EXPECT_TRUE(intersectsSphere(fr, {3,-1,1}, -1));
+        fr.inward[3].x = std::numeric_limits<double>::quiet_NaN();
+        PT_EXPECT_TRUE(intersectsSphere(fr, {3,-1,1}, 0));
+    }
+
+    PT_TEST(FrameKernel, ProjectionEnclosesSpatialPerturbations)
+    {
+        Frame f{};
+        f.center = {2,3,4};
+        f.worldToCamera[1] = .2;
+        f.cameraToWorld[1] = -.2;
+        f.lens.fx = 1200;
+        f.lens.fy = 800;
+        f.lens.mapping = Mapping::ObservedToIdeal;
+        auto& d = f.lens.brown;
+        d.aspect = 1.4;
+        d.offsetX = -.6/d.aspect;
+        d.offsetY = .8;
+        d.k1 = -.02; d.k2 = .015; d.k3 = -.001;
+        d.p1 = -.01; d.p2 = .006;
+        d.affineX = .03; d.affineY = -.04;
+        for (auto field : {Field::Metashape, Field::FixedDirection})
+        {
+            d.field = field;
+            DistortionBound correction{};
+            PT_ASSERT_EQ(distortionDerivativeBound(d, .6, correction), Status::Ok);
+            for (int i = 0; i < 100; ++i)
+            {
+                const double x = .599*std::cos(i*.1), y = .599*std::sin(i*.1);
+                Point2 a{}, b{};
+                PT_ASSERT_EQ(undistort(f.lens, {x,y}, a), Status::Ok);
+                PT_ASSERT_EQ(undistort(f.lens, {x+3e-6,y-4e-6}, b), Status::Ok);
+                PT_EXPECT_TRUE(std::hypot(a.x-x, a.y-y) <= correction.displacement);
+                PT_EXPECT_TRUE(std::hypot(b.x-a.x-3e-6,b.y-a.y+4e-6) <= 5e-6*correction.derivative);
+            }
+            for (auto model : {Projection::Pinhole, Projection::Equidistant})
+            {
+                f.lens.projection = model;
+                ProjectionScaleBound bound{};
+                PT_ASSERT_EQ(projectionScaleBound(f, {{1,2,9},{3,4,10}}, .125, bound), Status::Ok);
+                PT_EXPECT_EQ(bound.minimumDepth, 4.875);
+                double error{};
+                PT_ASSERT_EQ(projectionErrorBound(bound, .05, error), Status::Ok);
+                PT_EXPECT_TRUE(error > 0 && error < 30);
+                for (double x : {1.,2.,3.})
+                    for (double y : {2.,3.,4.})
+                        for (double z : {9.,9.5,10.})
+                        {
+                            Point2 a{}, b{};
+                            PT_ASSERT_EQ(project(f, {x,y,z}, a), Status::Ok);
+                            PT_ASSERT_EQ(project(f, {x+.04,y+.03,z}, b), Status::Ok);
+                            PT_EXPECT_TRUE(std::hypot(b.x-a.x,b.y-a.y) <= error);
+                        }
+            }
+        }
+    }
+
+    PT_TEST(FrameKernel, FixedDirectionDerivativeAccountsForAspectAndQuarticOffset)
+    {
+        Brown d{};
+        d.field = Field::FixedDirection;
+        d.aspect = 2;
+        d.offsetX = 0;
+        d.offsetY = 1;
+        d.p1 = 1;
+        d.p2 = 3;
+        // At (0.5,0), q = 4*x*x + y*y = 1 and d(q+3*q*q)/dx = 28.
+        DistortionBound bound{};
+        PT_ASSERT_EQ(distortionDerivativeBound(d, .5, bound), Status::Ok);
+        PT_EXPECT_EQ(bound.displacement, 4);
+        PT_EXPECT_EQ(bound.derivative, 28);
+        d.p2 = std::numeric_limits<double>::infinity();
+        PT_EXPECT_EQ(distortionDerivativeBound(d, .5, bound), Status::OutsideDomain);
+        PT_EXPECT_EQ(bound.derivative, 28);
+    }
+
+    PT_TEST(FrameKernel, ScaleRejectsUnsupportedMappingsAndAccountsForBothSolves)
+    {
+        Frame f{};
+        auto& l = f.lens;
+        l.fx = 800;
+        l.fy = 400;
+        l.brown.field = Field::Metashape;
+        l.brown.affineX = -.1;
+        ProjectionScaleBound b{};
+        const SpatialBounds box{{0,0,4},{0,0,5}};
+        PT_EXPECT_FALSE(supportsProjectionScaleBound(l));
+        PT_EXPECT_EQ(projectionScaleBound(f, box, 0, b), Status::OutsideDomain);
+        l.mapping = Mapping::ObservedToIdeal;
+        PT_ASSERT_EQ(projectionScaleBound(f, box, 0, b, {20, 1e-6}), Status::Ok);
+        PT_EXPECT_NEAR(b.pixelsPerWorldUnit, 200/.9, 1e-12);
+        PT_EXPECT_NEAR(b.inverseErrorPixels, 2e-6*std::sqrt(5.)/.9, 1e-18);
+        l.skew = 1;
+        PT_EXPECT_FALSE(supportsProjectionScaleBound(l));
+        l.skew = 0;
+        l.brown.k4 = .001;
+        PT_EXPECT_FALSE(supportsProjectionScaleBound(l));
+    }
+
+    PT_TEST(FrameKernel, ScaleFailsClosedWithoutChangingOutput)
+    {
+        Frame f{};
+        f.lens.fx = f.lens.fy = 200;
+        ProjectionScaleBound b{};
+        PT_ASSERT_EQ(projectionScaleBound(f, {{0,0,2},{0,0,4}}, 0, b), Status::Ok);
+        PT_EXPECT_NEAR(b.pixelsPerWorldUnit, 100, 1e-10);
+        PT_EXPECT_EQ(b.inverseErrorPixels, 0);
+        PT_EXPECT_EQ(projectionScaleBound(f, {{0,0,1},{1,1,2}}, 1, b), Status::OutsideDomain);
+        PT_EXPECT_EQ(projectionScaleBound(f, {{1,0,1},{0,1,2}}, 0, b), Status::InvalidArgument);
+        f.lens.mapping = Mapping::ObservedToIdeal;
+        f.lens.brown.field = Field::FixedDirection;
+        f.lens.brown.p2 = 20;
+        PT_EXPECT_EQ(projectionScaleBound(f, {{0,0,1},{1,1,2}}, 0, b), Status::OutsideDomain);
+        f.lens.brown.aspect = 0;
+        PT_EXPECT_EQ(projectionScaleBound(f, {{0,0,1},{1,1,2}}, 0, b), Status::InvalidArgument);
+        PT_EXPECT_EQ(b.minimumDepth, 2);
+        double error = 42;
+        PT_EXPECT_EQ(projectionErrorBound(b, -1, error), Status::InvalidArgument);
+        PT_EXPECT_EQ(error, 42);
+    }
 
     PT_TEST(FrameKernel, FieldOfViewUsesWorldAnglesAndImageEdges)
     {

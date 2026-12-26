@@ -1,5 +1,6 @@
 #include <placamera/frame_kernel.h>
 #include <placamera/frame_kernel_bounds.h>
+#include <placamera/frame_kernel_projection_bounds.h>
 #include <placamera/frame_kernel_io.h>
 #include "result_assertions.h"
 
@@ -20,6 +21,8 @@ namespace frame_kernel_cuda_test
         FieldOfView angles;
         Status boundStatus;
         bool inside;
+        Status scaleStatus;
+        double error;
         bool lensChecks;
         bool gridChecks;
         Status status;
@@ -68,9 +71,15 @@ namespace frame_kernel_cuda_test
             s.status = fieldOfView(frame, rect, s.angles);
         Frustum bounds{};
         s.boundStatus = cameraFrustum(frame, rect, bounds);
-        s.inside = true;
-        for (auto n : bounds.inward)
-            s.inside &= n.x*s.fullRay.x+n.y*s.fullRay.y+n.z*s.fullRay.z >= -1e-14;
+        const auto c = frame.center;
+        const auto v = s.fullRay;
+        s.inside = s.boundStatus != Status::Ok ||
+            intersectsSphere(bounds, {c.x+v.x,c.y+v.y,c.z+v.z}, 0, 1e-8);
+        const Vec3 point{c.x+100*v.x,c.y+100*v.y,c.z+100*v.z};
+        ProjectionScaleBound scale{};
+        s.scaleStatus = projectionScaleBound(frame, {point, point}, .01, scale);
+        if (s.scaleStatus == Status::Ok)
+            s.scaleStatus = projectionErrorBound(scale, .01, s.error);
         samples[i] = s;
     }
 
@@ -104,6 +113,19 @@ namespace frame_kernel_cuda_test
                                   ? Status::Ok : Status::OutsideDomain;
             PT_EXPECT_EQ(samples[i].boundStatus, expected);
             PT_EXPECT_TRUE(samples[i].inside);
+            const auto c = frame.center;
+            const Vec3 point{c.x+100*cpu.x,c.y+100*cpu.y,c.z+100*cpu.z};
+            ProjectionScaleBound scale{};
+            const auto status = projectionScaleBound(frame, {point, point}, .01, scale);
+            PT_EXPECT_EQ(samples[i].scaleStatus, status);
+            if (i == 40 && expected == Status::Ok)
+                PT_ASSERT_EQ(status, Status::Ok);
+            if (status == Status::Ok)
+            {
+                double error{};
+                PT_ASSERT_EQ(projectionErrorBound(scale, .01, error), Status::Ok);
+                PT_EXPECT_NEAR(samples[i].error, error, 1e-11);
+            }
             PT_EXPECT_TRUE(samples[i].lensChecks);
             PT_EXPECT_TRUE(samples[i].gridChecks);
             PT_EXPECT_NEAR(samples[i].axis.x, axis.x, 2e-14);
