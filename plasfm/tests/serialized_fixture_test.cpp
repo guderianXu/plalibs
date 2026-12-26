@@ -1,5 +1,7 @@
 #include "plasfm/sfm.hpp"
+#include "metashape_alignment.hpp"
 
+#include <placamera/camera_baseline.h>
 #include <placamera/frame_camera.h>
 
 #include <algorithm>
@@ -48,6 +50,8 @@ std::vector<std::vector<std::string>> readTsv(const std::string& path)
     }
     while (std::getline(input, line))
     {
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
         if (!line.empty())
         {
             rows.push_back(split(line));
@@ -85,8 +89,12 @@ int fail(const char* message)
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 3 && std::string(argv[1]) == "--compare-raw")
+        return compareRawMetashape(argv[2]);
+    if (argc > 3 || (argc > 1 && std::string(argv[1]) != "--compare-metashape"))
+        return fail("expected --compare-raw result.tsv, --compare-metashape [output-directory] or no arguments");
     const std::string root = std::string(PLASFM_TEST_DATA_DIR) + "/adaptive_assembled_subset/";
     const auto cameraRows = readTsv(root + "input_cameras.tsv");
     const auto observationRows = readTsv(root + "input_observations.tsv");
@@ -167,6 +175,17 @@ int main()
         return fail("recorded cameras and points do not reproduce the measured pixels");
     }
 
+    // Erase the reference extrinsics before SfM. A copied input pose must
+    // never count as an independently registered view.
+    const auto unknownPose = placamera::Pose::create(
+        frame, {0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0});
+    for (auto& image : problem.images)
+    {
+        const auto& camera = dynamic_cast<const placamera::FramePinholeModel&>(*image.camera);
+        image.camera = std::make_shared<const placamera::FramePinholeModel>(
+            camera.withPose(camera.instanceId(), unknownPose));
+    }
+
     std::map<plasfm::EntityId, std::vector<plasfm::EntityId>> expectedTracks;
     for (const auto& entry : tracksByRecord)
     {
@@ -244,16 +263,14 @@ int main()
             registered.emplace(camera.imageId, camera.model.get());
         }
     }
-    const bool complete = registered.size() == problem.images.size();
-    const auto expected = complete ? plasfm::Status::Success : plasfm::Status::PartialSuccess;
     const bool reportedIncomplete = std::any_of(
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "incremental_registration_incomplete";
         });
-    if (result.status != expected || result.succeeded() != complete || complete == reportedIncomplete ||
+    if (!result.succeeded() || registered.size() != 6 || reportedIncomplete ||
         result.cameras.size() != problem.images.size() || selectedPair == problem.verifiedPairs.end() ||
         selectedPair->inliers.size() < 5 || !registered.contains(selectedPair->firstImageId) ||
-        !registered.contains(selectedPair->secondImageId) || result.points.size() < 5)
+        !registered.contains(selectedPair->secondImageId) || result.points.size() != 30)
     {
         std::cerr << "status=" << static_cast<int>(result.status)
                   << " pair=" << result.initialPairId.value_or(0)
@@ -266,6 +283,16 @@ int main()
     }
 
     std::set<plasfm::EntityId> trackIds;
+    const auto cameraCenter = [&](plasfm::EntityId imageId) {
+        return dynamic_cast<const placamera::FramePinholeModel&>(*registered.at(imageId)).pose().center;
+    };
+    const auto anchor = cameraCenter(selectedPair->firstImageId);
+    const auto scale = cameraCenter(selectedPair->secondImageId);
+    if (std::hypot(anchor[0], anchor[1], anchor[2]) > 1.0e-9 ||
+        std::abs(std::hypot(scale[0], scale[1], scale[2]) - 1.0) > 1.0e-6)
+    {
+        return fail("incremental adjustment changed the anchor or unit baseline");
+    }
     for (const auto& track : result.tracks)
     {
         const auto expectedTrack = expectedTracks.find(track.id);
@@ -289,7 +316,12 @@ int main()
     }
 
     std::set<plasfm::EntityId> pointIds;
+    std::map<plasfm::EntityId, std::size_t> support;
+    std::map<plasfm::EntityId, double> imageSquaredError;
+    std::map<plasfm::EntityId, std::size_t> imageMeasurements;
     double squaredError = 0.0;
+    double minimumParallax = 90.0;
+    double maxError = 0.0;
     std::size_t checkedObservations = 0;
     for (const auto& point : result.points)
     {
@@ -297,39 +329,89 @@ int main()
         auto ids = point.observationIds;
         std::sort(ids.begin(), ids.end());
         if (!pointIds.insert(point.id).second || expectedTrack == expectedTracks.end() ||
-            !std::includes(expectedTrack->second.begin(), expectedTrack->second.end(), ids.begin(), ids.end()))
+            ids != expectedTrack->second)
         {
             return fail("published point contains unexpected or duplicate observations");
         }
-        std::size_t publishedRegisteredViews = 0;
-        // Check every recorded measurement in a registered view, even if the
-        // solver omitted it from the published point's membership.
+        // Low reprojection error alone can hide a point escaping to infinity.
+        double widestAngle = 0.0;
+        std::vector<const placamera::FramePinholeModel*> views;
         for (const auto id : expectedTrack->second)
         {
             const auto& observation = *observationsById.at(id);
-            const auto camera = registered.find(observation.imageId);
-            if (camera == registered.end())
+            const auto& camera = dynamic_cast<const placamera::FramePinholeModel&>(
+                *registered.at(observation.imageId));
+            for (const auto* other : views)
             {
-                continue;
+                const auto baseline = placamera::CameraBaseline::evaluate(*other, camera, point.position.position);
+                if (!baseline.isPointInFrontOfBothCameras())
+                    return fail("a reconstructed point is behind a measured view");
+                const double angle = baseline.triangulationAngleDeg().value_or(0.0);
+                widestAngle = std::max(widestAngle, std::min(angle, 180.0 - angle));
             }
-            const auto error = squaredReprojectionError(*camera->second, point.position, observation);
+            views.push_back(&camera);
+            const auto error = squaredReprojectionError(camera, point.position, observation);
             if (!error)
             {
                 return fail("published point cannot be reprojected in a registered view");
             }
             squaredError += *error;
+            maxError = std::max(maxError, std::sqrt(*error));
+            imageSquaredError[observation.imageId] += *error;
+            ++imageMeasurements[observation.imageId];
+            if (*error <= 4.0)
+                ++support[observation.imageId];
             ++checkedObservations;
-            publishedRegisteredViews += std::binary_search(ids.begin(), ids.end(), id);
         }
-        if (publishedRegisteredViews < 2)
-        {
-            return fail("published point has fewer than two measured registered views");
-        }
+        minimumParallax = std::min(minimumParallax, widestAngle);
+    }
+    double maxImageRms = 0.0;
+    for (const auto& image : problem.images)
+    {
+        if (support[image.id] < 4)
+            return fail("a registered camera lacks four measurements within two pixels");
+        maxImageRms = std::max(maxImageRms, std::sqrt(imageSquaredError[image.id] / imageMeasurements[image.id]));
     }
     const double rms = std::sqrt(squaredError / checkedObservations);
     std::cout << "initial_pair=" << *result.initialPairId << " registered=" << registered.size()
               << " tracks=" << trackIds.size() << " points=" << pointIds.size()
               << " measured_views=" << checkedObservations << " reference_rms_px=" << referenceRms
-              << " reconstruction_rms_px=" << rms << '\n';
-    return rms <= 1.0 ? 0 : fail("reconstruction RMS exceeds one pixel");
+              << " reconstruction_rms_px=" << rms << " max_image_rms_px=" << maxImageRms
+              << " max_error_px=" << maxError << " min_parallax_deg=" << minimumParallax << '\n';
+    if (checkedObservations != 98)
+    {
+        return fail("reconstruction must cover every recorded measurement");
+    }
+    if (minimumParallax < 1.0)
+        return fail("a reconstructed point lacks a one-degree triangulation baseline");
+    if (maxError > 2.0)
+        return fail("a recorded measurement exceeds two pixels of reprojection error");
+    auto permuted = problem;
+    for (auto& pair : permuted.verifiedPairs)
+        std::reverse(pair.inliers.begin(), pair.inliers.end());
+    std::reverse(permuted.verifiedPairs.begin(), permuted.verifiedPairs.end());
+    const auto reordered = plasfm::run(permuted, options);
+    if (!reordered.succeeded() || reordered.initialPairId != result.initialPairId ||
+        reordered.cameras.size() != result.cameras.size() || reordered.points.size() != result.points.size())
+        return fail("the order of verified matches changed the reconstruction");
+    for (std::size_t i = 0; i < result.cameras.size(); ++i)
+    {
+        const auto& a = result.cameras[i];
+        const auto& b = reordered.cameras[i];
+        if (!b.registered || !b.pose || b.imageId != a.imageId ||
+            b.pose->center != a.pose->center ||
+            b.pose->cameraToWorldRotation != a.pose->cameraToWorldRotation)
+            return fail("the order of verified matches changed a camera pose");
+    }
+    for (std::size_t i = 0; i < result.points.size(); ++i)
+        if (result.points[i].id != reordered.points[i].id ||
+            result.points[i].position.position != reordered.points[i].position.position)
+            return fail("the order of verified matches changed a reconstructed point");
+    if (!(maxImageRms <= 1.0))
+        return fail("a registered camera exceeds one pixel RMS");
+    if (!(rms <= 0.5))
+        return fail("reconstruction RMS exceeds half a pixel");
+    if (argc > 1)
+        return compareMetashape(problem, result, *selectedPair, argc > 2 ? argv[2] : "");
+    return 0;
 }

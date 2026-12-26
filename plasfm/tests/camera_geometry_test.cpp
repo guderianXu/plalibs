@@ -48,48 +48,33 @@ int main()
     assert(std::abs(intersection.value->point.position[2] - point.position[2]) < 1.0e-6);
 
     const placamera::GroundCoordinate differentialPoint{frame, {0.7, -0.4, 4.5}};
-    const auto state = placamera::FramePinholeNumericState::fromModel(*first);
-    const auto analytic = plasfm::geometry::projectPointJacobian(state, differentialPoint);
-    assert(analytic.succeeded());
-    const auto base = state.groundToImage(differentialPoint);
-    assert(base);
-    for (int axis = 0; axis < 3; ++axis)
-    {
-        auto shifted = differentialPoint;
-        const double epsilon = 1.0e-6 * std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(axis)]));
-        shifted.position[static_cast<std::size_t>(axis)] += epsilon;
-        const auto projected = state.groundToImage(shifted);
-        assert(projected);
-        const double numericalSample =
-            (projected.value().image.sample - base.value().image.sample) / epsilon;
-        const double numericalLine =
-            (projected.value().image.line - base.value().image.line) / epsilon;
-        assert(std::abs((*analytic.value)[0][static_cast<std::size_t>(axis)] - numericalSample) < 1.0e-7);
-        assert(std::abs((*analytic.value)[1][static_cast<std::size_t>(axis)] - numericalLine) < 1.0e-7);
-    }
-
     const auto checkJacobian = [&](const placamera::FramePinholeModel& model, double tolerance) {
         const auto numericState = placamera::FramePinholeNumericState::fromModel(model);
         const auto differential = plasfm::geometry::projectPointJacobian(numericState, differentialPoint);
         assert(differential.succeeded());
-        const auto origin = numericState.groundToImage(differentialPoint);
-        assert(origin);
         for (int axis = 0; axis < 3; ++axis)
         {
             auto shifted = differentialPoint;
             const double epsilon = 1.0e-6 *
                                    std::max(1.0, std::abs(shifted.position[static_cast<std::size_t>(axis)]));
             shifted.position[static_cast<std::size_t>(axis)] += epsilon;
-            const auto projected = numericState.groundToImage(shifted);
-            assert(projected);
+            const auto plus = numericState.groundToImage(shifted);
+            shifted.position[static_cast<std::size_t>(axis)] -= 2.0 * epsilon;
+            const auto minus = numericState.groundToImage(shifted);
+            assert(plus && minus);
             const double numericalSample =
-                (projected.value().image.sample - origin.value().image.sample) / epsilon;
+                (plus.value().image.sample - minus.value().image.sample) / (2.0 * epsilon);
             const double numericalLine =
-                (projected.value().image.line - origin.value().image.line) / epsilon;
+                (plus.value().image.line - minus.value().image.line) / (2.0 * epsilon);
             assert(std::abs((*differential.value)[0][static_cast<std::size_t>(axis)] - numericalSample) < tolerance);
             assert(std::abs((*differential.value)[1][static_cast<std::size_t>(axis)] - numericalLine) < tolerance);
         }
     };
+
+    checkJacobian(*first, 1.0e-7);
+    auto rotated = placamera::FramePinholeNumericState::fromModel(*first);
+    rotated.applyPoseDelta({0.08, -0.12, 0.04, 0.25, -0.1, 0.0});
+    checkJacobian(first->withPose(first->instanceId(), rotated.pose()), 1.0e-7);
 
     placamera::BrownConradyDistortion openCvDistortion;
     openCvDistortion.radialK1 = 1.0e-3;
@@ -142,6 +127,17 @@ int main()
     assert(reconstruction.components.size() == 1);
     assert((reconstruction.components.front().imageIds == std::vector<plasfm::EntityId>{1, 2}));
     assert((reconstruction.components.front().pointIds == std::vector<plasfm::EntityId>{10}));
+
+    auto threeViews = problem;
+    const auto third = std::make_shared<placamera::FramePinholeModel>(second->withPose(
+        placamera::CameraInstanceId{"geometry-third"}, placamera::Pose::create(frame, {0.5, 0.0, 0.0}, rotation)));
+    threeViews.images.push_back({3, placamera::ImageId{"geometry-third"}, third});
+    threeViews.observations.push_back({30, 3, 0, {40.0, 50.0}, 1.0, std::nullopt});
+    threeViews.verifiedPairs.push_back({1, 3, {{101, 10, 30}}, 201});
+    const auto partial = plasfm::run(threeViews);
+    if (partial.status != plasfm::Status::PartialSuccess || partial.points.size() != 1 ||
+        partial.points.front().observationIds.size() != 3)
+        return 1;
 
     problem.images[1].camera = std::make_shared<const placamera::FramePinholeModel>(
         second->withPose(second->instanceId(), first->pose()));

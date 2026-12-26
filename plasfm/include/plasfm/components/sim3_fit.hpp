@@ -27,6 +27,8 @@ struct SimilarityTransform
     std::array<double, 3> translation{};
 
     std::array<double, 3> apply(const std::array<double, 3>& point) const noexcept;
+    /** Map a camera center and its camera-to-world rotation into the target frame. */
+    placamera::Pose applyPose(const placamera::Pose& pose, const placamera::FrameId& targetFrame) const;
 };
 
 struct SimilarityFitResult
@@ -37,6 +39,7 @@ struct SimilarityFitResult
     std::string message;
 };
 
+/** Least-squares proper similarity from at least three non-collinear correspondences. */
 SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& correspondences,
                                    std::size_t minimumCorrespondences = 3);
 

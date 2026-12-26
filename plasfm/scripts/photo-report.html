@@ -1,0 +1,705 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>PlaSFM · 六图重建与 Sim(3) 对齐</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f7;--ink:#152d39;--muted:#506670;--paper:#fff;--rule:#d8e0e4;
+ --teal:#027367;--tint:#def4ee;--blue:#255db4;--amber:#c55512;--dot:#168a84;--faint:#94a1ad;--plot:#f5f9fa;
+ --photo:#101e2b;--mark:#7dfde6;--hot:#ffb145;--focus:#1a5deb;--cursor:#ffdf56}
+@media(prefers-color-scheme:dark){:root{--bg:#10191f;--ink:#e7f0f3;--muted:#a6bac3;--paper:#18262d;--rule:#30434e;
+ --teal:#70e3ca;--tint:#163e3f;--blue:#92baff;--amber:#ffa961;--dot:#50bfb1;--faint:#8998a5;--plot:#102229;--focus:#b6caff}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;
+ font-variant-numeric:tabular-nums}
+main{width:min(1240px,100%);margin:auto;padding:24px clamp(14px,3.5vw,44px) 48px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(22px,3vw,32px);line-height:1.3;letter-spacing:-.02em;margin:8px 0}
+h2{font-size:17px;font-weight:650}h3{font-size:14px}
+p,.caption,small,footer{color:var(--muted)}small,.caption{font-size:12px}
+header,.row,.controls,.cap{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.brand{font:650 14px/1.6 "Segoe UI",sans-serif;letter-spacing:.075em;color:var(--teal);display:flex;align-items:center;gap:9px}
+.brand svg{width:26px;height:26px}
+header{padding-bottom:15px;border-bottom:1px solid var(--rule);margin-bottom:20px}
+header span{color:var(--muted);font-size:13px}
+.controls{margin:20px 0 14px;align-items:center}
+.group,.legend,.choices{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+button,select{font:inherit;font-size:13px;font-weight:500;line-height:1.4;color:var(--ink);background:var(--paper);
+ border:1px solid var(--rule);border-radius:7px;padding:8px 13px;cursor:pointer}
+button:hover,select:hover{border-color:var(--teal)}
+button[aria-pressed=true]{background:var(--tint);color:var(--teal);border-color:var(--teal);font-weight:650}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+input{accent-color:var(--teal)}label{display:inline-flex;align-items:center;gap:5px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--paper);
+ border:1px solid var(--rule);border-radius:12px;padding:17px 0}
+.metric{padding:0 clamp(10px,2vw,24px);display:flex;flex-direction:column;gap:4px;min-width:0}
+.metric+.metric{border-left:1px solid var(--rule)}
+.metric span{font-size:13px;color:var(--muted)}
+.metric strong{font:600 clamp(18px,2.25vw,28px)/1.3 "Segoe UI",system-ui,sans-serif;letter-spacing:-.02em}
+sup{font-size:.68em}.accent{color:var(--teal)}
+.pipeline{display:flex;flex-wrap:wrap;gap:7px 12px;font-size:13px;margin:14px 1px 18px;color:var(--muted)}
+.pipeline b{color:var(--ink);font-weight:600}.pipeline span:not(:last-child):after{content:"›";margin-left:12px;color:var(--faint)}
+#focalSummary{font-size:14px;padding:1px 0 2px 12px;border-left:3px solid var(--teal)}
+#focalSummary b{color:var(--ink)}
+#referenceChoice{flex-wrap:wrap;font-size:13px;color:var(--muted)}
+#lensRows td:first-child,#stages td:first-child{color:var(--ink)}
+#lensRows td:last-child{color:var(--teal)}
+.grid{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:15px;margin:15px 0}
+.panel{background:var(--paper);border:1px solid var(--rule);border-radius:12px;padding:16px;min-width:0;overflow:hidden}
+.cap{min-height:32px;margin-bottom:12px}
+.cap button,.cap select,.mini{font-size:12px;padding:5px 9px}
+.cap label{color:var(--muted);font-size:12px}
+.wall{display:flex;flex-flow:column}.plot{position:relative;overflow:hidden;background:var(--plot);border-radius:8px;flex:1;min-height:310px}
+canvas{display:block;width:100%;max-width:100%}
+#space{height:100%;width:100%;position:absolute;inset:0;touch-action:none;cursor:grab}
+#space:active{cursor:grabbing}
+#image{background:var(--photo);border-radius:8px;aspect-ratio:4/3;cursor:crosshair}
+#pairCanvas{background:var(--photo);aspect-ratio:1620/600;cursor:crosshair;border-radius:8px}
+#pairInfo{margin:4px 0 12px}
+#pairState{gap:5px 15px}
+.legend{margin-top:12px;gap:5px 15px;color:var(--muted);font-size:12px}
+.legend span::before{content:"";display:inline-block;margin-right:6px;width:8px;height:8px;border-radius:50%;background:var(--dot)}
+.legend .large::before{background:var(--amber);border-radius:2px;transform:rotate(45deg)}
+.legend .ghost::before{background:none;outline:1.5px solid var(--blue);outline-offset:-1px}
+.legend .none::before{background:var(--faint)}
+.legend .camera::before{background:var(--blue);border-radius:1px}
+.hint{padding-top:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.more{margin-top:14px}
+table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
+th,td{padding:9px 7px;text-align:right;border-bottom:1px solid var(--rule);font-weight:400}
+th{font-size:12px;color:var(--muted)}th:first-child,td:first-child{text-align:left}
+tbody tr:last-child td{border-bottom:none}
+.overflow{max-width:100%;overflow:auto}
+tr.picked{background:var(--tint)}
+td button{font-weight:600;font-size:13px;padding:4px 10px}
+#pointname{font-weight:650;color:var(--teal)}
+.detail-line{display:flex;gap:5px 20px;flex-wrap:wrap;margin:12px 0 5px}
+.detail-line b{font:600 18px/1.5 "Segoe UI",system-ui,sans-serif}
+.detail-line span{display:flex;flex-flow:column}
+#xyz{font-size:13px;color:var(--muted);margin-top:12px}
+#observations td,#observations th{padding-top:6px;padding-bottom:6px}
+#notes{margin-top:8px}.baseline{color:var(--teal);font-weight:600}
+details{border-top:1px solid var(--rule);padding:14px 0 0;margin:18px 0 0}
+summary{cursor:pointer;font-weight:600}
+details p,details pre{font-size:13px;margin-top:10px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
+footer{font-size:12px;padding-top:22px}
+@media(max-width:900px){.grid{grid-template-columns:1fr}.plot{min-height:350px}.metric span,.metric small{font-size:12px}.panel{padding:14px}}
+@media(max-width:660px){.stats{grid-template-columns:repeat(2,minmax(0,1fr));row-gap:15px;padding:13px 0}
+ .metric:nth-child(3){border-left:none}.metric{padding:0 13px}.metric strong{font-size:21px}
+ .plot{min-height:300px}.controls{margin-top:15px}.group button{padding:7px 9px}
+ .pipeline{margin:10px 0}.brand{font-size:13px}.panel{padding:12px}.cap{gap:6px}header{margin-bottom:14px}
+ .grid{gap:12px;margin:12px 0}th,td{padding:7px 5px}h2{font-size:16px}}
+@media(pointer:coarse){button,select,.cap button,.cap select,td button{min-height:42px}}
+@media print{.controls,.cap .choices,button#reset{display:none}main{padding:0}.panel{break-inside:avoid}}
+</style>
+</head>
+<body>
+<main>
+<header>
+ <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7l23 4-14 16zM4 7l13 9 10-5M17 16l-4 11"/><g fill="currentColor"><circle cx="4" cy="7" r="2.3"/><circle cx="27" cy="11" r="2.3"/><circle cx="13" cy="27" r="2.3"/><circle cx="17" cy="16" r="2.3"/></g></svg> PlaSFM</div>
+ <span>6 张 PNG　/　800 × 600　/　Metashape Pro 2.3.2</span>
+</header>
+<h1>从六张照片重建相机与稀疏点云</h1>
+<p id="intro"></p>
+<div class="controls">
+ <div id="modes" class="group" role="group" aria-label="实验设置"></div>
+ <div class="choices">
+  <label id="referenceChoice" hidden>Metashape 参考
+   <select id="endpoint" aria-label="Metashape 参考标定">
+    <option value="auto">未提供标定</option><option value="bare">初值 700 px</option>
+   </select>
+  </label>
+  <select id="platform" aria-label="运行平台"></select>
+ </div>
+</div>
+<section class="stats" id="stats" aria-label="相似变换对齐后的误差" aria-live="polite"></section>
+<div id="flow" class="pipeline"></div>
+<p id="focalSummary" hidden></p>
+<div class="grid">
+ <section class="panel wall">
+  <div class="cap"><h2>相机与三维点</h2>
+   <div class="choices">
+    <label><input type="checkbox" id="cameraOnly">仅相机</label>
+    <label><input type="checkbox" id="reference">叠加参考</label><button id="reset">复位视角</button>
+   </div>
+  </div>
+  <div class="plot"><canvas id="space" aria-label="旋转查看相机与重建点。下方表格可选择相机和轨迹。"></canvas></div>
+  <div class="legend" id="legend"></div>
+  <div class="caption hint"><span id="spaceHint"></span><span id="p95"></span></div>
+ </section>
+ <section class="panel wall">
+  <div class="cap">
+   <h2 id="photoTitle"></h2>
+   <div class="choices"><label><input id="overlay" type="checkbox" checked>标记观测</label><select aria-label="切换相机" id="photo"></select></div>
+  </div>
+  <canvas id="image" width="800" height="600" aria-label="原图与最终点的二维观测，可点选同名点"></canvas>
+  <div class="caption hint" id="viewSummary"></div>
+ </section>
+</div>
+<div class="grid" id="lensGrid" hidden>
+ <section class="panel">
+  <div class="cap"><h2>共享内参与畸变</h2><span class="caption">均未提供初始标定</span></div>
+  <div class="overflow"><table>
+   <thead><tr><th>参数</th><th>PlaSFM</th><th>Metashape</th><th>差值</th></tr></thead>
+   <tbody id="lensRows"></tbody>
+  </table></div>
+  <p class="caption more">主点从图像左上角起算。切向系数已统一为 Brown–Conrady 顺序。差值为 PlaSFM 减去 Metashape。</p>
+ </section>
+ <section class="panel">
+  <div class="cap"><h2>焦距随重建阶段的变化</h2><span class="caption">PlaSFM</span></div>
+  <div class="overflow"><table>
+   <thead><tr><th>阶段</th><th>三维点</th><th>焦距 / px</th></tr></thead><tbody id="stages"></tbody>
+  </table></div>
+  <p id="focalEvidence" class="more"></p>
+  <p id="pairedRms" class="more"></p>
+ </section>
+</div>
+<div class="grid">
+ <section class="panel">
+  <div class="cap"><h2>六台相机的误差</h2><span class="caption">点击编号切换原图</span></div>
+  <div class="overflow"><table>
+   <thead><tr><th>相机</th><th>中心距离</th><th>旋转角 °</th><th>观测</th><th>RMS / px</th></tr></thead><tbody id="cameraRows"></tbody>
+  </table></div>
+  <p class="caption more" id="relative"></p>
+ </section>
+ <section class="panel">
+  <div class="cap"><h2>轨迹 <span id="pointname"></span></h2>
+   <div class="choices"><button id="worst">最大三维误差</button><select id="records" aria-label="选择轨迹"></select></div>
+  </div>
+  <div id="detail" aria-live="polite"></div>
+  <div class="overflow"><table class="more"><thead><tr><th>观测相机</th><th>横坐标</th><th>纵坐标</th><th>残差 / px</th></tr></thead><tbody id="observations"></tbody></table></div>
+ </section>
+</div>
+<section class="panel">
+ <div class="cap">
+  <h2>像对上的共视轨迹</h2>
+  <div class="choices">
+   <select id="pairSelect" aria-label="选择像对"></select>
+   <select id="pairScope" aria-label="轨迹筛选"><option value="all">全部共视轨迹</option><option value="kept">最终重建</option><option value="dropped">未保留</option></select>
+   <select id="pairTrack" aria-label="共视轨迹编号"></select>
+  </div>
+ </div>
+ <p id="pairInfo"></p>
+ <canvas id="pairCanvas" width="1620" height="600" aria-label="原始照片上的同名像素，点选观测可查看轨迹状态"></canvas>
+ <div class="row hint" id="pairState" aria-live="polite"></div>
+ <p class="caption more">青色为最终重建的轨迹，橙色为未保留的轨迹。点击任一端点查看对应关系。轨迹由全部像对联合构建，因此共视数量与直接匹配数可能不同。</p>
+</section>
+<section class="panel more">
+ <h2>对应点与评测口径</h2>
+ <p id="notes"></p>
+ <p class="more">只用六个相机中心估计一次正尺度 Sim(3)，同一变换用于相机朝向和全部三维点。中心误差是拟合残差，旋转与三维点不参与拟合。距离使用各自参考解的局部坐标单位，重投影 RMS 来自 PlaSFM 发布的有效观测。</p>
+ <details><summary>查看本次相似变换和相机内参</summary><pre id="transform"></pre></details>
+</section>
+<section id="sensitivity" class="panel more">
+ <div class="cap"><h2>初始焦距对结果的影响</h2><span id="sweepPlatform" class="caption"></span></div>
+ <div class="overflow"><table><thead><tr><th>初始焦距 / px</th><th>最终焦距 / px</th><th>三维点</th><th>重投影 RMS / px</th><th>旋转 RMSE / °</th><th>三维点 RMSE</th></tr></thead><tbody id="sweep"></tbody></table></div>
+ <p class="more">平行视轴让焦距和深度难以分开估计。即使重投影误差相近，三维结构仍可能差很多。700 px 来自样例的初始标定。三维误差仅计入与该参考解有完整观测对应的点。<span id="retry"></span></p>
+</section>
+<footer>六图合成回归场景，画面包含重复纹理。参考点通过观测图像编号、原始像素坐标与尺度建立对应，同一组观测的重复方向按出现次序区分。所有参考信息仅用于求解后的比对。此处衡量两套结果的一致性，无法由此推断真实场景的绝对精度。</footer>
+</main>
+<script type="application/json" id="results">/*RESULTS*/</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), data=JSON.parse($("results").textContent);
+const pad=i=>String(i).padStart(2,"0"), num=n=>n.toLocaleString("zh-CN");
+function fmt(x,digits=3) {
+  if (x==null) return "无对应";
+  if (x===0) return "0";
+  return Math.abs(x)<0.001?x.toExponential(digits-1).replace("e-","e−"):Number(x.toPrecision(digits+1)).toString();
+}
+function metric(name,value,note){
+  return '<div class="metric"><span>'+name+'</span><strong>'+value+'</strong><small>'+note+'</small></div>';
+}
+function colors(){
+  const styles=getComputedStyle(document.documentElement), result={};
+  for (const k of ["ink","paper","plot","rule","muted","blue","amber","teal","faint","dot","photo","mark","hot","cursor"])
+    result[k]=styles.getPropertyValue("--"+k).trim();
+  return result;
+}
+let palette=colors(), current, camera=0, chosen, scene, platform=0, onScreen=[], shown=[], drag=null;
+const photos=data.photos.map((src,i)=>{
+  const pic=new Image();
+  pic.onload=()=>{if (current&&i===camera) drawImage();if(current)drawPair()};
+  pic.src="data:image/png;base64,"+src;
+  return pic;
+});
+function selectOption(node,label,value){
+  node.add(new Option(label,String(value)));
+}
+data.studies.forEach((study,n)=>selectOption($("platform"),study.platform,n));
+$("platform").hidden=data.studies.length<2;
+for(let i=0;i<6;i++) selectOption($("photo"),"相机 "+pad(i),i);
+function changeMode(mode){
+  const runs=data.studies[platform].runs;
+  const source=runs.find(item=>item.mode===mode)||runs[0];
+  const switching=current?.mode==="auto"&&source.mode==="auto";
+  const preserve=switching?chosen?.i:null;
+  if(!source.control)$("endpoint").value="auto";
+  const control=$("endpoint").value==="bare"&&source.control;
+  current=control?{...source,...control}:source;
+  $("referenceChoice").hidden=!source.control;
+  const s=current.stats;
+  $("modes").replaceChildren();
+  for(const run of runs){
+    const button=document.createElement("button");
+    button.setAttribute("aria-pressed",String(run===source));
+    button.textContent=run.label;
+    button.onclick=()=>changeMode(run.mode);
+    $("modes").append(button);
+  }
+  $("intro").textContent={
+    auto:control?"PlaSFM 仍只用六张 PNG。当前改用 Metashape 初始焦距为 700 px 的结果作为对齐参考。":
+      "两边都只输入六张 PNG。PlaSFM 通过引导 HCT 匹配、增量注册和光束法平差，联合估计共享内参与畸变。",
+    bare:"输入六张照片和 700 px 的初始焦距。特征、像对匹配、轨迹和相机位姿全部从头计算。",
+    masked:"输入六张照片、有效区掩膜和 700 px 的初始焦距。用自适应标定重建掩膜内的轨迹。",
+    hct:"使用普通 HCT 和 700 px 的初始焦距，与无掩膜的引导匹配参考解比较。"
+  }[current.mode];
+  showCalibration(source,control);
+  $("stats").innerHTML=metric("相机中心 RMSE",fmt(s.center_rmse),"注册 "+s.registered+" / 6 台相机")+
+    metric("旋转 RMSE",fmt(s.rotation_rmse_deg)+"°","相对旋转 "+fmt(s.relative_rotation_rmse_deg)+"°")+
+    metric("三维点 RMSE",fmt(s.point_rmse),"对应 "+num(s.matched)+" / "+num(s.reference_points)+" 个参考点")+
+    metric("重投影 RMS",s.rms_px.toFixed(5)+" px",num(s.projections)+" 次有效观测");
+  $("flow").innerHTML=[[s.detail,"个细节描述子"],[s.image_pairs,"个像对"],[s.retained_matches,"对匹配"],
+    [s.tracks,"条轨迹"],[s.assembled,"个组装点"],[s.points,"个最终点"]].map(
+      ([n,l])=>"<span><b>"+num(n)+"</b> "+l+"</span>").join("");
+  $("relative").textContent="每次用五台相机估计变换，检验剩余一台。六次留一验证的中心 RMSE 为 "+
+    fmt(s.held_out_center_rmse)+"。参考相机中心的最大间距为 "+fmt(s.reference_span)+"。"+
+    (s.reference_spread_ratio<.01?"六个中心接近共线，全局旋转对微小位置变化敏感。":"");
+  $("notes").textContent=(s.ordered_measurements_equal?
+     "全部 "+num(s.tracks)+" 条轨迹的观测摘要与顺序均和参考一致。":
+     "轨迹集合与参考不同。"+s.missing+" 个参考点未对应，另有 "+s.extra+" 个重建点无对应。")+
+     "仅统计两边都没有重复观测的 "+s.unambiguous_points+" 个共同点，三维 RMSE 为 "+fmt(s.unambiguous_rmse)+
+     "。全部对应点的中位数为 "+fmt(s.point_median)+"，最大误差为 "+fmt(s.point_max)+"。";
+  const sim=current.sim;
+  $("transform").textContent="Xref = s · Q · X + t\ns = "+sim.scale.toPrecision(11)+"\nt = "+
+    sim.translation.map(x=>x.toPrecision(9)).join("   ")+"\nQ =\n"+
+    sim.rotation.map(row=>row.map(x=>x.toPrecision(9)).join("   ")).join("\n")+
+    "\n\n共享焦距  "+s.focal_px.toFixed(6)+" px\n主点  ("+
+    current.pp.map(x=>x.toFixed(5)).join(", ")+") px";
+  $("records").replaceChildren();
+  for(const p of current.points)selectOption($("records"),"轨迹 "+p.i,p.i);
+  $("reference").checked=Boolean(control);
+  updateLegend();
+  if(!switching)camera=0;
+  chosen=current.points.find(p=>p.i===preserve)||worst(current.points.filter(p=>p.obs.some(o=>o[0]===camera)));
+  resetScene();
+  setPairOptions();
+  update();
+}
+function showCalibration(source,control){
+  const s=source.stats;
+  $("lensGrid").hidden=source.mode!=="auto";
+  $("focalSummary").hidden=source.mode!=="auto";
+  if(source.mode!=="auto")return;
+  const px=value=>value.toFixed(3)+" px";
+  $("focalSummary").innerHTML=control?
+    "同一份重建对齐到不同标定的参考解，只有 <b>"+control.stats.matched+" 个点</b>共同保留。"+
+    "切换参考只更新 Sim(3) 与误差，下面的标定表始终比较两边的自动标定。":
+    "焦距 <b>"+px(s.focal_px)+"</b>，与 Metashape 相差 <b>"+px(s.focal_error_px)+"</b>。"+
+    (s.focal_source==="diagonal_prior"?"视轴近似平行，焦距与深度存在歧义。":"焦距由像对几何初始化。");
+  const names={f:"焦距 / px",ppx:"主点 x / px",ppy:"主点 y / px",k1:"径向 k₁",k2:"径向 k₂",
+               k3:"径向 k₃",p1:"切向 p₁",p2:"切向 p₂"};
+  $("lensRows").innerHTML=source.lens.map(({name,value,ref,delta})=>{
+    const places=["f","ppx","ppy"].includes(name)?5:8;
+    return "<tr><td>"+names[name]+"</td><td>"+value.toFixed(places)+"</td><td>"+ref.toFixed(places)+
+      "</td><td>"+(delta>0?"+":"")+fmt(delta,4)+"</td></tr>";
+  }).join("");
+  const steps=[{stage:"自动初始化",points:"—",f:s.initial_focal_px},...source.stages];
+  if(!source.stages.length)steps.push({stage:"最终 BA",points:s.points,f:s.focal_px});
+  $("stages").innerHTML=steps.map(({stage,points,f})=>"<tr><td>"+stage+"</td><td>"+points+
+    "</td><td>"+f.toFixed(3)+"</td></tr>").join("");
+  $("focalEvidence").textContent=s.focal_source==="diagonal_prior"?
+    "检查了 "+s.tested_pairs+" 个像对，焦距约束不足。按全画幅等效 50 mm 和图像对角线初始化，随后放开焦距与畸变。":
+    s.consensus_pairs+" 个像对提供了一致的几何焦距估计。";
+  $("pairedRms").textContent="两套自动标定在相同的 "+num(s.common_projections)+" 次投影上，RMS 分别为 "+
+    s.common_rms_px.toFixed(7)+" 和 "+s.reference_common_rms_px.toFixed(7)+" px。";
+}
+function worst(points) {
+  return points.reduce((a,b)=>(a.error??-1)>=(b.error??-1)?a:b);
+}
+function pointColor(p,raster=false){
+  if(p.error==null)return palette.faint;
+  if(p.error>current.stats.point_p95)return raster?palette.hot:palette.amber;
+  return raster?palette.mark:palette.dot;
+}
+function showPoint(point){
+  chosen=point;
+  if(!point.obs.some(o=>o[0]===camera))camera=point.obs[0][0];
+  update();
+}
+function showCamera(i){
+  camera=i;
+  if(!chosen.obs.some(o=>o[0]===camera))
+    chosen=worst(current.points.filter(p=>p.obs.some(o=>o[0]===camera)));
+  update();
+}
+function update(){
+  const c=current.cameras[camera],p=chosen;
+  $("photo").value=String(camera);
+  $("photoTitle").textContent="camera_"+pad(camera)+".png";
+  $("viewSummary").innerHTML="<span>"+c.count+" 个观测　·　RMS "+c.rms.toFixed(4)+" px</span><span>轨迹 "+p.i+
+      "　·　残差 "+p.obs.find(o=>o[0]===camera)[3].toFixed(4)+" px</span>";
+  $("cameraRows").innerHTML=current.cameras.map(v=>
+    '<tr class="'+(v.i===camera?"picked":"")+'"><td><button data-camera="'+v.i+'" aria-pressed="'+(v.i===camera)+'">'+pad(v.i)+
+    "</button></td><td>"+fmt(v.error)+"</td><td>"+fmt(v.angle)+"</td><td>"+v.count+"</td><td>"+v.rms.toFixed(5)+"</td></tr>").join("");
+  $("records").value=String(p.i);
+  $("pointname").textContent="#"+p.i;
+  const only=p.count===1&&p.refcount===1;
+  $("detail").innerHTML='<div class="detail-line"><span><small>三维距离</small><b>'+fmt(p.error)+
+    '</b></span><span><small>参考点编号</small><b>'+(p.key??"—")+
+    '</b></span><span><small>观测相机</small><b>'+p.obs.length+'</b></span></div>'+
+    '<p class="caption">'+(p.key==null?"无完整观测对应，未计入三维误差。":only?"该组像素观测在两边都唯一。":
+     "同一组像素观测存在多个方向，按出现次序配对。")+'</p><div id="xyz">对齐坐标　'+p.p.map(x=>x.toFixed(5)).join("　")+"</div>";
+  $("observations").innerHTML=p.obs.map(([i,x,y,e])=>'<tr class="'+(i===camera?"picked":"")+
+    '"><td><button data-camera="'+i+'" aria-pressed="'+(i===camera)+'">'+pad(i)+"</button></td><td>"+x.toFixed(3)+
+    "</td><td>"+y.toFixed(3)+"</td><td>"+e.toFixed(5)+"</td></tr>").join("");
+  drawImage();
+  drawSpace();
+}
+function dot(ctx,x,y,r,color,diamond=false){
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  if(diamond){ctx.moveTo(x,y-r);ctx.lineTo(x+r,y);ctx.lineTo(x,y+r);ctx.lineTo(x-r,y);ctx.closePath()}
+  else ctx.arc(x,y,r,0,Math.PI*2);
+  ctx.fill();
+}
+function ring(ctx,x,y,r,color,w=1){
+  ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.strokeStyle=color;ctx.lineWidth=w;ctx.stroke();
+}
+function line(ctx,a,b,color,width=1){
+  ctx.strokeStyle=color;ctx.lineWidth=width;ctx.beginPath();ctx.moveTo(a[0],a[1]);ctx.lineTo(b[0],b[1]);ctx.stroke();
+}
+function drawImage(){
+  const ctx=$("image").getContext("2d"),photo=photos[camera];
+  if(!photo.complete||!photo.naturalWidth)return;
+  ctx.drawImage(photo,0,0);
+  shown=[];
+  if(!$("overlay").checked)return;
+  ctx.fillStyle=palette.photo;ctx.globalAlpha=.56;ctx.fillRect(0,0,800,600);ctx.globalAlpha=1;
+  for(const p of current.points){
+    const obs=p.obs.find(o=>o[0]===camera);
+    if(!obs)continue;
+    const [,x,y]=obs,hot=p.error>current.stats.point_p95;
+    shown.push({x,y,p});
+    dot(ctx,x,y,4.2,palette.photo);
+    dot(ctx,x,y,hot?4.3:2.9,pointColor(p,true),hot);
+  }
+  const [,x,y]=chosen.obs.find(o=>o[0]===camera);
+  ring(ctx,x,y,14,palette.photo,6);ring(ctx,x,y,14,palette.cursor,3);
+  ring(ctx,x,y,5,palette.cursor,2);
+}
+function pick(points,x,y,threshold){
+  let smallest=threshold*threshold,match=null;
+  for(const v of points){
+    const d=(x-v.x)**2+(y-v.y)**2;
+    if(d<smallest){smallest=d;match=v}
+  }
+  if(match?.cam!=null){
+    const nearby=points.filter(p=>Math.hypot(p.x-match.x,p.y-match.y)<12).map(p=>p.cam);
+    const index=nearby.indexOf(camera);
+    showCamera(index<0?match.cam:nearby[(index+1)%nearby.length]);
+  }
+  else if(match)showPoint(match.p);
+}
+function rotate(p){
+  const a=Math.cos(scene.yaw),b=Math.sin(scene.yaw),c=Math.cos(scene.pitch),d=Math.sin(scene.pitch);
+  const [x,y,z]=p,depth=b*x+a*z;
+  return [a*x-b*z,d*depth-c*y,c*depth+d*y];
+}
+function resetScene(){
+  scene={yaw:.91,pitch:.38,zoom:1};
+  const centers=current.cameras.map(c=>c.c);
+  scene.size=Math.max(...centers.flatMap(a=>centers.map(b=>Math.hypot(...a.map((v,i)=>v-b[i])))));
+}
+function updateLegend(){
+  const only=$("cameraOnly").checked, overlay=$("reference").checked, s=current.stats;
+  $("legend").innerHTML=only?'<span class="camera">PlaSFM · 相机与光轴</span>'+
+    (overlay?'<span class="large">Metashape · 虚线光轴</span>':''):
+    '<span>对应点</span><span class="large">三维误差超过 P95</span>'+
+    (s.extra?'<span class="none">无对应</span>':'')+'<span class="camera">相机</span>'+
+    (overlay?'<span class="ghost">Metashape 对应点</span>':'');
+  $("spaceHint").textContent=only?"重叠标号可反复点选，切换相机原图":"拖动旋转，滚轮缩放，点选查看观测";
+  $("p95").textContent=only?"光轴等长显示":"P95　"+fmt(s.point_p95);
+}
+function drawSpace(){
+  if(!scene)return;
+  const canvas=$("space"),w=canvas.clientWidth,h=canvas.clientHeight,ratio=Math.min(devicePixelRatio||1,3);
+  if(!w||!h)return;
+  canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
+  const ctx=canvas.getContext("2d");
+  ctx.scale(ratio,ratio);
+  const only=$("cameraOnly").checked, overlay=$("reference").checked;
+  const axis=(p,r)=>p.map((v,i)=>v+.22*scene.size*r[3*i+2]);
+  const rotated=only?[]:current.points.map(p=>({p,v:rotate(p.p)}));
+  const bounds=rotated.map(v=>v.v).concat(current.cameras.map(v=>rotate(v.c)));
+  if(only){
+    for(const c of current.cameras){
+      bounds.push(rotate(axis(c.c,c.rotation)));
+      if(overlay)bounds.push(rotate(c.ref),rotate(axis(c.ref,c.refRotation)));
+    }
+  }else if(overlay)
+    for(const p of current.points)if(p.key!=null)bounds.push(rotate(p.ref));
+  const range=k=>{
+    const values=bounds.map(p=>p[k]);
+    return [Math.min(...values),Math.max(...values)];
+  };
+  const [x0,x1]=range(0),[y0,y1]=range(1);
+  const scale=Math.min((w-54)/(x1-x0),(h-55)/(y1-y0))*scene.zoom;
+  const focus=rotate(only?current.cameras[camera].c:chosen.p);
+  const strength=1-1/Math.max(1,scene.zoom);
+  const midX=(x0+x1)/2*(1-strength)+focus[0]*strength;
+  const midY=(y0+y1)/2*(1-strength)+focus[1]*strength;
+  const canvasPt=v=>[w/2+(v[0]-midX)*scale,h/2+(v[1]-midY)*scale];
+  const map=p=>canvasPt(rotate(p));
+  const origin=[35,h-33];
+  for(const [axis,name] of [[[1,0,0],"X"],[[0,1,0],"Y"],[[0,0,1],"Z"]]){
+    const v=rotate(axis);
+    const tip=[origin[0]+22*v[0],origin[1]+22*v[1]];
+    line(ctx,origin,tip,palette.muted,1);
+    ctx.fillStyle=palette.muted;ctx.font="11px Segoe UI, sans-serif";
+    ctx.fillText(name,tip[0]+5*v[0]-3,tip[1]+6*v[1]+3);
+  }
+  const base=10**Math.floor(Math.log10(w*.16/scale));
+  let unit=base;
+  for(const n of [2,5,10])if(n*base*scale<w*.21)unit=n*base;
+  const bx=w-16,by=h-16;
+  line(ctx,[bx-unit*scale,by],[bx,by],palette.muted,1.5);
+  for(const x of [bx-unit*scale,bx])line(ctx,[x,by-3],[x,by+3],palette.muted,1.5);
+  ctx.textAlign="right";ctx.fillStyle=palette.muted;
+  ctx.fillText(Number(unit.toPrecision(2))+" u",bx,by-6);
+  ctx.textAlign="left";
+  onScreen=[];
+  if(only){
+    const labels=[];
+    for(const c of current.cameras){
+      const [x,y]=map(c.c),active=camera===c.i;
+      const direction=map(axis(c.c,c.rotation));
+      line(ctx,[x,y],direction,palette.blue,active?2.5:1.5);
+      if(overlay){
+        const ref=map(c.ref);
+        if(active&&Math.hypot(ref[0]-x,ref[1]-y)>15){
+          line(ctx,[x,y],ref,palette.muted,1);
+          ctx.fillStyle=palette.amber;ctx.font="600 12px Segoe UI, sans-serif";
+          ctx.fillText("M"+pad(c.i),ref[0]-10,ref[1]-13);
+        }
+        ctx.setLineDash([5,4]);
+        line(ctx,ref,map(axis(c.ref,c.refRotation)),palette.amber,1.6);
+        ctx.setLineDash([]);
+        ring(ctx,...ref,7,palette.amber,1.5);
+      }
+      dot(ctx,x,y,active?5.5:3.5,palette.blue);
+      if(active)ring(ctx,x,y,10,palette.blue,1.6);
+      const group=labels.find(g=>Math.hypot(g.x-x,g.y-y)<24);
+      if(group)group.ids.push(c.i);
+      else labels.push({x,y,below:direction[1]<y,ids:[c.i]});
+      onScreen.push({x,y,cam:c.i});
+    }
+    for(const {x,y,below,ids} of labels){
+      const text="C"+ids.map(pad).join(" / "),active=ids.includes(camera);
+      ctx.fillStyle=active?palette.blue:palette.ink;
+      ctx.font=(active?"600 ":"")+"12px Segoe UI, sans-serif";
+      const width=ctx.measureText(text).width;
+      ctx.fillText(text,Math.max(4,Math.min(w-width-4,x-width/2)),y+(below?23:-14));
+    }
+    return;
+  }
+  const selected=map(chosen.p);
+  for(const [i] of chosen.obs){
+    const center=map(current.cameras[i].c);
+    ctx.globalAlpha=i===camera ? .76 : .3;
+    ctx.setLineDash([4,4]);
+    line(ctx,center,selected,palette.blue,1);
+    ctx.setLineDash([]);
+  }
+  ctx.globalAlpha=1;
+  if($("reference").checked){
+    for(const p of current.points)if(p.key!=null){
+      const [x,y]=map(p.ref);
+      ctx.globalAlpha=.48;ring(ctx,x,y,3.3,palette.blue,1);
+    }
+    ctx.globalAlpha=1;
+  }
+  for(const {p,v} of rotated.sort((a,b)=>a.v[2]-b.v[2])){
+    const [x,y]=canvasPt(v),hot=p.error>current.stats.point_p95;
+    if(x<0||x>w||y<0||y>h)continue;
+    onScreen.push({x,y,p});
+    ctx.globalAlpha=hot?1:.76;
+    dot(ctx,x,y,hot?3.4:2.4,pointColor(p),hot);
+  }
+  ctx.globalAlpha=1;
+  for(const c of current.cameras){
+    const [x,y]=map(c.c),selectedCam=c.i===camera;
+    const plane=[],r=c.rotation,depth=scene.size*.075;
+    for(const [px,py] of [[0,0],[800,0],[800,600],[0,600]]){
+      const a=(px-current.pp[0])/current.stats.focal_px,b=(py-current.pp[1])/current.stats.focal_px;
+      const p=c.c.map((component,i)=>component+depth*(r[3*i]*a+r[3*i+1]*b+r[3*i+2]));
+      plane.push(map(p));
+    }
+    ctx.globalAlpha=selectedCam?1:.58;
+    for(let i=0;i<4;i++){
+      line(ctx,[x,y],plane[i],palette.blue,.9);
+      line(ctx,plane[i],plane[(i+1)%4],palette.blue,.9);
+    }
+    ctx.fillStyle=palette.blue;ctx.fillRect(x-2.2,y-2.2,4.4,4.4);
+    if(selectedCam){
+      ring(ctx,x,y,6.5,palette.blue,1.5);
+      ctx.font="600 12px Segoe UI, sans-serif";
+      ctx.fillText("C"+pad(c.i),Math.max(6,Math.min(x-10,w-30)),Math.max(15,y-12));
+    }
+  }
+  ctx.globalAlpha=1;
+  ring(ctx,...selected,8,palette.paper,4);
+  ring(ctx,...selected,8,palette.ink,1.8);
+  if($("reference").checked&&chosen.key!=null)
+    ring(ctx,...map(chosen.ref),11,palette.blue,1.7);
+}
+$("space").onpointerdown=e=>{
+  drag={x:e.clientX,y:e.clientY,yaw:scene.yaw,pitch:scene.pitch,moved:false};
+  $("space").setPointerCapture(e.pointerId);
+};
+$("space").onpointermove=e=>{
+  if(!drag)return;
+  const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+  if(Math.hypot(dx,dy)<3&&!drag.moved)return;
+  drag.moved=true;
+  scene.yaw=drag.yaw+dx*.009;
+  scene.pitch=drag.pitch-dy*.009;
+  drawSpace();
+};
+$("space").onpointercancel=()=>{drag=null};
+$("space").onpointerup=e=>{
+  if(drag&&!drag.moved)pick(onScreen,e.offsetX,e.offsetY,16);
+  drag=null;
+};
+$("space").addEventListener("wheel",e=>{
+  e.preventDefault();
+  scene.zoom=Math.max(.45,Math.min(15,scene.zoom*Math.exp(-e.deltaY*.0015)));
+  drawSpace();
+},{passive:false});
+$("image").onclick=e=>pick(shown,e.offsetX*800/e.currentTarget.clientWidth,
+  e.offsetY*600/e.currentTarget.clientHeight,13*800/e.currentTarget.clientWidth);
+$("platform").onchange=e=>{platform=Number(e.target.value);changeMode(current.mode)};
+$("endpoint").onchange=()=>changeMode(current.mode);
+$("records").onchange=e=>showPoint(current.points.find(p=>p.i===Number(e.target.value)));
+$("photo").onchange=e=>showCamera(Number(e.target.value));
+$("worst").onclick=()=>showPoint(worst(current.points));
+$("cameraOnly").onchange=()=>{resetScene();updateLegend();drawSpace()};
+$("reference").onchange=()=>{updateLegend();drawSpace()};
+$("overlay").onchange=drawImage;
+$("reset").onclick=()=>{resetScene();drawSpace()};
+for(const id of ["cameraRows","observations"])$(id).onclick=e=>{
+  const n=e.target.closest("button")?.dataset.camera;
+  if(n!=null)showCamera(Number(n));
+};
+$("sensitivity").hidden=data.sweep.length<2;
+$("retry").textContent=data.sweep.filter(s=>s.retry).map(s=>s.f+" px 一组在全内参优化未通过质量检查后，重新采用自适应标定。").join("");
+$("sweepPlatform").textContent=data.studies[0].platform+"　/　无掩膜 · 引导 HCT";
+$("sweep").innerHTML=data.sweep.map(({f,stats:s})=>'<tr class="'+(f===700?"picked":"")+'"><td>'+f+
+  (f===700?' <span class="baseline">初始标定</span>':"")+"</td><td>"+s.focal_px.toFixed(3)+"</td><td>"+
+  s.points+"</td><td>"+s.rms_px.toFixed(6)+"</td><td>"+fmt(s.rotation_rmse_deg,4)+"</td><td>"+
+  fmt(s.point_rmse,4)+"</td></tr>").join("");
+new ResizeObserver(drawSpace).observe($("space").parentElement);
+matchMedia("(prefers-color-scheme:dark)").addEventListener("change",()=>{
+  palette=colors();drawSpace();drawImage();drawPair();
+});
+let linked=[], focused=null, pairViews=null;
+function setPairOptions(){
+  const sel=$("pairSelect");
+  sel.replaceChildren();
+  let best=0;
+  current.pairs.forEach(({first,second,retained},i)=>{
+    const seed=current.initial&&current.initial[0]===first&&current.initial[1]===second;
+    if(seed||(!current.initial&&retained>current.pairs[best].retained))best=i;
+    selectOption(sel,pad(first)+" ↔ "+pad(second)+(seed?" · 初始像对":""),i);
+  });
+  sel.value=String(best);
+  $("pairScope").value="all";
+  choosePair();
+}
+function choosePair(){
+  pairViews=current.pairs[Number($("pairSelect").value)];
+  const {first,second,candidates,retained}=pairViews,scope=$("pairScope").value;
+  const rebuilt=new Map(current.points.map(p=>[p.i,p]));
+  const initial=new Set(current.assembled);
+  let total=0,kept=0;
+  linked=[];
+  current.tracks.forEach((obs,i)=>{
+    const a=obs.find(o=>o[0]===first),b=obs.find(o=>o[0]===second);
+    if(!a||!b)return;
+    const point=rebuilt.get(i);
+    total++;
+    if(point)kept++;
+    if(scope==="kept"&&!point||scope==="dropped"&&point)return;
+    linked.push({i,point,assembled:initial.has(i),a:[a[1],a[2]],b:[820+b[1],b[2]]});
+  });
+  $("pairInfo").textContent=pad(first)+" 和 "+pad(second)+" 直接匹配 "+num(candidates)+" 对候选，保留 "+
+    num(retained)+" 对。两图共视 "+total+" 条轨迹，最终重建 "+kept+" 条。";
+  $("pairTrack").replaceChildren();
+  for(const rec of linked)selectOption($("pairTrack"),"轨迹 "+rec.i,rec.i);
+  $("pairTrack").disabled=!linked.length;
+  const preferred=linked.find(rec=>rec.point)||linked[0];
+  focusPair(preferred);
+}
+function focusPair(rec){
+  focused=rec;
+  const state=$("pairState");
+  if(rec){
+    $("pairTrack").value=String(rec.i);
+    const status=rec.point?(rec.assembled?"组装后保留":"BA 期间恢复"):(rec.assembled?"组装后剔除":"未进入最终组装");
+    const xy=[rec.a[0],rec.a[1],rec.b[0]-820,rec.b[1]].map(n=>n.toFixed(2));
+    state.innerHTML="<b>#"+rec.i+"　"+status+"</b><span>("+xy[0]+", "+xy[1]+")　↔　("+xy[2]+", "+xy[3]+") px</span>";
+    if(rec.point){
+      const button=document.createElement("button");
+      button.className="mini";button.textContent="在点云中查看";
+      button.onclick=()=>{
+        camera=pairViews.first;showPoint(rec.point);
+        $("space").scrollIntoView({block:"center"});
+      };
+      state.appendChild(button);
+    }
+  }else state.textContent="该像对没有符合筛选条件的轨迹。";
+  drawPair();
+}
+function drawPair(){
+  if(!pairViews)return;
+  const {first,second}=pairViews;
+  if([first,second].some(i=>!photos[i].complete||!photos[i].naturalWidth))return;
+  const ctx=$("pairCanvas").getContext("2d");
+  ctx.fillStyle=palette.photo;ctx.fillRect(0,0,1620,600);
+  ctx.globalAlpha=.5;
+  ctx.drawImage(photos[first],0,0);
+  ctx.drawImage(photos[second],820,0);
+  ctx.globalAlpha=1;
+  for(const {a,b,point} of linked){
+    const color=point?palette.mark:palette.hot;
+    for(const p of [a,b]){
+      dot(ctx,...p,5,palette.photo);
+      dot(ctx,...p,3.5,color,!point);
+    }
+  }
+  if(!focused)return;
+  line(ctx,focused.a,focused.b,palette.photo,5);
+  line(ctx,focused.a,focused.b,palette.cursor,2.5);
+  for(const p of [focused.a,focused.b]){
+    ring(ctx,...p,14,palette.photo,6);
+    ring(ctx,...p,14,palette.cursor,3);
+  }
+}
+$("pairSelect").onchange=$("pairScope").onchange=choosePair;
+$("pairTrack").onchange=e=>focusPair(linked.find(p=>p.i===Number(e.target.value)));
+$("pairCanvas").onclick=e=>{
+  const x=1620*e.offsetX/e.currentTarget.clientWidth, y=600*e.offsetY/e.currentTarget.clientHeight;
+  let r=Math.max(12,15000/e.currentTarget.clientWidth),best;
+  for(const item of linked){
+    const p=x<=810?item.a:item.b,dist=Math.hypot(p[0]-x,p[1]-y);
+    if(dist<r){r=dist;best=item}
+  }
+  if(best)focusPair(best);
+};
+changeMode(data.studies[0].runs[0].mode);
+</script>
+</body>
+</html>

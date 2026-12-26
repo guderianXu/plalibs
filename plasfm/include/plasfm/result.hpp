@@ -3,6 +3,7 @@
 #include "plasfm/callbacks.hpp"
 #include "plasfm/problem.hpp"
 
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -75,6 +76,11 @@ struct Result
     std::vector<PointResult> points;
     std::vector<ComponentResult> components;
     std::vector<Diagnostic> diagnostics;
+    /** For raw tracks the seed is a pair of image IDs, with no upstream pair ID. */
+    std::optional<std::array<EntityId, 2>> initialImageIds;
+    /** Track IDs admitted by fresh triangulation before final frame BA.
+     * Only populated when initializeFromTracks is enabled. */
+    std::vector<EntityId> assembledTrackIds;
 
     /** True for a complete reconstruction. Check status to accept PartialSuccess. */
     bool succeeded() const noexcept

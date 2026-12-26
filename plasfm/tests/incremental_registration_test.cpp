@@ -1,4 +1,5 @@
 #include "plasfm/initialization/initial_pair.hpp"
+#include "plasfm/initialization/initial_pair_trial.hpp"
 #include "plasfm/initialization/two_view_initialize.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "plasfm/sfm.hpp"
@@ -159,6 +160,12 @@ int main()
     plasfm::Options options;
     options.bundleMaxIterations = 8;
     options.refineCameraPose = false;
+    const auto graph = plasfm::buildTrackGraph(pairProblem.observations, pairProblem.verifiedPairs);
+    const auto trial = plasfm::initialization::selectBestInitialPairTrial(pairProblem, graph.tracks, options);
+    if (!trial || trial->candidate.pairId != pair.id || trial->score.alignedCameraCount != 3)
+    {
+        return 1;
+    }
     const plasfm::Result result = plasfm::run(pairProblem, options);
     if (result.initialPairId != pair.id || result.status != plasfm::Status::Success || result.cameras.size() != 3 ||
         !result.cameras[0].registered || !result.cameras[1].registered || !result.cameras[2].registered)
@@ -181,5 +188,25 @@ int main()
     {
         return 1;
     }
+
+    // Automatic recovery needs five verified supports, even though callers
+    // can explicitly request four from the standalone resection solver.
+    pairProblem.verifiedPairs[1].inliers.resize(3);
+    pairProblem.verifiedPairs[2].inliers.resize(2);
+    const auto sparse = plasfm::run(pairProblem, options);
+    if (!sparse.succeeded() || !sparse.cameras[2].registered)
+        return 1;
+    auto inconsistent = pairProblem;
+    const auto badId = inconsistent.verifiedPairs[1].inliers.back().secondObservationId;
+    for (auto& obs : inconsistent.observations)
+        if (obs.id == badId)
+            obs.pixel.sample += 50.0;
+    const auto rejected = plasfm::run(inconsistent, options);
+    if (rejected.status != plasfm::Status::PartialSuccess || rejected.cameras[2].registered)
+        return 1;
+    pairProblem.verifiedPairs[1].inliers.resize(2);
+    const auto insufficient = plasfm::run(pairProblem, options);
+    if (insufficient.status != plasfm::Status::PartialSuccess || insufficient.cameras[2].registered)
+        return 1;
     return 0;
 }

@@ -19,6 +19,7 @@ struct ResectionObservation
 
 struct ResectionOptions
 {
+    /** Four is the minimum for P3P plus an independent observation. */
     std::size_t minimumCorrespondences = 6;
     double maximumReprojectionErrorPixels = 2.0;
 };
@@ -38,9 +39,9 @@ struct ResectionResult
 
 /**
  * Deterministic central-camera resection from already verified 3D/2D tracks.
- * RANSAC and correspondence matching remain outside PlaSFM; every supplied
- * correspondence is consumed by this linear initialization and checked by
- * reprojection afterwards.
+ * Uses DLT when possible, then a bounded deterministic P3P search when needed.
+ * Independent positive-depth measurements score the poses in pixel space.
+ * Matching and pair verification remain upstream.
  */
 ResectionResult estimateFramePose(const ImageInput& image,
                                   const std::vector<ResectionObservation>& observations,

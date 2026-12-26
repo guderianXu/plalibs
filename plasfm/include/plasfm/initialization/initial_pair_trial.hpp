@@ -24,7 +24,9 @@ struct InitialPairTrial
     }
 };
 
-/** Evaluate one pair through initialization, two-view BA and score metrics. */
+/** Score two-view BA and, when possible, verify one additional camera by resection.
+ * The bundle remains a two-view seed. alignedCameraCount includes the trial view.
+ */
 InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
                                           const std::vector<TrackInput>& tracks,
                                           const InitialPairCandidate& candidate,

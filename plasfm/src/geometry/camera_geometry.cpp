@@ -141,8 +141,6 @@ PointProjectionJacobianResult projectPointJacobian(
                                                      2.0 * distortion.tangentialP4 * radius2);
         const double tangentialScaleY = 2.0 * y2 * (distortion.tangentialP3 +
                                                      2.0 * distortion.tangentialP4 * radius2);
-        const double tangentialX = (distortion.tangentialP1 * diagonalX + crossX) * tangentialScale;
-        const double tangentialY = (crossY + distortion.tangentialP2 * diagonalY) * tangentialScale;
         const double tangentialXdX = (6.0 * distortion.tangentialP1 * x2 +
                                       2.0 * distortion.tangentialP2 * y2) * tangentialScale +
                                      (distortion.tangentialP1 * diagonalX + crossX) * tangentialScaleX;
@@ -189,7 +187,9 @@ PointProjectionJacobianResult projectPointJacobian(
             {
                 const double planeDerivative = imagePlane[output][0] * planeCamera[0][cameraAxis] +
                                                imagePlane[output][1] * planeCamera[1][cameraAxis];
-                derivative += planeDerivative * rotation[cameraAxis * 3 + worldAxis];
+                // The stored rotation maps camera to world. Projection
+                // differentiates the inverse transform R^T (X - C).
+                derivative += planeDerivative * rotation[worldAxis * 3 + cameraAxis];
             }
             (*result.value)[output][worldAxis] = derivative;
         }

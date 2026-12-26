@@ -43,6 +43,17 @@ std::array<double, 3> SimilarityTransform::apply(const std::array<double, 3>& po
                  translation[2]}};
 }
 
+placamera::Pose SimilarityTransform::applyPose(const placamera::Pose& pose,
+                                               const placamera::FrameId& targetFrame) const
+{
+    placamera::RotationMatrix orientation{};
+    for (std::size_t row = 0; row < 3; ++row)
+        for (std::size_t column = 0; column < 3; ++column)
+            for (std::size_t k = 0; k < 3; ++k)
+                orientation[3 * row + column] += rotation[3 * row + k] * pose.cameraToWorldRotation[3 * k + column];
+    return placamera::Pose::create(targetFrame, apply(pose.center), orientation);
+}
+
 SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& correspondences,
                                    std::size_t minimumCorrespondences)
 {
@@ -94,7 +105,7 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
             }
         }
     }
-    if (!(sourceVariance > std::numeric_limits<double>::epsilon()) || !std::isfinite(sourceVariance))
+    if (!(sourceVariance > 0.0) || !std::isfinite(sourceVariance) || !covariance.allFinite())
     {
         output.message = "similarity source points are degenerate";
         return output;
@@ -107,6 +118,13 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         return output;
     }
     const auto& singular = decomposition.singularValues();
+    // Rank two determines a proper rotation. Rank one leaves the roll
+    // about a collinear camera trajectory or point set entirely arbitrary.
+    if (!(singular(1) > 3.0 * std::numeric_limits<double>::epsilon() * singular(0)))
+    {
+        output.message = "collinear similarity correspondences do not determine a rotation";
+        return output;
+    }
     const plamatrix::Matrix3d u = decomposition.matrixU();
     const plamatrix::Matrix3d v = decomposition.matrixV();
     const double orientation = determinant(u * v.transpose()) < 0.0 ? -1.0 : 1.0;

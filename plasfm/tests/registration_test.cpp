@@ -2,9 +2,11 @@
 #include "plasfm/registration/incremental.hpp"
 
 #include <placamera/frame_camera.h>
+#include <placamera/frame_numeric_state.h>
 
 #include <cassert>
 #include <cmath>
+#include <iostream>
 #include <memory>
 
 namespace
@@ -75,5 +77,93 @@ int main()
         {{1, 5}, {2, 5}, {3, 4}}, {});
     assert(selected.has_value());
     assert(selected->imageId == 2);
+
+    // The input extrinsics are unknown. Four non-collinear inliers must
+    // disambiguate a three-point hypothesis, even with a bad fifth match.
+    image.camera = std::make_shared<const placamera::FramePinholeModel>(
+        camera->withPose(camera->instanceId(), placamera::Pose::create(
+            camera->groundFrame(), {}, {1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0})));
+    std::vector<plasfm::registration::ResectionObservation> sparse{
+        observations[0], observations[3], observations[5], observations[7], observations[9]};
+    sparse[1].pixel.sample += 40.0;
+    if (plasfm::registration::estimateFramePose(image, sparse).succeeded())
+    {
+        return 1;
+    }
+    plasfm::registration::ResectionOptions recovery;
+    recovery.minimumCorrespondences = 4;
+    recovery.maximumReprojectionErrorPixels = 0.1;
+    const auto recovered = plasfm::registration::estimateFramePose(image, sparse, recovery);
+    if (!recovered.succeeded() || !recovered.pose ||
+        recovered.acceptedTrackIds != std::vector<plasfm::EntityId>{100, 105, 107, 109} ||
+        std::abs(recovered.pose->center[0] - 0.6) > 1.0e-5 ||
+        std::abs(recovered.pose->center[1] + 0.2) > 1.0e-5 ||
+        std::abs(recovered.pose->center[2] - 0.1) > 1.0e-5)
+    {
+        std::cerr << "sparse resection failed to recover the four independent inliers\n";
+        return 1;
+    }
+    sparse.pop_back();
+    if (plasfm::registration::estimateFramePose(image, sparse, recovery).succeeded())
+    {
+        std::cerr << "a minimal sample without independent support was accepted\n";
+        return 1;
+    }
+    sparse[1] = sparse[0];
+    sparse[1].trackId = 999;
+    if (plasfm::registration::estimateFramePose(image, sparse, recovery).succeeded())
+    {
+        std::cerr << "a duplicated measurement counted as independent support\n";
+        return 1;
+    }
+    observations[1].pixel.line += 30.0;
+    observations[8].pixel.sample -= 25.0;
+    const auto robust = plasfm::registration::estimateFramePose(image, observations);
+    if (!robust.succeeded() || robust.acceptedTrackIds.size() != 8 ||
+        std::abs(robust.pose->center[0] - 0.6) > 1.0e-5)
+    {
+        std::cerr << "resection failed with two inconsistent measurements\n";
+        return 1;
+    }
+
+    // The bounded search must recover a rotated camera from 32 noisy
+    // measurements and reject the other eight inconsistent ones.
+    auto truth = placamera::FramePinholeNumericState::fromModel(*camera);
+    truth.applyPoseDelta({0.09, -0.04, 0.12, 0.1, -0.15, 0.03});
+    std::vector<plasfm::registration::ResectionObservation> noisy;
+    std::vector<plasfm::EntityId> expectedIds;
+    for (int i = 0; i < 40; ++i)
+    {
+        const placamera::GroundCoordinate point{camera->groundFrame(),
+            {0.5 * (i % 8) - 1.2, 0.45 * (i / 8) - 1.0, 4.0 + 0.35 * (i % 7)}};
+        auto pixel = truth.groundToImage(point).value().image;
+        pixel.sample += 0.12 * std::sin(i);
+        pixel.line += 0.09 * std::cos(i);
+        const auto id = static_cast<plasfm::EntityId>(300 + i);
+        if (i % 5 == 0)
+            pixel.sample += 22.0;
+        else
+            expectedIds.push_back(id);
+        noisy.push_back({id, point, pixel});
+    }
+    const auto refined = plasfm::registration::estimateFramePose(image, noisy);
+    if (!refined.succeeded() || !refined.pose || refined.acceptedTrackIds != expectedIds)
+        return 1;
+    const auto& c = refined.pose->center;
+    if (std::hypot(c[0] - 0.7, c[1] + 0.35, c[2] - 0.13) > 0.01)
+        return 1;
+
+    // A change of scene units scales translation but not the angular
+    // derivatives. It must not change the set of supported measurements.
+    constexpr double unitScale = 1.0e8;
+    for (auto& obs : noisy)
+        for (double& coord : obs.point.position)
+            coord *= unitScale;
+    const auto scaled = plasfm::registration::estimateFramePose(image, noisy);
+    if (!scaled.succeeded() || !scaled.pose || scaled.acceptedTrackIds != expectedIds)
+        return 1;
+    for (std::size_t i = 0; i < c.size(); ++i)
+        if (std::abs(scaled.pose->center[i] / unitScale - c[i]) > 1.0e-5)
+            return 1;
     return 0;
 }

@@ -6,6 +6,7 @@ int main()
 {
     plasfm::initialization::InitialPairScore scoreA;
     scoreA.alignedCameraCount = 2;
+    scoreA.reprojectionError = 0.25;
     scoreA.pointCount = 120;
     scoreA.pointCountTier = 1;
     scoreA.firstImageId = 4;
@@ -18,6 +19,8 @@ int main()
     scoreB = scoreA;
     scoreB.reprojectionError = 0.5;
     assert(plasfm::initialization::initialPairScoreBetter(scoreA, scoreB));
+    scoreB.alignedCameraCount = 3;
+    assert(plasfm::initialization::initialPairScoreBetter(scoreB, scoreA));
 
     plasfm::VerifiedPair lower;
     lower.id = 20;

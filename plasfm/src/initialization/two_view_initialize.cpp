@@ -2,6 +2,7 @@
 
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "five_point_essential.hpp"
+#include "track_pair.hpp"
 
 #include <placamera/frame_camera.h>
 #include <placamera/frame_numeric_state.h>
@@ -207,6 +208,15 @@ placamera::Pose relativePose(const placamera::FrameId& frame, const PoseCandidat
 
 } // namespace
 
+std::vector<placamera::Pose> detail::relativePoses(const plamatrix::Matrix3d& essential,
+                                                  const placamera::FrameId& frame)
+{
+    std::vector<placamera::Pose> poses;
+    for (const auto& candidate : decompose(essential))
+        poses.push_back(relativePose(frame, candidate));
+    return poses;
+}
+
 TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandidate& pair)
 {
     const ImageInput* firstImage = nullptr;
@@ -283,6 +293,13 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
         return failure(TwoViewStatus::InsufficientCorrespondences, pair,
                        "two-view initialization requires at least five valid correspondences");
     }
+
+    // Five-point windows must not depend on the order in which the
+    // upstream matcher happened to deliver the same verified matches.
+    std::sort(correspondences.begin(), correspondences.end(),
+              [](const Correspondence& a, const Correspondence& b) {
+                  return a.first.id != b.first.id ? a.first.id < b.first.id : a.second.id < b.second.id;
+              });
 
     const auto buildEightPointDesign = [&]() {
         plamatrix::MatrixXd design(static_cast<plamatrix::Index>(correspondences.size()), 9);
@@ -366,9 +383,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     constexpr double exactFitTolerancePixels = 1.0e-6;
     bool bestWasExact = false;
     const auto evaluateEssential = [&](const Matrix3& candidateEssential) {
-        for (const PoseCandidate& candidate : decompose(candidateEssential))
+        for (const auto& secondPose : detail::relativePoses(candidateEssential, firstFrame->groundFrame()))
         {
-            const placamera::Pose secondPose = relativePose(firstFrame->groundFrame(), candidate);
             const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
             std::size_t count = 0;
             bool exact = true;

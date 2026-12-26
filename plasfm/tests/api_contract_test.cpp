@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -124,6 +125,14 @@ int main()
     verifiedPair.inliers.push_back({100, 10, 20});
     verifiedPair.id = 200;
     trackProblem.verifiedPairs.push_back(std::move(verifiedPair));
+    auto nonfinite = trackProblem;
+    nonfinite.observations[0].pixel.line = std::numeric_limits<double>::quiet_NaN();
+    assert(!plasfm::validate(nonfinite));
+    auto invalidTrack = trackProblem;
+    invalidTrack.verifiedPairs.clear();
+    invalidTrack.observations.clear();
+    invalidTrack.tracks = {{1, {{10, 1, 1, {1.0, 2.0}, std::numeric_limits<double>::infinity(), std::nullopt}}}};
+    assert(!plasfm::validate(invalidTrack));
     const plasfm::Result tracked = plasfm::run(trackProblem);
     if (tracked.status != plasfm::Status::UnsupportedCameraModel || tracked.succeeded() ||
         !tracked.points.empty() || tracked.cameras.size() != 2 ||

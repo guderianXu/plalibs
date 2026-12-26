@@ -11,6 +11,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PLASFM_BUILD_TESTS "Build PlaSFM tests" ${BUILD_TESTING})
+option(PLASFM_WITH_PHOTOS "Build the optional PlaMatch HCT photo pipeline and CLI" OFF)
+set(PLASFM_PLAMATCH_SOURCE_DIR "" CACHE PATH "PlaMatch sources with CPU guided HCT (or use find_package)")
 set(PLASFM_PLA_ROOT "" CACHE PATH
     "Optional PlaScan third-party root containing placamera, plabundle, plamatrix and placoordinate")
 set(_plasfm_install_default ON)
@@ -84,20 +86,29 @@ configure_file(
 add_library(plasfm STATIC
     src/api.cpp
     src/bundle/frame_bundle.cpp
+    src/bundle/frame_structure.cpp
     src/components/component_graph.cpp
     src/components/sim3_fit.cpp
     src/geometry/camera_geometry.cpp
+    src/geometry/real_roots.cpp
     src/initialization/initial_pair.cpp
     src/initialization/initial_pair_trial.cpp
     src/initialization/five_point_essential.cpp
     src/initialization/two_view_initialize.cpp
+    src/initialization/track_pair.cpp
+    src/initialization/inverse_depth.cpp
     src/registration/resection.cpp
     src/registration/incremental.cpp
+    src/registration/frame_tracks.cpp
+    src/registration/p3p.cpp
     src/tracks/track_graph.cpp
 )
 add_library(plasfm::plasfm ALIAS plasfm)
 
 target_compile_features(plasfm PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(plasfm PRIVATE /utf-8)
+endif()
 target_include_directories(plasfm
     PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -120,8 +131,42 @@ set_target_properties(plasfm PROPERTIES
     EXPORT_NAME plasfm
 )
 
+if(PLASFM_WITH_PHOTOS)
+    if(NOT TARGET PlaMatch::plamatch)
+        if(PLASFM_PLAMATCH_SOURCE_DIR)
+            foreach(flag IN ITEMS PLAMATCH_BUILD_TESTS PLAMATCH_BUILD_TOOLS PLAMATCH_BUILD_BENCHMARKS)
+                if(NOT DEFINED ${flag})
+                    set(${flag} OFF)
+                endif()
+            endforeach()
+            add_subdirectory("${PLASFM_PLAMATCH_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/plamatch")
+        else()
+            find_package(PlaMatch CONFIG REQUIRED)
+        endif()
+    endif()
+    add_library(plasfm_photos_lib STATIC src/photos/photos.cpp src/photos/photo_tracks.cpp
+        src/photos/self_calibration.cpp)
+    set_target_properties(plasfm_photos_lib PROPERTIES EXPORT_NAME photos)
+    add_library(plasfm::photos ALIAS plasfm_photos_lib)
+    target_link_libraries(plasfm_photos_lib PUBLIC plasfm::plasfm PRIVATE PlaMatch::plamatch)
+    if(MSVC)
+        target_compile_options(plasfm_photos_lib PRIVATE /utf-8 /fp:precise)
+    else()
+        target_compile_options(plasfm_photos_lib PRIVATE -ffp-contract=off)
+    endif()
+    add_executable(plasfm_photos tools/photos.cpp tools/photo_export.cpp)
+    target_link_libraries(plasfm_photos PRIVATE plasfm::photos)
+endif()
+
 if(PLASFM_BUILD_TESTS)
     enable_testing()
+    # Most PlaSFM tests use assert. Keep their checks active in Release too.
+    if(MSVC)
+        # Avoid the D9025 warning from mixing /DNDEBUG and /UNDEBUG.
+        add_compile_options(/utf-8 "/FI${CMAKE_CURRENT_SOURCE_DIR}/tests/enable_assertions.hpp")
+    else()
+        add_compile_options(-UNDEBUG)
+    endif()
     add_executable(plasfm_api_contract_test tests/api_contract_test.cpp)
     target_link_libraries(plasfm_api_contract_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_api_contract_test COMMAND plasfm_api_contract_test)
@@ -182,19 +227,93 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_bundle_problem_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_bundle_problem_test COMMAND plasfm_bundle_problem_test)
 
+    add_executable(plasfm_frame_structure_test tests/frame_structure_test.cpp)
+    target_link_libraries(plasfm_frame_structure_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_frame_structure_test COMMAND plasfm_frame_structure_test)
+
+    add_executable(plasfm_raw_pipeline_test tests/raw_pipeline_test.cpp)
+    target_link_libraries(plasfm_raw_pipeline_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_raw_pipeline_test COMMAND plasfm_raw_pipeline_test)
+
     add_executable(plasfm_registration_test tests/registration_test.cpp)
     target_link_libraries(plasfm_registration_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_registration_test COMMAND plasfm_registration_test)
 
-    add_executable(plasfm_serialized_fixture_test tests/serialized_fixture_test.cpp)
+    add_executable(plasfm_serialized_fixture_test tests/serialized_fixture_test.cpp tests/metashape_alignment.cpp)
     target_compile_definitions(plasfm_serialized_fixture_test PRIVATE
         PLASFM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     target_link_libraries(plasfm_serialized_fixture_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_serialized_fixture_test COMMAND plasfm_serialized_fixture_test)
+    add_test(NAME plasfm_metashape_alignment_test COMMAND plasfm_serialized_fixture_test --compare-metashape)
+
+    add_executable(plasfm_raw_frame_tracks_test tests/raw_frame_tracks_test.cpp)
+    target_link_libraries(plasfm_raw_frame_tracks_test PRIVATE plasfm::plasfm)
+    foreach(table IN ITEMS images observations)
+        configure_file("tests/data/metashape_alignment/${table}.tsv"
+            "raw-frame-input/${table}.tsv" COPYONLY)
+    endforeach()
+    add_test(NAME plasfm_raw_frame_tracks_test COMMAND plasfm_raw_frame_tracks_test
+        "${CMAKE_CURRENT_BINARY_DIR}/raw-frame-input"
+        "${CMAKE_CURRENT_BINARY_DIR}/raw-frame-result.tsv")
+    set_tests_properties(plasfm_raw_frame_tracks_test PROPERTIES FIXTURES_SETUP raw_frame_reconstruction)
+    add_test(NAME plasfm_raw_sim3_test COMMAND plasfm_serialized_fixture_test --compare-raw
+        "${CMAKE_CURRENT_BINARY_DIR}/raw-frame-result.tsv")
+    set_tests_properties(plasfm_raw_sim3_test PROPERTIES FIXTURES_REQUIRED raw_frame_reconstruction)
+
+    if(PLASFM_WITH_PHOTOS)
+        add_executable(plasfm_self_calibration_test tests/self_calibration_test.cpp)
+        target_link_libraries(plasfm_self_calibration_test PRIVATE plasfm::photos)
+        add_test(NAME plasfm_self_calibration_test COMMAND plasfm_self_calibration_test)
+        add_executable(plasfm_photo_tracks_test tests/photo_tracks_test.cpp)
+        target_link_libraries(plasfm_photo_tracks_test PRIVATE plasfm::photos PlaMatch::plamatch)
+        add_test(NAME plasfm_photo_tracks_test COMMAND plasfm_photo_tracks_test
+            "${CMAKE_CURRENT_BINARY_DIR}/photo-cases")
+        add_executable(plasfm_photos_test tests/photos_test.cpp tools/photo_export.cpp)
+        target_link_libraries(plasfm_photos_test PRIVATE plasfm::photos)
+        foreach(mode IN ITEMS hct perturbed strict)
+            add_test(NAME plasfm_photos_${mode} COMMAND plasfm_photos_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" ${mode} "${CMAKE_CURRENT_BINARY_DIR}/photos-${mode}")
+        endforeach()
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND)
+            execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy"
+                RESULT_VARIABLE _plasfm_numpy OUTPUT_QUIET ERROR_QUIET)
+        endif()
+        foreach(mode IN ITEMS auto bare masked)
+            set(_export "${CMAKE_CURRENT_BINARY_DIR}/photos-${mode}")
+            add_test(NAME plasfm_photos_${mode} COMMAND plasfm_photos_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" ${mode} "${_export}")
+            set_tests_properties(plasfm_photos_${mode} PROPERTIES FIXTURES_SETUP photos_${mode})
+            if(Python3_Interpreter_FOUND AND "${_plasfm_numpy}" STREQUAL "0")
+                add_test(NAME plasfm_photos_sim3_${mode}
+                    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare-photos.py"
+                            "${_export}" --mode ${mode} --check)
+                set_tests_properties(plasfm_photos_sim3_${mode} PROPERTIES FIXTURES_REQUIRED photos_${mode})
+            endif()
+        endforeach()
+        if(Python3_Interpreter_FOUND AND "${_plasfm_numpy}" STREQUAL "0")
+            foreach(lens IN ITEMS 424 572 927)
+                add_test(NAME plasfm_photos_calibration_${lens}
+                    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/photo_calibration_test.py"
+                            $<TARGET_FILE:plasfm_photos> --focal ${lens})
+                set_tests_properties(plasfm_photos_calibration_${lens} PROPERTIES
+                    ENVIRONMENT "OPENBLAS_NUM_THREADS=1;OMP_NUM_THREADS=1")
+            endforeach()
+            add_test(NAME plasfm_photo_comparison_test
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/photo_comparison_test.py"
+                        "${CMAKE_CURRENT_BINARY_DIR}/photos-bare")
+            set_tests_properties(plasfm_photo_comparison_test PROPERTIES FIXTURES_REQUIRED photos_bare)
+        endif()
+    endif()
 
 endif()
 
 if(PLASFM_INSTALL)
+    if(PLASFM_WITH_PHOTOS)
+        install(TARGETS plasfm_photos_lib EXPORT plasfmTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(TARGETS plasfm_photos RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+        install(FILES include/plasfm/photos.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/plasfm)
+    endif()
     install(TARGETS plasfm
         EXPORT plasfmTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -202,6 +321,7 @@ if(PLASFM_INSTALL)
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
     )
     install(DIRECTORY include/plasfm DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
+            PATTERN "photos.hpp" EXCLUDE
             PATTERN "version.hpp.in" EXCLUDE)
     install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated/plasfm"
             DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

@@ -6,16 +6,22 @@
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/initialization/initial_pair_trial.hpp"
 #include "plasfm/initialization/two_view_initialize.hpp"
-#include "plasfm/registration/incremental.hpp"
+#include "registration/next_pose.hpp"
+#include "registration/frame_tracks.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
 #include <placamera/frame_camera.h>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
+#include <numbers>
+#include <numeric>
 #include <string>
 #include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -25,6 +31,12 @@ namespace plasfm
 
 namespace
 {
+
+bool validMeasurement(const Observation& obs) noexcept
+{
+    return std::isfinite(obs.pixel.sample) && std::isfinite(obs.pixel.line) &&
+           std::isfinite(obs.scale) && obs.scale > 0.0;
+}
 
 void addDiagnostic(std::vector<Diagnostic>* diagnostics,
                    DiagnosticSeverity severity,
@@ -160,6 +172,7 @@ std::vector<PointResult> triangulatePointResults(
                 }
                 points.push_back(std::move(point));
                 published = true;
+                break;
             }
         }
     }
@@ -422,25 +435,7 @@ void applySimilarityToCamera(CameraResult& camera,
     {
         return;
     }
-    const placamera::Pose oldPose = *camera.pose;
-    const std::array<double, 3> oldCenter{{oldPose.center[0], oldPose.center[1], oldPose.center[2]}};
-    const std::array<double, 3> newCenter = transform.apply(oldCenter);
-    placamera::RotationMatrix newRotation{};
-    for (std::size_t row = 0; row < 3; ++row)
-    {
-        for (std::size_t column = 0; column < 3; ++column)
-        {
-            double value = 0.0;
-            for (std::size_t inner = 0; inner < 3; ++inner)
-            {
-                value += transform.rotation[row * 3 + inner] *
-                         oldPose.cameraToWorldRotation[inner * 3 + column];
-            }
-            newRotation[row * 3 + column] = value;
-        }
-    }
-    const placamera::Pose newPose = placamera::Pose::create(
-        oldPose.frame, {newCenter[0], newCenter[1], newCenter[2]}, newRotation);
+    const auto newPose = transform.applyPose(*camera.pose, camera.pose->frame);
     camera.pose = newPose;
     const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(camera.model.get());
     if (frame != nullptr)
@@ -927,6 +922,100 @@ void refineInitialPairWithBundle(const Problem& problem,
                               bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
 }
 
+struct BundleQuality
+{
+    double rms = std::numeric_limits<double>::infinity();
+    std::size_t weakPoints = 0;
+};
+
+BundleQuality measureBundle(const bundle::FrameBundleResult& solution,
+                            const std::vector<EntityId>& registeredOrder,
+                            const std::vector<TrackInput>& tracks)
+{
+    if (solution.cameras.size() != registeredOrder.size())
+        return {};
+    std::unordered_map<EntityId, std::size_t> indices;
+    for (std::size_t i = 0; i < registeredOrder.size(); ++i)
+        indices.emplace(registeredOrder[i], i);
+    std::unordered_map<EntityId, const PointResult*> points;
+    for (const auto& point : solution.points)
+        points.emplace(point.id, &point);
+    double squared = 0.0;
+    std::size_t count = 0;
+    BundleQuality quality;
+    // Test the rays to the *adjusted* point. Two noisy measurements can
+    // still triangulate even when BA has sent that point to infinity.
+    const double parallelLimit = std::cos(0.1 * std::numbers::pi / 180.0);
+    std::vector<placamera::Vector3> rays;
+    for (const auto& track : tracks)
+    {
+        const auto point = points.find(track.id);
+        if (point == points.end())
+            continue;
+        bool hasParallax = false;
+        rays.clear();
+        for (const auto& obs : track.observations)
+        {
+            const auto& camera = solution.cameras[indices.at(obs.imageId)];
+            const auto projected = camera.groundToImage(point->second->position);
+            if (!projected)
+                return {};
+            const double dx = projected.value().image.sample - obs.pixel.sample;
+            const double dy = projected.value().image.line - obs.pixel.line;
+            squared += dx * dx + dy * dy;
+            ++count;
+            if (!hasParallax)
+            {
+                auto ray = point->second->position.position;
+                for (std::size_t i = 0; i < 3; ++i)
+                    ray[i] -= camera.pose().center[i];
+                const double length = std::hypot(ray[0], ray[1], ray[2]);
+                if (!(length > 0.0) || !std::isfinite(length))
+                    return {};
+                for (double& x : ray)
+                    x /= length;
+                hasParallax = std::any_of(rays.begin(), rays.end(), [&](const auto& other) {
+                    return std::abs(std::inner_product(ray.begin(), ray.end(), other.begin(), 0.0)) <
+                           parallelLimit;
+                });
+                rays.push_back(ray);
+            }
+        }
+        if (!hasParallax)
+            ++quality.weakPoints;
+    }
+    if (count > 0)
+        quality.rms = std::sqrt(squared / count);
+    return quality;
+}
+
+void balanceTrackResiduals(std::vector<TrackInput>& tracks)
+{
+    // Independent feature records can repeat exactly the same measured
+    // rays. Keep their identities but count their evidence only once.
+    using Measurements = std::vector<std::tuple<EntityId, double, double>>;
+    std::map<Measurements, std::vector<TrackInput*>> groups;
+    for (auto& track : tracks)
+    {
+        Measurements key;
+        key.reserve(track.observations.size());
+        for (const auto& obs : track.observations)
+            key.emplace_back(obs.imageId, obs.pixel.sample, obs.pixel.line);
+        std::sort(key.begin(), key.end());
+        groups[std::move(key)].push_back(&track);
+    }
+    for (const auto& [measurements, records] : groups)
+    {
+        // A triangulated point uses three degrees of freedom from 2N
+        // coordinates. Weight its remaining residuals as a single track.
+        const double dof = 2.0 * static_cast<double>(measurements.size()) - 3.0;
+        const double sigma = std::sqrt(dof * static_cast<double>(records.size()));
+        for (auto* track : records)
+            for (auto& obs : track->observations)
+                obs.scale = sigma;
+    }
+}
+
 bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
                             const std::vector<TrackInput>& tracks,
                             const Options& options,
@@ -951,6 +1040,7 @@ bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
         images.push_back(*found);
     }
 
+    bool usesFeatureScales = false;
     std::vector<TrackInput> activeTracks;
     activeTracks.reserve(tracks.size());
     for (const TrackInput& track : tracks)
@@ -966,6 +1056,9 @@ bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
         }
         if (active.observations.size() >= 2)
         {
+            usesFeatureScales = usesFeatureScales ||
+                std::any_of(active.observations.begin(), active.observations.end(),
+                            [](const Observation& obs) { return obs.scale != 1.0; });
             activeTracks.push_back(std::move(active));
         }
     }
@@ -978,13 +1071,48 @@ bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
     bundleOptions.refineCameraPose = options.refineCameraPose;
     bundleOptions.refineSharedIntrinsics = options.refineSharedIntrinsics;
     bundleOptions.enablePointFilter = options.enableBundlePointFilter;
-    const bundle::FrameBundleResult bundleResult =
+    bundleOptions.refineScaleCameraPose = images.size() == geometryProblem.images.size();
+    // Preserve refined structure across insertions. PlaBundle triangulates
+    // just the tracks that have gained a second view this round.
+    bundleOptions.pointSeeds.reserve(result.points.size());
+    for (const auto& point : result.points)
+    {
+        bundleOptions.pointSeeds.push_back({point.id, point.position.position});
+    }
+    auto bundleResult =
         bundle::solveFrameBundle(images, activeTracks, bundleOptions);
     result.diagnostics.insert(result.diagnostics.end(),
                               bundleResult.diagnostics.begin(), bundleResult.diagnostics.end());
     if (!bundleResult.succeeded())
     {
         return false;
+    }
+
+    // Feature scales can leave a sparse bridge nearly unconstrained. Retry
+    // from the same pre-adjustment poses and points, not the divergent ones.
+    // Keep the weighted solve unless both geometry and pixel fit improve.
+    if (usesFeatureScales && bundleOptions.refineScaleCameraPose && options.refineCameraPose &&
+        !options.refineSharedIntrinsics && bundleResult.cameras.size() == images.size())
+    {
+        const auto original = measureBundle(bundleResult, registeredOrder, activeTracks);
+        if (original.weakPoints > 0)
+        {
+            balanceTrackResiduals(activeTracks);
+            auto retry = bundle::solveFrameBundle(images, activeTracks, bundleOptions);
+            if (retry.succeeded() &&
+                std::equal(retry.points.begin(), retry.points.end(),
+                           bundleResult.points.begin(), bundleResult.points.end(),
+                           [](const auto& a, const auto& b) { return a.id == b.id; }))
+            {
+                const auto candidate = measureBundle(retry, registeredOrder, activeTracks);
+                if (candidate.weakPoints < original.weakPoints && candidate.rms < original.rms)
+                {
+                    bundleResult = std::move(retry);
+                    result.diagnostics.push_back({DiagnosticSeverity::Info, "incremental_parallax_recovered",
+                        "track-balanced final adjustment improved parallax and reprojection at full coverage"});
+                }
+            }
+        }
     }
 
     for (std::size_t index = 0; index < images.size() && index < bundleResult.cameras.size(); ++index)
@@ -1030,8 +1158,6 @@ bool registerIncrementalImages(const Problem& problem,
 
     std::vector<EntityId> registeredOrder{pair->firstImageId, pair->secondImageId};
     std::unordered_set<EntityId> registered = registeredImageIds;
-    registration::ResectionOptions resectionOptions;
-    resectionOptions.minimumCorrespondences = 6;
 
     while (true)
     {
@@ -1039,70 +1165,39 @@ bool registerIncrementalImages(const Problem& problem,
         {
             return true;
         }
-        std::unordered_map<EntityId, registration::ResectionResult> estimates;
-        std::vector<registration::IncrementalCandidate> candidates;
-        for (const ImageInput& image : geometryProblem.images)
+        if (registered.size() == geometryProblem.images.size())
         {
-            if (registered.contains(image.id))
-            {
-                continue;
-            }
-            registration::ResectionResult estimate = registration::registerNextImage(
-                image, tracks, result.points, resectionOptions);
-            if (!estimate.succeeded())
-            {
-                continue;
-            }
-            candidates.push_back({image.id, estimate.acceptedTrackIds.size()});
-            estimates.emplace(image.id, std::move(estimate));
+            break;
         }
-        const auto selected = registration::selectNextImage(candidates, registered);
+        const auto selected = registration::detail::selectNextPose(
+            geometryProblem.images, tracks, result.points, registered, true);
         if (!selected)
         {
             break;
         }
-        const std::size_t strongest = selected->support;
-        const std::size_t cutoff = strongest <= 99
-                                       ? std::max<std::size_t>(2, strongest * 3 / 4)
-                                       : std::min<std::size_t>(1000, strongest / 2 + 25);
-        if (selected->support < cutoff)
-        {
-            break;
-        }
-        const auto estimate = estimates.find(selected->imageId);
-        if (estimate == estimates.end() || !estimate->second.pose)
-        {
-            registered.insert(selected->imageId);
-            continue;
-        }
         for (ImageInput& image : geometryProblem.images)
         {
-            if (image.id != selected->imageId)
+            if (image.id == selected->imageId)
             {
-                continue;
-            }
-            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
-            if (frame != nullptr)
-            {
-                image.camera = std::make_shared<const placamera::FramePinholeModel>(
-                    frame->withPose(frame->instanceId(), *estimate->second.pose));
+                image.camera = reposedCamera(image, selected->pose);
+                break;
             }
         }
         registered.insert(selected->imageId);
         registeredImageIds = registered;
         registeredOrder.push_back(selected->imageId);
-        result.points = triangulatePointResults(tracks, geometryProblem, &registered);
         if (!refineRegisteredBundle(registeredOrder, tracks, options, geometryProblem, result))
         {
+            result.points = triangulatePointResults(tracks, geometryProblem, &registered);
             const Diagnostic diagnostic{DiagnosticSeverity::Warning,
                                         "incremental_bundle_skipped",
                                         "incremental frame bundle adjustment did not produce a usable solution"};
             result.diagnostics.push_back(diagnostic);
             publishDiagnostic(diagnostic, callbacks);
         }
-        result.diagnostics.push_back({DiagnosticSeverity::Info,
-                                      "incremental_camera_registered",
-                                      "registered one camera from deterministic 3D/2D resection"});
+        result.diagnostics.push_back({DiagnosticSeverity::Info, "incremental_camera_registered",
+                                      "registered image " + std::to_string(selected->imageId) + " with " +
+                                          std::to_string(selected->support) + " independent 3D/2D inliers"});
     }
     if (registered.size() < geometryProblem.images.size())
     {
@@ -1159,10 +1254,10 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
     {
         if (observation.id == 0 || !observationsById.emplace(observation.id, &observation).second ||
             observation.imageId == 0 || !imageIds.contains(observation.imageId) ||
-            observation.scale <= 0.0)
+            !validMeasurement(observation))
         {
             addDiagnostic(diagnostics, DiagnosticSeverity::Error,
-                          "invalid_observation", "raw observations must have unique IDs, known images and positive scales");
+                          "invalid_observation", "raw observations require unique IDs, known images, finite pixels and positive finite scales");
             valid = false;
         }
         observationImageIds.emplace(observation.id, observation.imageId);
@@ -1237,10 +1332,10 @@ bool validate(const Problem& problem, std::vector<Diagnostic>* diagnostics)
             observationImageIds.emplace(observation.id, observation.imageId);
             if (observation.id == 0 || !observationIds.insert(observation.id).second ||
                 observation.imageId == 0 || !imageIds.contains(observation.imageId) ||
-                observation.trackId != track.id || observation.scale <= 0.0)
+                observation.trackId != track.id || !validMeasurement(observation))
             {
                 addDiagnostic(diagnostics, DiagnosticSeverity::Error,
-                              "invalid_observation", "observations must have unique IDs, known images, owning tracks and positive scales");
+                              "invalid_observation", "observations require unique IDs, known images, owning tracks, finite pixels and positive finite scales");
                 valid = false;
             }
         }
@@ -1292,6 +1387,16 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         callbacks.onProgress(Stage::TrackConstruction, 0.0);
     }
 
+    if (options.initializeFromTracks)
+    {
+        auto raw = registration::detail::reconstructTracks(problem, options, callbacks);
+        if (raw.succeeded() || raw.status == Status::PartialSuccess)
+            publishTracks(problem.tracks, raw);
+        for (const auto& diagnostic : raw.diagnostics)
+            publishDiagnostic(diagnostic, callbacks);
+        return raw;
+    }
+
     std::vector<TrackInput> tracks;
     if (!problem.tracks.empty())
     {
@@ -1326,7 +1431,8 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     {
         callbacks.onProgress(Stage::Initialization, 0.0);
     }
-    if (const auto bestTrial = initialization::selectBestInitialPairTrial(problem, tracks, options))
+    auto bestTrial = initialization::selectBestInitialPairTrial(problem, tracks, options);
+    if (bestTrial)
     {
         result.initialPairId = bestTrial->candidate.pairId;
         twoViewInitialization = bestTrial->initialization;
@@ -1388,13 +1494,15 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
     {
         callbacks.onProgress(Stage::BundleAdjustment, 0.0);
     }
-    std::vector<EntityId> registeredOrder;
-    if (twoViewInitialization && twoViewInitialization->succeeded())
+    if (bestTrial)
     {
-        registeredOrder = {twoViewInitialization->firstImageId, twoViewInitialization->secondImageId};
-        // Keep the established two-view BA assembly for the bootstrap stage;
-        // the multi-camera bundle path is only entered after a new camera has
-        // been registered and the active point set has been refreshed.
+        // Start from exactly the structure used by the speculative resection.
+        result.points = std::move(bestTrial->bundle.points);
+        result.diagnostics.insert(result.diagnostics.end(), bestTrial->bundle.diagnostics.begin(),
+                                  bestTrial->bundle.diagnostics.end());
+    }
+    else if (twoViewInitialization && twoViewInitialization->succeeded())
+    {
         refineInitialPairWithBundle(problem, tracks, options, geometryProblem, result);
         result.points = triangulatePointResults(tracks, geometryProblem, &initialRegisteredImages);
     }
@@ -1404,8 +1512,8 @@ Result run(const Problem& problem, const Options& options, const Callbacks& call
         callbacks.onProgress(Stage::Registration, 0.0);
     }
     const bool registrationCancelled =
-    registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks,
-                              initialRegisteredImages);
+        registerIncrementalImages(problem, tracks, options, geometryProblem, result, callbacks,
+                                  initialRegisteredImages);
     if (registrationCancelled)
     {
         result.components.clear();

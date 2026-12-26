@@ -1,2 +1,5 @@
 cpu-stack.lock text eol=lf
 scripts/*.sh text eol=lf
+tests/data/metashape_alignment/*.tsv text eol=lf
+tests/data/photo_reference/*.json text eol=lf
+tests/data/six_photos/*/*.png binary

@@ -3,10 +3,12 @@
 #include "plasfm/problem.hpp"
 #include "plasfm/result.hpp"
 
+#include <plabundle/options.h>
 #include <placamera/frame_numeric_state.h>
 
-#include <cstddef>
 #include <array>
+#include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace plasfm::bundle
@@ -43,6 +45,14 @@ struct FrameBundleOptions
     std::vector<FrameBundlePointSeed> pointSeeds;
     /** Optional soft constraints for cross-component alignment points. */
     std::vector<FrameBundlePointConstraint> pointConstraints;
+    /** Keep the baseline length fixed but refine its direction and the
+     * second camera's rotation in a purely image-based adjustment. */
+    bool refineScaleCameraPose = false;
+    /** Supply the previously accepted parameters to enable adaptive shared
+     * calibration. This takes precedence over refineSharedIntrinsics. BA
+     * tests f, cx, cy, k1-k3 and p1-p2 with transition priors. All images
+     * must share a single perspective calibration. */
+    std::optional<plabundle::IntrinsicParameterMask> adaptiveCalibrationMask;
 };
 
 struct FrameBundleResult
@@ -53,6 +63,8 @@ struct FrameBundleResult
     std::vector<Diagnostic> diagnostics;
     double initialCost = 0.0;
     double finalCost = 0.0;
+    /** Parameters accepted by PlaBundle for the next adaptive solve. */
+    plabundle::IntrinsicParameterMask committedCalibrationMask{};
 
     bool succeeded() const noexcept
     {
@@ -70,5 +82,23 @@ struct FrameBundleResult
 FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
                                    const std::vector<TrackInput>& tracks,
                                    const FrameBundleOptions& options = {});
+
+/**
+ * Alternate frame BA with geometric filtering and multiview triangulation.
+ * All images must already be registered perspective frames. Only active
+ * tracks enter the first BA. Disjoint deferred tracks and previously rejected
+ * tracks may enter later passes if all their observations agree.
+ * Fixed or constrained tracks must start active. A rejected control point
+ * fails the refinement so its constraint cannot silently disappear.
+ *
+ * Point IDs and observation membership are preserved for retained points.
+ * The costs describe the last BA before filtering. Read the returned numeric
+ * cameras for adjusted poses and calibration. No inputs are modified.
+ */
+FrameBundleResult refineFrameStructure(const std::vector<ImageInput>& images,
+                                       const std::vector<TrackInput>& activeTracks,
+                                       const std::vector<TrackInput>& deferredTracks,
+                                       const FrameBundleOptions& options = {},
+                                       std::size_t passes = 5);
 
 } // namespace plasfm::bundle

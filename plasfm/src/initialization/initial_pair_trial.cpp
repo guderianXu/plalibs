@@ -1,4 +1,5 @@
 #include "plasfm/initialization/initial_pair_trial.hpp"
+#include "../registration/next_pose.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 
 #include <plamatrix/plamatrix.h>
@@ -291,6 +292,14 @@ InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
     }
 
     trial.score.alignedCameraCount = 2;
+    if (problem.images.size() > 2 &&
+        registration::detail::selectNextPose(problem.images, tracks, trial.bundle.points,
+                                             {candidate.firstImageId, candidate.secondImageId}, false))
+    {
+        // Reserve the top score tier for a geometrically verified extension.
+        // The speculative pose is not published before incremental BA.
+        trial.score.alignedCameraCount = 3;
+    }
     trial.score.pointCount = static_cast<std::uint32_t>(trial.bundle.points.size());
     trial.score.pointCountTier = trial.score.pointCount >= 100 ? 1 : 0;
     trial.score.reprojectionError = scoreReprojectionError(initializedImages, filteredTracks, trial.bundle);
