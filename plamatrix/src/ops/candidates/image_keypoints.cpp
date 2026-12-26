@@ -1,4 +1,5 @@
 #include "image_keypoints.h"
+#include "plamatrix/tensor/ops/image_descriptors.h"
 #include "plamatrix/internal/tensor/storage.h"
 
 namespace plamatrix::v1
@@ -21,42 +22,67 @@ namespace plamatrix::v1
         return {mask, angles};
     }
 
+    namespace
+    {
+        Tensor extrema(const Tensor& input, Index h, Index w, int octave,
+                       [[maybe_unused]] const internal::descriptors::Layers* layers)
+        {
+            using namespace internal::candidates;
+            if (h < 5 || w < 5) return empty({0,9}, input.options());
+            const Index rows = (h-3)/2, cols = (w-3)/2;
+            const TileGrid grid{5,h,w,2,rows,cols,2*rows*cols};
+            const auto options = input.options().dtype(kBool);
+            auto codes = internal::tensor::emptyForWrite({grid.count}, input.options().dtype(kUInt8));
+            auto flags = internal::tensor::emptyForWrite({grid.count}, options);
+#ifdef PLAMATRIX_WITH_CUDA
+            if (layers) locateLaplacianCuda(input, *layers, grid, codes, flags);
+            else if (input.is_cuda()) locateCuda(input, grid, codes, flags);
+            else
+#endif
+            for (Index t = 0; t < grid.count; ++t)
+                locate(input.data_ptr<float>(), grid, t, codes.data_ptr<std::uint8_t>(), flags.data_ptr<bool>());
+            const auto selected = flags.nonzero();
+            const Index n = 2 * selected.numel();
+            if (!n) return empty({0,9}, input.options());
+            auto points = internal::tensor::emptyForWrite({n,9}, input.options());
+            auto keep = internal::tensor::emptyForWrite({n}, options);
+#ifdef PLAMATRIX_WITH_CUDA
+            if (layers) refineLaplacianCuda(input, *layers, grid, codes, selected, octave, points, keep);
+            else if (input.is_cuda()) refineCuda(input, grid, codes, selected, octave, points, keep);
+            else
+#endif
+            for (Index i = 0; i < n; ++i)
+            {
+                const Index tile = selected.data_ptr<Index>()[i / 2];
+                keep.data_ptr<bool>()[i] = refineWinner(input.data_ptr<float>(), grid, tile,
+                    codes.data_ptr<std::uint8_t>()[tile], int(i & 1), octave, points.data_ptr<float>() + 9*i);
+            }
+            const auto indices = keep.nonzero();
+            return points.index_select(0, indices.view({indices.numel()}));
+        }
+    }
+
+    Tensor hct_laplacian_extrema(const std::vector<Tensor>& images, const std::vector<float>& gains, int octave)
+    {
+        if (images.size() != 5 || octave < 0)
+            throw std::invalid_argument("expected five HCT Gaussian planes and a nonnegative octave");
+#ifdef PLAMATRIX_WITH_CUDA
+        if (images.front().is_cuda())
+        {
+            std::vector<Tensor> owners;
+            const auto layers = internal::descriptors::checkedLayers(images, gains, owners);
+            const auto& input = owners.front();
+            return extrema(input, input.size(0), input.size(1), octave, &layers);
+        }
+#endif
+        return hct_extrema(laplacian_stack(images, gains), octave);
+    }
+
     Tensor hct_extrema(const Tensor& volume, int octave)
     {
-        using namespace internal::candidates;
         if (volume.dim() != 3 || volume.size(0) != 5 || volume.dtype() != kFloat32 || octave < 0 ||
             (!volume.is_cpu() && !volume.is_cuda()))
             throw std::invalid_argument("expected CPU/CUDA Float32 [5,H,W] and nonnegative octave");
-        const auto h = volume.size(1), w = volume.size(2);
-        if (h < 5 || w < 5) return empty({0,9}, volume.options());
-        const Index rows = (h-3)/2, cols = (w-3)/2;
-        const TileGrid grid{5,h,w,2,rows,cols,2*rows*cols};
-        const auto input = volume.contiguous();
-        const auto options = volume.options().dtype(kBool);
-        auto addresses = internal::tensor::emptyForWrite({2*grid.count}, volume.options().dtype(kInt64));
-        auto flags = internal::tensor::emptyForWrite({2*grid.count}, options);
-#ifdef PLAMATRIX_WITH_CUDA
-        if (input.is_cuda()) locateCuda(input, grid, addresses, flags);
-        else
-#endif
-        for (Index t = 0; t < grid.count; ++t)
-            locate(input.data_ptr<float>(), grid, t, addresses.data_ptr<Index>(), flags.data_ptr<bool>());
-        const auto selected = flags.nonzero();
-        const Index n = selected.numel();
-        if (!n) return empty({0,9}, volume.options());
-        auto points = internal::tensor::emptyForWrite({n,9}, volume.options());
-        auto keep = internal::tensor::emptyForWrite({n}, options);
-#ifdef PLAMATRIX_WITH_CUDA
-        if (input.is_cuda()) refineCuda(input, addresses, selected, octave, points, keep);
-        else
-#endif
-        for (Index i = 0; i < n; ++i)
-        {
-            const Index address = addresses.data_ptr<Index>()[selected.data_ptr<Index>()[i]];
-            keep.data_ptr<bool>()[i] = refine(input.data_ptr<float>()+address, address, h, w, octave,
-                                             points.data_ptr<float>()+9*i);
-        }
-        const auto indices = keep.nonzero();
-        return points.index_select(0, indices.view({indices.numel()}));
+        return extrema(volume.contiguous(), volume.size(1), volume.size(2), octave, nullptr);
     }
 }

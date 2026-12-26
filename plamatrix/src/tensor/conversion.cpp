@@ -94,7 +94,24 @@ namespace plamatrix::v1
     {
         target = options().merge_in(target);
         const auto context = impl::contextFor(target.device(), target.dtype());
-        if (!copy && impl::publicDevice(*context->execution) == device() && target.dtype() == dtype()) return *this;
+        const auto destination = impl::publicDevice(*context->execution);
+        if (!copy && destination == device() && target.dtype() == dtype()) return *this;
+#ifdef PLAMATRIX_WITH_CUDA
+        // Only fresh, whole-storage transfers can bypass the host snapshot. The
+        // input remains alive through the synchronous upload/download. copy_ keeps
+        // its alias handling, and views with offsets still use logicalHostData.
+        if (((is_cpu() && destination.is_cuda()) || (is_cuda() && destination.is_cpu())) &&
+            _numel && _offset == 0 && _numel == _storage->count && is_contiguous() && target.dtype() == dtype())
+        {
+            auto result = impl::emptyForWrite(_sizes, target);
+            result._strides = _strides;
+            if (is_cpu())
+                result._storage->upload(_storage->pointer());
+            else
+                _storage->download(result._storage->pointer());
+            return result;
+        }
+#endif
         auto result = empty(_sizes, target);
         if (impl::nonOverlapping(_sizes, _strides, true)) result._strides = _strides;
         if (result.is_cuda() && result.device() == device() && result.dtype() != dtype())

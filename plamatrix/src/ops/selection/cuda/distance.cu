@@ -188,7 +188,9 @@ namespace plamatrix::internal::distance
         {
         case kFloat32: return run<float>(work, stream, metric, nearest);
         case kFloat64: return run<double>(work, stream, metric, nearest);
-        case kUInt8: return run<std::uint8_t>(work, stream, metric, nearest);
+        case kUInt8:
+            if (metric == DistanceMetric::Hamming && launchHamming64(work, stream, nearest)) return;
+            return run<std::uint8_t>(work, stream, metric, nearest);
         case kUInt16: return run<std::uint16_t>(work, stream, metric, nearest);
         case kInt64: return run<Index>(work, stream, metric, nearest);
         default: throw std::invalid_argument("Unsupported distance dtype");

@@ -167,6 +167,28 @@ namespace
         }
     }
 
+    TEST_P(NativeFillTransfer, FreshCudaCopyUsesOriginalSpanAndOwnsResult)
+    {
+        if (device() != pm::kCUDA) GTEST_SKIP();
+        auto original = host(257);
+        auto borrowed = pm::from_blob(const_cast<void*>(pointer(original)), {257}, original.options());
+        const auto before = downloads(borrowed);
+        const auto uploaded = borrowed.to(device(), true, true);
+        EXPECT_EQ(downloads(borrowed), before) << "fresh upload should not materialize a CPU snapshot";
+        original.fill_(0);
+        const auto device_before = downloads(uploaded);
+        const auto result = uploaded.cpu();
+        EXPECT_EQ(downloads(uploaded) - device_before, 257 * impl::scalarBytes(dtype()));
+        equal(result, host(257));
+        // Partial contiguous views must honor offsets, and different dtypes still convert.
+        const auto source = host(263);
+        const auto view = source.narrow(0, 3, 257);
+        equal(view.to(device()).cpu(), view.contiguous());
+        const auto converted = source.to(device(), pm::kFloat32);
+        EXPECT_EQ(converted.dtype(), pm::kFloat32);
+        EXPECT_EQ(converted.cpu().data_ptr<float>()[6], dtype() == pm::kBool ? 1.f : 6.f);
+    }
+
     TEST_P(NativeFillTransfer, ViewDownloadsReadOnlyLogicalPayloadIncludingEmptyAndScalar)
     {
         const auto reference = host(1048576).reshape({1024, 1024});

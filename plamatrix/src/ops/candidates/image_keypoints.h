@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include "block_extrema.h"
+#include "../convolution/image_descriptors.h"
 #include "plamatrix/tensor/ops/image_keypoints.h"
 
 #ifdef __CUDACC__
@@ -37,24 +38,38 @@ namespace plamatrix::internal::candidates
         }
     }
 
-    // Only store a linear address for accepted extrema. Stable compaction
-    // retains the original tile order, with the maximum before the minimum.
-    PM_POINT_HD inline void locate(const float* data, TileGrid grid, Index tile, Index* addresses, bool* keep)
+    // Encode each 2x2x2 winner as lane + 1 in a nibble, reserving zero for
+    // absence. Compact tiles once, preserving maximum-before-minimum order.
+    PM_POINT_HD inline std::uint8_t winnerCode(const float* data, TileGrid grid, Index tile,
+                                                Index end_y, Index end_x)
     {
         Index xyz[6];
         bool valid[2];
         tileWinners(data, grid, tile, xyz, valid);
+        int packed = 0;
         for (int s = 0; s < 2; ++s)
         {
-            keep[2*tile+s] = valid[s];
-            if (valid[s])
-                addresses[2*tile+s] = (xyz[3*s]*grid.height + xyz[3*s+1])*grid.width + xyz[3*s+2];
+            if (!valid[s] || xyz[3*s + 1] >= end_y || xyz[3*s + 2] >= end_x) continue;
+            const int dz = int((xyz[3*s] - 1) & 1);
+            const int dy = int((xyz[3*s + 1] - grid.border) & 1);
+            const int dx = int((xyz[3*s + 2] - grid.border) & 1);
+            packed |= (4 * dz + 2 * dy + dx + 1) << (4 * s);
         }
+        return static_cast<std::uint8_t>(packed);
     }
 
-    PM_POINT_HD inline bool refine(const float* p, Index address, Index h, Index w, int octave, float* out)
+    PM_POINT_HD inline void locate(const float* data, TileGrid grid, Index tile, std::uint8_t* codes, bool* keep)
     {
-        const Index plane = h*w;
+        const auto code = winnerCode(data, grid, tile, grid.height, grid.width);
+        codes[tile] = code;
+        keep[tile] = code != 0;
+    }
+
+    // The derivative stencil may be a compact 3x3x3 patch. Position and margin
+    // checks always use the coordinates of the original image.
+    PM_POINT_HD inline bool refine(const float* p, Index w, Index plane, Index address, Index h, Index width,
+                                   int octave, float* out)
+    {
         const float gx = (p[1]-p[-1])*0.5f, gy = (p[w]-p[-w])*0.5f, gs = (p[plane]-p[-plane])*0.5f;
         const float xx = p[1]+p[-1]-2*p[0], yy = p[w]+p[-w]-2*p[0], ss = p[plane]+p[-plane]-2*p[0];
         const float xy = (p[-w-1]+((p[w+1]-p[w-1])-p[1-w]))*0.25f;
@@ -70,12 +85,12 @@ namespace plamatrix::internal::candidates
         const float oy = -((c*gx+(ss*xx-xs*xs)*gy)+d*gs)*inverse;
         const float os = -(d*gy+a*gx+spatial*gs)*inverse;
         if (!(::fabsf(ox) <= 1 && ::fabsf(oy) <= 1 && ::fabsf(os) <= 1)) return false;
-        const float x = (ox+float(address%w))+0.5f, y = (oy+float(address/w%h))+0.5f;
-        const float level = float(address/plane);
+        const float x = (ox+float(address%width))+0.5f, y = (oy+float(address/width%h))+0.5f;
+        const float level = float(address/(h * width));
         const float scale = ::expf((level+os)*float(0.6931471805599453/3))*1.6f;
         const float response = p[0]+(gs*os+(gy*oy+gx*ox))*0.5f;
         const float margin = 7*scale;
-        if (!(x >= margin && y >= margin && x <= float(w)-margin && y <= float(h)-margin &&
+        if (!(x >= margin && y >= margin && x <= float(width)-margin && y <= float(h)-margin &&
               ::fabsf(response) < INFINITY)) return false;
         out[0] = x;
         out[1] = y;
@@ -89,10 +104,26 @@ namespace plamatrix::internal::candidates
         return true;
     }
 
+    PM_POINT_HD inline bool refineWinner(const float* data, TileGrid grid, Index tile, std::uint8_t code,
+                                         int sign, int octave, float* out)
+    {
+        const int lane = ((code >> (4 * sign)) & 15) - 1;
+        if (lane < 0) return false;
+        const Index x = grid.border + 2 * (tile % grid.cols) + (lane & 1);
+        const Index y = grid.border + 2 * ((tile / grid.cols) % grid.rows) + ((lane >> 1) & 1);
+        const Index z = 1 + 2 * (tile / grid.cols / grid.rows) + (lane >> 2);
+        const Index address = (z * grid.height + y) * grid.width + x;
+        return refine(data + address, grid.width, grid.height * grid.width, address, grid.height, grid.width, octave, out);
+    }
+
 #ifdef PLAMATRIX_WITH_CUDA
+    void locateLaplacianCuda(const Tensor& input, descriptors::Layers layers, TileGrid grid,
+                             Tensor& codes, Tensor& flags);
+    void refineLaplacianCuda(const Tensor& input, descriptors::Layers layers, TileGrid grid, const Tensor& codes,
+                             const Tensor& selected, int octave, Tensor& points, Tensor& flags);
     void peaksCuda(const Tensor& input, Tensor& mask, Tensor& angles);
-    void locateCuda(const Tensor& input, TileGrid grid, Tensor& addresses, Tensor& flags);
-    void refineCuda(const Tensor& input, const Tensor& addresses, const Tensor& selected, int octave,
+    void locateCuda(const Tensor& input, TileGrid grid, Tensor& codes, Tensor& flags);
+    void refineCuda(const Tensor& input, TileGrid grid, const Tensor& codes, const Tensor& selected, int octave,
                     Tensor& points, Tensor& flags);
 #endif
 }

@@ -57,6 +57,8 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/topk_test.cpp
     unit/tensor/ordering_test.cpp
     unit/tensor/distance_test.cpp
+    unit/tensor/hamming64_test.cpp
+    unit/tensor/nearest_xy_test.cpp
     unit/tensor/range_test.cpp
     unit/tensor/candidates_test.cpp
     unit/tensor/cuda_compaction_test.cpp
@@ -64,6 +66,8 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/batch_test.cpp
     unit/tensor/block_extrema_test.cpp
     unit/tensor/image_filters_test.cpp
+    unit/tensor/hct_selection_test.cpp
+    unit/tensor/hct_matching_test.cpp
     unit/tensor/cuda_scatter_test.cpp
     unit/tensor/cuda_cast_test.cpp
     unit/tensor/cuda_scalar_test.cpp

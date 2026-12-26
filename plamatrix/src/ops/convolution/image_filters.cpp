@@ -17,6 +17,22 @@ namespace plamatrix::v1
                 throw std::invalid_argument("expected a CPU or CUDA floating [H,W] image");
         }
 
+        Kernel makeKernel(const Tensor& image, const std::vector<double>& weights)
+        {
+            if (weights.empty() || weights.size() > 33)
+                throw std::invalid_argument("expected 1..33 symmetric coefficients");
+            Kernel k;
+            k.radius = int(weights.size()) - 1;
+            for (std::size_t i = 0; i < weights.size(); ++i)
+            {
+                if (!std::isfinite(weights[i]) ||
+                    (image.dtype() == kFloat32 && std::abs(weights[i]) > std::numeric_limits<float>::max()))
+                    throw std::invalid_argument("invalid filter coefficient");
+                k.weights[i] = weights[i];
+            }
+            return k;
+        }
+
         template<class T>
         void filterCpu(const Tensor& image, const Kernel& k, Tensor& temp, Tensor& out)
         {
@@ -53,28 +69,50 @@ namespace plamatrix::v1
     Tensor symmetric_filter2d(const Tensor& image, const std::vector<double>& weights)
     {
         checkImage(image);
-        if (weights.empty() || weights.size() > 33)
-            throw std::invalid_argument("expected 1..33 symmetric coefficients");
-        Kernel k;
-        k.radius = int(weights.size()) - 1;
-        for (std::size_t i = 0; i < weights.size(); ++i)
-        {
-            if (!std::isfinite(weights[i]) ||
-                (image.dtype() == kFloat32 && std::abs(weights[i]) > std::numeric_limits<float>::max()))
-                throw std::invalid_argument("invalid filter coefficient");
-            k.weights[i] = weights[i];
-        }
+        const auto k = makeKernel(image, weights);
         auto out = internal::tensor::emptyForWrite(image.sizes(), image.options());
         if (!image.numel()) return out;
         const auto input = image.contiguous();
-        auto temp = internal::tensor::emptyForWrite(image.sizes(), image.options());
 #ifdef PLAMATRIX_WITH_CUDA
-        if (input.is_cuda()) internal::filters::filterCuda(input, k, temp, out);
-        else
+        if (input.is_cuda())
+        {
+            internal::filters::filterCuda(input, &k, &out, 1);
+            return out;
+        }
 #endif
+        auto temp = internal::tensor::emptyForWrite(image.sizes(), image.options());
         if (input.dtype() == kFloat32) filterCpu<float>(input, k, temp, out);
         else filterCpu<double>(input, k, temp, out);
         return out;
+    }
+
+    std::vector<Tensor> symmetric_filter2d_chain(const Tensor& image, const std::vector<std::vector<double>>& weights)
+    {
+        checkImage(image);
+        std::vector<Kernel> kernels;
+        kernels.reserve(weights.size());
+        for (const auto& pass : weights) kernels.push_back(makeKernel(image, pass));
+        std::vector<Tensor> outputs;
+        outputs.reserve(weights.size());
+        for (std::size_t i = 0; i < kernels.size(); ++i)
+            outputs.push_back(internal::tensor::emptyForWrite(image.sizes(), image.options()));
+        if (kernels.empty() || !image.numel()) return outputs;
+        const auto input = image.contiguous();
+#ifdef PLAMATRIX_WITH_CUDA
+        if (input.is_cuda())
+        {
+            internal::filters::filterCuda(input, kernels.data(), outputs.data(), outputs.size());
+            return outputs;
+        }
+#endif
+        auto temp = internal::tensor::emptyForWrite(image.sizes(), image.options());
+        for (std::size_t i = 0; i < kernels.size(); ++i)
+        {
+            const auto& src = i ? outputs[i - 1] : input;
+            if (input.dtype() == kFloat32) filterCpu<float>(src, kernels[i], temp, outputs[i]);
+            else filterCpu<double>(src, kernels[i], temp, outputs[i]);
+        }
+        return outputs;
     }
 
     Tensor gradient_histogram36(const Tensor& image, const Tensor& frames, double multiplier, Index max_radius)

@@ -55,7 +55,7 @@ namespace plamatrix::internal::filters
     }
 
 #ifdef PLAMATRIX_WITH_CUDA
-    void filterCuda(const Tensor& image, Kernel kernel, Tensor& temp, Tensor& out);
+    void filterCuda(const Tensor& input, const Kernel* kernels, Tensor* outputs, std::size_t count);
     void histogramCuda(const Tensor& image, const Tensor& frames, double multiplier, int cap, Tensor& out);
 #endif
 }

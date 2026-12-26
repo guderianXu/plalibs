@@ -347,6 +347,7 @@ CTest 的 `TensorVulkanNoInt64` 在新进程中设置 PLAMATRIX_VULKAN_DISABLE_S
 单独包含 `<plamatrix/tensor/ops/image_filters.h>`，见[使用示例](../examples/image-filters.cpp)。输入为 CPU 或 CUDA 上的 Float32 或 Float64 二维图像，支持非连续视图。
 
 - `symmetric_filter2d(image, weights)` 先沿 X 再沿 Y 滤波，边界复制。传入 1 至 33 个有限系数，首项对应中心，后续按距离递增分别乘左右或上下像素之和。调用者负责归一化。结果与输入同形。
+- `symmetric_filter2d_chain(image, weights)` 的 `weights` 为系数表，每一组系数作用于前一层的输出。返回按滤波顺序排列的所有结果，不含输入。空表返回空向量。每层的类型、舍入顺序、边界及异常条件与单次 `symmetric_filter2d` 一致。CUDA 在返回前统一等待。可用 `PLAMATRIX_TENSOR_FILTER_CHAIN_API` 检测支持情况。
 - `gradient_histogram36(image, frames, multiplier, max_radius)` 接受与图像同设备、同类型的 [N,3] 数据，每行是 x、y、尺度。中心向下取整，标准差为尺度乘正系数 multiplier，圆形半径为标准差的三倍四舍五入后截到 max_radius（0 至 20）。中心差分以向上为正 Y，角度加 π 后取最近的 10° 桶并循环。输出 [N,36] 为按高斯权重累加的梯度幅值。无效点或窗口超出差分边界时对应行全零。
 
 ## 多层响应和二进制描述子
@@ -362,3 +363,24 @@ CTest 的 `TensorVulkanNoInt64` 在新进程中设置 PLAMATRIX_VULKAN_DISABLE_S
 
 - `orientation_peaks36(histogram)` 对 [N,36] 方向直方图执行两次环形平滑。只保留正值、严格高于左右相邻桶且达到行最大值 80% 的峰，按桶序最多保留 10 个。返回同形 Bool 掩码和 Float32 弧度角。二次插值后按 36 桶循环并减去 π，未选位置为零。
 - `hct_extrema(volume, octave)` 接受 [5,H,W] 响应体和非负组号。按 2×2×2 块选极值，保留通过三维二次拟合、曲率和边界检查的点。输出 [N,9] 按列为 x、y、尺度、方向、响应、层、组、极性、方向桶。方向和方向桶初值为零，坐标包括半像素中心偏移。
+- `hct_laplacian_extrema(images, gains, octave)` 接受五张同形、同设备的 Float32 图像、五个有限增益和非负组号。结果等同于 `hct_extrema(laplacian_stack(images, gains), octave)`，CUDA 按图块生成响应并直接提取候选。可用 `PLAMATRIX_TENSOR_HCT_LAPLACIAN_API` 检测支持情况。
+
+## HCT 空间筛选和跨层计算
+
+以下接口均支持 CPU 和 CUDA Float32，接受非连续视图。`points` 采用上文 `hct_extrema` 的 [N,9] 布局。见[可运行示例](../examples/image-filters.cpp)。
+
+- 包含 `<plamatrix/tensor/ops/hct_selection.h>` 后可调用 `hct_spatial_indices(points, limit, width, height, source_scale, oriented)`。返回按输入行号递增排列的 Int64 一维索引。上限为零或不少于 N 时直接返回全部行。其余情况将点映射到原图网格，各格平分配额，用不完的名额分给未满的格子，余数按行优先分配。格内依次按响应、原图尺度、正极性、组、层、y、x 降序比较，`oriented` 为真时再比较角度，最终按输入行号打破并列。无效组号、非有限的几何或排序字段及无效网格索引在筛选时被忽略。上限须非负，原图宽高及源尺度须为正，源尺度放大 32 倍后须有限。实际筛选超过 Int32 行数上限时抛出 `overflow_error`。
+- 包含 `<plamatrix/tensor/ops/hct_pyramid.h>` 后可调用 `hct_pyramid_histogram36(planes, points)` 及 `hct_pyramid_mldb498(planes, points)`。传入 1 到 6 组非空二维图像，每组依次放入第 1、2、3 层。同组尺寸一致，所有输入设备相同。按每行的组号和层号选取图像，返回原行序的 Float32 [N,36] 方向直方图或 UInt8 [N,64] 描述子，组号或层号无效时该行全零。直方图的高斯标准差为 1.5 倍尺度，最大半径为 20。描述子的方向取自第 4 列。
+
+## HCT 匹配与邻域筛选
+
+单独包含 `<plamatrix/tensor/ops/hct_matching.h>`。所有张量放在同一 CPU 或 CUDA 设备上，支持非连续视图。见[使用示例](../examples/image-filters.cpp)。
+
+- `hct_match_candidates(detector_a, source_a, detector_b, source_b, groups, ratio)` 读取两端的 Int64 一维检测点标识和规范行号。每个 `HctMatchGroup` 依次提供两端的原始行号映射、正向距离与索引、反向距离与索引。映射各至少两行。后四个张量对应 `TensorStream::nearest2(..., DistanceMetric::Hamming, true).wait()` 的四个 Int64 双列结果。近邻索引按各自组内行号解释。
+- 最多输入两个极性组。各方向独立执行 Float32 严格比值检验 `best < next * ratio`，仅保留恰好被一个通过检验的查询选中的目标。`directional_count` 为此时的总行数。按检测点对去重时优先较小距离，再依次按组的输入顺序、正向优先、查询行号破除并列。输出按两端规范行号排序。Int64 `pairs[M,4]` 的前两列为规范行号，后两列为获胜描述子行号。Float32 `quality[M,2]` 给出获胜方向的距离及比值。
+- 空组列表返回空结果。比值必须严格介于 0 和 1，距离非负且按升序排列，组内近邻索引、行号映射及映射用到的规范行号须在界内。非法输入抛出 `invalid_argument`。各组两端行数之和超过 `INT_MAX` 时抛出 `overflow_error`。
+- `hct_local_mask(da, ia, db, ib, ra2, rb2)` 接受两端分别通过 `nearest_xy(xy, xy, min(10, N))` 得到的 Float32 平方距离和 Int64 行号，形状均为 [N,min(10,N)]。前五名的距离上限取本侧第 5 名平方距离的上中位数乘 4，余下名次分别使用非负平方半径 `ra2` 和 `rb2`。等于上限也接受。返回 Bool [N]，保留至少三个共同邻居的行，N 不超过 7 时全为假。形状、类型、设备或半径不合法时抛出 `invalid_argument`。
+
+## CPU 与 CUDA 间的连续传输
+
+对无偏移、覆盖整个存储的连续 Tensor，保持 dtype 的 `to()` 直接在主机和设备存储之间同步复制。返回的 Tensor 拥有独立存储，调用结束后可复用源缓冲区。局部视图及类型转换继续按逻辑元素复制。

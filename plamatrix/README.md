@@ -1,6 +1,9 @@
 # PlaMatrix
 
-CPU 和 CUDA 的二维对称滤波、梯度方向统计、[多层 Laplacian 和 MLDB](docs/api/tensor-primitives.md#多层响应和二进制描述子)见 [Tensor 图像算子](docs/api/tensor-primitives.md#二维图像算子)。另见[方向峰和极值精定位](docs/api/tensor-primitives.md#方向峰和极值精定位)。
+CPU 和 CUDA 的 [Tensor 图像算子](docs/api/tensor-primitives.md#二维图像算子)支持二维对称滤波、梯度方向统计、[多层 Laplacian 和 MLDB](docs/api/tensor-primitives.md#多层响应和二进制描述子)、[方向峰和极值精定位](docs/api/tensor-primitives.md#方向峰和极值精定位)以及 [HCT 空间筛选和跨层计算](docs/api/tensor-primitives.md#hct-空间筛选和跨层计算)。
+HCT 可在同一 CUDA 流内生成连续高斯层，分块计算响应和极值。使用 [HCT 匹配与邻域筛选](docs/api/tensor-primitives.md#hct-匹配与邻域筛选) 可直接处理双向 Hamming 搜索结果。
+对二维坐标进行局部一致性检查时，可用 [nearest_xy](docs/api/tensor-distance.md#二维坐标近邻) 获取最多十个精确近邻。
+对 64 字节二进制描述子，CUDA [Hamming 距离和双向最近邻](docs/api/tensor-distance.md#距离与排序) 可直接读取 UInt8 行，复用同一批距离同时计算两个方向的前两名。
 
 PlaMatrix 是一个面向摄影测量、点云和稀疏优化工作负载的 C++17 矩阵库。它提供 Eigen 风格的
 `Matrix`/`Vector` 密集矩阵 API，可按运算、标量类型与数据位置自动选择 CPU/CUDA/Vulkan/OpenCL；

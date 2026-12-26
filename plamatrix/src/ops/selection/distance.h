@@ -53,6 +53,7 @@ namespace plamatrix::internal::distance
     };
 
 #ifdef PLAMATRIX_WITH_CUDA
+    bool launchHamming64(batch::Work& work, cudaStream_t stream, bool nearest);
     void launch(batch::Work& work, cudaStream_t stream, DistanceMetric metric, bool nearest);
     void bits(batch::Work& work, cudaStream_t stream);
 #endif

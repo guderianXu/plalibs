@@ -1,14 +1,22 @@
 #include <plamatrix/tensor.h>
+#include <plamatrix/tensor/ops/distance.h>
+#include <plamatrix/tensor/ops/hct_matching.h>
+#include <plamatrix/tensor/ops/hct_pyramid.h>
+#include <plamatrix/tensor/ops/hct_selection.h>
 #include <plamatrix/tensor/ops/image_keypoints.h>
 #include <plamatrix/tensor/ops/image_descriptors.h>
 #include <plamatrix/tensor/ops/image_filters.h>
+#include <plamatrix/tensor/ops/nearest_xy.h>
 
 int main()
 {
     namespace pm = plamatrix;
     const auto options = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
     auto image = pm::full({17, 17}, 1, options);
-    auto smooth = pm::symmetric_filter2d(image, {0.5, 0.25});
+    const std::vector<std::vector<double>> filters(5, {0.5, 0.25});
+    auto octave = pm::symmetric_filter2d_chain(image, filters);
+    auto smooth = octave.front();
+    auto detected = pm::hct_laplacian_extrema(octave, {1, 2, 3, 4, 5}, 0);
     float frame[]{8, 8, 1};
     auto frames = pm::from_blob(frame, {1, 3}, options);
     auto votes = pm::gradient_histogram36(smooth, frames, 1.5, 20);
@@ -17,6 +25,28 @@ int main()
     auto descriptor = pm::mldb498(smooth, pm::from_blob(oriented, {1, 4}, options));
     auto peaks = pm::orientation_peaks36(votes);
     auto points = pm::hct_extrema(pm::zeros({5, 32, 32}, options), 0);
-    return peaks.first.nonzero().numel() == 0 && points.numel() == 0 &&
+    float rows[]{8, 8, 1, 0, 2, 1, 0, 1, 0, 7, 7, 1, 0, 1, 2, 0, 1, 0};
+    auto candidates = pm::from_blob(rows, {2, 9}, options);
+    auto indices = pm::hct_spatial_indices(candidates, 1, 17, 17, 1.f, false);
+    auto selected = candidates.index_select(0, indices);
+    const std::vector<pm::Tensor> planes{image, smooth, smooth};
+    auto histograms = pm::hct_pyramid_histogram36(planes, selected);
+    auto descriptors = pm::hct_pyramid_mldb498(planes, selected);
+    auto xy = candidates.narrow(1, 0, 2);
+    auto [distances, neighbors] = pm::nearest_xy(xy, xy, 2);
+    auto keep = pm::hct_local_mask(distances, neighbors, distances, neighbors, 1, 1);
+
+    std::uint8_t bytes[]{0, 255};
+    auto binary = pm::from_blob(bytes, {2, 1}, options.dtype(pm::kUInt8));
+    auto order = pm::arange(2, options.dtype(pm::kInt64));
+    pm::TensorStream stream(binary.device());
+    auto result = stream.nearest2(binary, binary, pm::DistanceMetric::Hamming, true).wait();
+    pm::HctMatchGroup group{order, order, result[0], result[1], result[2], result[3]};
+    auto matches = pm::hct_match_candidates(order, order, order, order, {group}, 0.8f);
+    return detected.numel() == 0 && keep.nonzero().numel() == 0 &&
+           matches.directional_count == 4 && matches.pairs.size(0) == 2 &&
+           peaks.first.nonzero().numel() == 0 && points.numel() == 0 &&
+           distances.data_ptr<float>()[1] == 2.f && neighbors.data_ptr<pm::Index>()[1] == 1 &&
+           indices.numel() == 1 && histograms.numel() == 36 && descriptors.numel() == 64 &&
            responses.size(0) == 2 && descriptor.numel() == 64 ? 0 : 1;
 }

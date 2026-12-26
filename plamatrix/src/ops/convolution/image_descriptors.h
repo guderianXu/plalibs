@@ -17,10 +17,17 @@ namespace plamatrix::internal::descriptors
         float gain[8]{};
     };
 
+    Layers checkedLayers(const std::vector<Tensor>& images, const std::vector<float>& gains, std::vector<Tensor>& inputs);
+
+    PM_DESC_HD inline float interiorResponse(const float* p, Index i, Index w, float gain)
+    {
+        return (4 * p[i] - p[i-1] - p[i+1] - p[i-w] - p[i+w]) * gain;
+    }
+
     PM_DESC_HD inline float response(const float* p, Index i, Index h, Index w, float gain)
     {
         if (i < w || i >= (h - 1) * w || i % w == 0 || i % w == w - 1) return 0;
-        return (4 * p[i] - p[i-1] - p[i+1] - p[i-w] - p[i+w]) * gain;
+        return interiorResponse(p, i, w, gain);
     }
 
     struct Frame
@@ -90,6 +97,15 @@ namespace plamatrix::internal::descriptors
             if (sums[start+a] > sums[start+a+1+offset]) result |= 1u << j;
         }
         return result;
+    }
+
+    inline void describeRow(const float* src, Index h, Index w, const float* row, unsigned char* dst)
+    {
+        const auto f = prepare(row, h, w);
+        float values[1935], sums[90];
+        for (int j = 0; j < 645; ++j) sample(src, h, w, f, j, values);
+        for (int j = 0; j < 90; ++j) sums[j] = cellSum(values, j);
+        for (int j = 0; j < 64; ++j) dst[j] = pack(sums, j);
     }
 
 #ifdef PLAMATRIX_WITH_CUDA

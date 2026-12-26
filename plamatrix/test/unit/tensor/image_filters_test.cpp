@@ -1,7 +1,10 @@
 #include <cmath>
+#include <cstring>
+#include <vector>
 #include <limits>
 #include <gtest/gtest.h>
 #include <plamatrix/tensor.h>
+#include <plamatrix/tensor/cuda_memory.h>
 #include <plamatrix/tensor/ops/image_filters.h>
 #include <plamatrix/tensor/ops/image_descriptors.h>
 #include <plamatrix/tensor/ops/image_keypoints.h>
@@ -107,6 +110,81 @@ namespace
         }
     }
 
+    TEST(ImageFilters, TiledGaussianAndStackMatchScalarBits)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kFloat32)) GTEST_SKIP();
+        const auto options = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
+        for (const auto [h, w] : {std::pair{1, 1}, {2, 35}, {65, 1}, {31, 32}, {64, 128}, {259, 513}})
+        {
+            std::vector<float> pixels(h * (w + 1));
+            for (int i = 0; i < int(pixels.size()); ++i)
+                pixels[i] = float((i * 743 % 997) - 511) / 107.f;
+            const auto image = pm::from_blob(pixels.data(), {h, w + 1}, options);
+            const auto host = image.narrow(1, 1, w);
+            const auto device = image.to(pm::kCUDA).narrow(1, 1, w);
+            std::vector<pm::Tensor> cpu{host}, gpu{device};
+            std::vector<float> gains{0.3f};
+            for (int radius : {0, 1, 5, 7, 8, 10, 32})
+            {
+                SCOPED_TRACE(::testing::Message() << h << "x" << w << " radius " << radius);
+                std::vector<double> weights(radius + 1);
+                for (int i = 0; i <= radius; ++i) weights[i] = (i % 2 ? -0.3 : 0.5) / (i + 1);
+                cpu.push_back(pm::symmetric_filter2d(host, weights));
+                gpu.push_back(pm::symmetric_filter2d(device, weights));
+                gains.push_back(-1.3f * (radius + 1));
+                const auto result = gpu.back().cpu();
+                EXPECT_EQ(std::memcmp(cpu.back().data_ptr<float>(), result.data_ptr<float>(),
+                                      h * w * sizeof(float)), 0);
+                const auto reference = pm::laplacian_stack(cpu, gains);
+                const auto actual = pm::laplacian_stack(gpu, gains).cpu();
+                EXPECT_EQ(std::memcmp(reference.data_ptr<float>(), actual.data_ptr<float>(),
+                                      reference.numel() * sizeof(float)), 0);
+            }
+        }
+    }
+
+    TEST(ImageFilters, ChainRetainsEachPlaneAndReusesScratch)
+    {
+        const std::vector<std::vector<double>> filters{
+            {0.25, 0.125}, std::vector<double>(6, 0.0625), {0.9, 0.1, -0.02}, std::vector<double>(11, 0.02)};
+        std::vector<float> data(71 * 83);
+        for (std::size_t i = 0; i < data.size(); ++i) data[i] = float(i % 53) / 19.f;
+        const auto options = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
+        for (auto device : {pm::kCPU, pm::kCUDA})
+        {
+            if (!pm::isAvailable(device, pm::kFloat32)) continue;
+            const auto image = pm::from_blob(data.data(), {71, 83}, options).to(device);
+            const auto before = image.is_cuda() ? pm::cudaMemoryStats().allocations : 0;
+            const auto outputs = pm::symmetric_filter2d_chain(image, filters);
+            ASSERT_EQ(outputs.size(), filters.size());
+            if (image.is_cuda())
+                EXPECT_LE(pm::cudaMemoryStats().allocations - before, filters.size() + 1);
+            auto ref = image;
+            for (std::size_t i = 0; i < filters.size(); ++i)
+            {
+                ref = pm::symmetric_filter2d(ref, filters[i]);
+                const auto a = outputs[i].cpu(), b = ref.cpu();
+                EXPECT_EQ(std::memcmp(a.data_ptr<float>(), b.data_ptr<float>(), data.size() * sizeof(float)), 0);
+            }
+            EXPECT_TRUE(pm::symmetric_filter2d_chain(image, {}).empty());
+            EXPECT_EQ(pm::symmetric_filter2d_chain(image.narrow(1, 0, 0), filters).back().numel(), 0);
+            EXPECT_THROW(pm::symmetric_filter2d_chain(image, {{1.}, {NAN}}), std::invalid_argument);
+        }
+    }
+
+    TEST(ImageFilters, HctRadiiNeedOnlyOutputStorage)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kFloat32)) GTEST_SKIP();
+        const auto input = pm::zeros({513, 1025}, pm::TensorOptions().device(pm::kCUDA).dtype(pm::kFloat32));
+        for (int radius : {5, 7, 8, 10})
+        {
+            const auto before = pm::cudaMemoryStats().allocations;
+            const auto out = pm::symmetric_filter2d(input, std::vector<double>(radius + 1, 0.125));
+            ASSERT_EQ(out.numel(), input.numel());
+            EXPECT_EQ(pm::cudaMemoryStats().allocations - before, 1u);
+        }
+    }
+
     TEST(ImageFilters, SymmetricBorderAndStridedInput)
     {
         auto options = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
@@ -149,6 +227,11 @@ namespace
             if (!pm::isAvailable(device, pm::kFloat64)) continue;
             const auto image = pm::from_blob(pixels, {3, 3}, options).to(device);
             const auto points = pm::from_blob(frame, {1, 3}, options).to(device);
+            const auto chain = pm::symmetric_filter2d_chain(image.transpose(0, 1), {{0.5, 0.25}, {1.0}});
+            ASSERT_EQ(chain.size(), 2u);
+            const auto blurred = chain.back().cpu();
+            for (int i = 0; i < 9; ++i)
+                EXPECT_EQ(blurred.data_ptr<double>()[i], 0.25 + 0.75 * (i % 3));
             const auto filtered = pm::symmetric_filter2d(image, {1});
             const auto hist = pm::gradient_histogram36(filtered, points, 1, 0).cpu();
             for (int i = 0; i < 36; ++i)

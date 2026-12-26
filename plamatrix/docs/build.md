@@ -565,13 +565,25 @@ cmake --build build --target plamatrix_tensor_linalg_benchmark
 [双向最近邻](examples/tensor-distance.cpp)，接口契约见 [TensorStream](api/tensor-distance.md)。
 
 ```powershell
-./plamatrix/build-cuda/test/plamatrix_tensor_tests --gtest_filter="*Distance*:*TensorBatch*:*TensorRange*"
+./plamatrix/build-cuda/test/plamatrix_tensor_tests --gtest_filter="*Distance*:*Hamming64*:*TensorBatch*:*TensorRange*"
 ./plamatch/build/tensor/plamatch_matching_benchmark hct-gpu 7 plamatch/build/tensor/hct.csv
 ./plamatch/build/tensor/plamatch_matching_benchmark sift-gpu 7 plamatch/build/tensor/sift.csv
 ```
 
+`*Hamming64*` 覆盖标量逐位对照、非对齐视图、跨分块并列、双向结果和多流任务生命周期。
 后两条命令要求包含对应基准模式的 PlaMatch。每组图像的第 0 次为预热，
 其余 7 次为匹配计时，特征提取在计时区间外。输出文件包含最后一轮的匹配行，可用于逐行比较。
+
+### 验证 HCT 高斯层、响应和匹配
+
+从包含 `plamatrix` 的父目录运行以下测试。CPU 构建可替换构建目录运行相同命令，CUDA 专项测试按设备可用性跳过。峰值显存检查单独启动进程，以免之前的分配影响峰值。
+
+```powershell
+./plamatrix/build-cuda/test/plamatrix_tensor_tests.exe --gtest_filter="ImageFilters.*:ImageDescriptors.*:HctExtrema.*:HctMatching.*"
+./plamatrix/build-cuda/test/plamatrix_tensor_tests.exe --gtest_filter="HctExtrema.FusedFlatImageAvoidsResponseVolume"
+```
+
+滤波测试对比中间层像素和边界。响应测试核对精定位结果的每一列及行序。匹配测试覆盖严格比值阈值、目标冲突、多方向并列、跨排序分块和邻域上中位数。新装包后需重新编译依赖这些可选头文件的下游库。
 
 ### 验证 GPU 影像交接
 
@@ -601,3 +613,7 @@ ctest --test-dir placv/tmp/tasks/tensor/interop -V
 运行 `plamatrix_tensor_tests --gtest_filter=ImageDescriptors.*` 可验证多层响应的边界、增益和 MLDB 位序。设备代码与图像滤波共用关闭乘加融合的编译设置。
 
 运行 `plamatrix_tensor_tests --gtest_filter=ImageKeypoints.*` 可验证环形方向峰和三维二次曲面的极值精定位。CUDA 实现单独关闭乘加融合，保留与分步 Tensor 计算一致的舍入顺序。
+
+运行 `plamatrix_tensor_tests --gtest_filter="HctExtrema.*:HctSpatial.*:HctPyramid.*:*NativeFillTransfer*"` 可验证极值压缩、网格配额、跨层计算及同类型传输。CPU-only 构建可使用相同命令，依赖 CUDA 的用例会跳过。新增接口随现有 Tensor 头文件安装，无需额外的 CMake 开关。使用方法见 [图像算子示例](examples/image-filters.cpp)。
+
+运行 `plamatrix_tensor_tests --gtest_filter="NearestXY.*"` 可对照标量排序检查二维坐标近邻的距离、索引、并列顺序、非连续输入和参数校验。

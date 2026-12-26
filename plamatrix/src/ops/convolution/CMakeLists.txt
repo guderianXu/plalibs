@@ -2,6 +2,7 @@ target_sources(plamatrix PRIVATE
     convolution.cpp
     image_filters.cpp
     image_descriptors.cpp
+    hct_pyramid.cpp
     dispatch.cpp
     cpu/convolution.cpp
     cpu/direct.cpp)
