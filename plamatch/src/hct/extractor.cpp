@@ -1,12 +1,14 @@
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstring>
-#include <map>
 
 #include "internal.h"
+#include "guided_internal.h"
 #include "selector.h"
 #include "../compute/tensor_timing.h"
+#include "../parallel_rows.h"
 #if defined(PLAMATCH_HAS_PLAMATRIX)
 #include "../compute/tensor_features.h"
 #endif
@@ -61,58 +63,93 @@ namespace plamatch
 
     namespace
     {
-        std::vector<hct_detail::Octave> buildPyramid(const GrayImage& image, const HctOptions& options,
-                                                    std::vector<hct_detail::Candidate>& candidates)
+        template<class F>
+        void forEachFeature(std::size_t count, const ExecutionOptions& execution, const F& compute)
         {
-            using namespace hct_detail;
-            using tensor_detail::Stage;
-            tensor_detail::StageTimer timer(Stage::Pyramid);
-            GrayImage base =
-                options.downscale == 0 ? detail::upsampleHighest(image) : detail::decimate(image, options.downscale);
-            const float inherited_sigma = options.downscale == 0 ? 1.0F : 0.5F;
-            std::vector<float> scratch;
-            base = detail::gaussianBlur(
-                base, std::sqrt(double(kSigma0) * kSigma0 - inherited_sigma * inherited_sigma), options.execution, &scratch);
-            std::array<float, kGaussianLevels> sigmas{};
-            sigmas[0] = kSigma0;
-            for (int level = 1; level < kGaussianLevels; ++level)
+            const auto run = [&](std::size_t begin, std::size_t end)
             {
-                sigmas[level] = sigmas[level - 1] * kScaleStep;
-            }
-            std::vector<Octave> pyramid;
-            for (int index = 0; index < kOctaves && base.width >= 32 && base.height >= 32; ++index)
+                for (auto i = begin; i < end; ++i)
+                {
+                    detail::checkCancelled(execution);
+                    compute(i);
+                }
+            };
+            const auto workers = std::min<std::size_t>({32, std::thread::hardware_concurrency(), count / 16});
+            if (workers < 2) return run(0, count);
+
+            // Adjacent detectors often have similar scales and window costs. A
+            // shared queue balances large windows without changing output order.
+            const auto batch = std::clamp<std::size_t>(count / (16 * workers), 4, 64);
+            std::atomic<std::size_t> next{0};
+            detail::parallelRows(workers, workers, [&](std::size_t, std::size_t, std::size_t)
             {
-                detail::checkCancelled(options.execution);
-                Octave octave;
-                octave.gaussian[0] = std::move(base);
-                for (int level = 1; level < kGaussianLevels; ++level)
+                for (;;)
                 {
-                    const float sigma = sigmas[level], previous = sigmas[level - 1];
-                    octave.gaussian[level] = detail::gaussianBlur(
-                        octave.gaussian[level - 1], std::sqrt(sigma * sigma - previous * previous), options.execution, &scratch);
+                    const auto begin = next.fetch_add(batch, std::memory_order_relaxed);
+                    if (begin >= count) break;
+                    run(begin, std::min(begin + batch, count));
                 }
-                timer.next(Stage::Laplacian);
-                for (int level = 0; level < kGaussianLevels; ++level)
-                {
-                    octave.log[level] = laplacian_response(octave.gaussian[level], sigmas[level], options.execution);
-                }
-                timer.next(Stage::Seeds);
-                detect_candidates(octave, index, options, candidates);
-                timer.next(Stage::Pyramid);
-                // Later stages sample only the three interior Gaussian levels.
-                octave.log = {};
-                octave.gaussian.front() = {};
-                octave.gaussian.back() = {};
-                const auto& next = octave.gaussian[kIntervals];
-                if (index + 1 < kOctaves && next.width >= 63 && next.height >= 63)
-                    base = detail::decimate(next, 2);
-                else
-                    base = {};
-                pyramid.push_back(std::move(octave));
-            }
-            return pyramid;
+            });
+        }
+
+        std::array<float, 4> candidateGeometry(const hct_detail::Candidate& point, float source_scale)
+        {
+            const float factor = std::ldexp(source_scale, point.octave);
+            return {(point.x - 0.5F) * factor + 0.5F, (point.y - 0.5F) * factor + 0.5F,
+                    point.scale * factor, point.response};
         }
     } // namespace
+
+    std::vector<hct_detail::Row> hct_detail::assignOrientations(std::span<const Octave> pyramid,
+                                                                std::span<const Candidate> candidates,
+                                                                float source_scale, const ExecutionOptions& execution)
+    {
+        detail::checkCancelled(execution);
+        // Each detector owns a bounded list. Expand in detector and bin order only
+        // after all writers have finished, including detectors with no peaks.
+        std::vector<OrientationPeaks> peaks(candidates.size());
+        forEachFeature(candidates.size(), execution, [&](std::size_t i)
+        {
+            const auto& p = candidates[i];
+            peaks[i] = orientation_peaks(pyramid[p.octave].gaussian[p.level], p.x, p.y, p.scale);
+        });
+        std::size_t count = 0;
+        for (const auto& item : peaks) count += item.count;
+        std::vector<Row> rows;
+        rows.reserve(count);
+        for (std::size_t i = 0; i < candidates.size(); ++i)
+        {
+            detail::checkCancelled(execution);
+            const auto& p = candidates[i];
+            const auto geometry = candidateGeometry(p, source_scale);
+            for (float angle : peaks[i])
+                rows.push_back({geometry[0], geometry[1], geometry[2], p.response, angle, p.octave, p.level,
+                                p.laplacian_sign, i});
+        }
+        return rows;
+    }
+
+    void hct_detail::describeRows(std::span<const Octave> pyramid, std::span<const Candidate> candidates,
+                                  std::span<const Row> rows, HctFeatures& result, const ExecutionOptions& execution)
+    {
+        detail::checkCancelled(execution);
+        result.keypoints.resize(rows.size());
+        result.descriptors.resize(rows.size());
+        forEachFeature(rows.size(), execution, [&](std::size_t i)
+        {
+            const auto& row = rows[i];
+            // All variants share a polarity. Look back at most nine rows in the
+            // immutable selection, even when the group straddles two workers.
+            auto first = i;
+            while (first && rows[first - 1].detector_id == row.detector_id) --first;
+            result.keypoints[i] = {row.x - 0.5, row.y - 0.5, row.scale, row.orientation, row.response,
+                                   row.detector_id, first, row.laplacian_sign};
+            // Use octave coordinates without a round trip through image space.
+            const auto& p = candidates[row.detector_id];
+            result.descriptors[i] = make_mldb_descriptor(pyramid[p.octave].gaussian[p.level],
+                                                         p.x, p.y, p.scale, -row.orientation);
+        });
+    }
 
     void hct_detail::validateExtraction(std::size_t width, std::size_t height, const HctOptions& options)
     {
@@ -127,20 +164,67 @@ namespace plamatch
         }
     }
 
+    GuidedHctIndex hct_detail::extractLevels(const GrayImage& image, const GuidedHctOptions& options)
+    {
+        HctOptions settings;
+        settings.execution.cancellation = options.cancellation;
+        detail::checkCancelled(settings.execution);
+        if (!options.seedLimit || !options.detailLimit || options.seedLimit > 10'000'000 ||
+            options.detailLimit > 10'000'000)
+            throw std::invalid_argument("guided HCT requires bounded, positive seed and detail quotas");
+        settings.downscale = options.downscale;
+        image.validate();
+        validateExtraction(image.width, image.height, settings);
+        std::vector<Candidate> candidates;
+        const auto pyramid = buildPyramid(image, settings, candidates);
+        const float scale = settings.downscale == 0 ? 0.5F : static_cast<float>(settings.downscale);
+        candidates = spatial_select_exact(candidates, options.detailLimit, options.seedLimit,
+            image.width, image.height, [scale](const Candidate& p) { return candidateGeometry(p, scale); });
+        auto rows = assignOrientations(pyramid, candidates, scale, settings.execution);
+        const auto xy = [](const Row& r) { return std::array<float, 4>{r.x, r.y, r.scale, r.response}; };
+        rows = spatial_select_exact(rows, options.detailLimit, options.seedLimit, image.width, image.height, xy);
+        std::stable_partition(rows.begin(), rows.end(), [](const Row& r) { return r.laplacian_sign < 0; });
+        const auto level = [&](std::size_t response, std::size_t size)
+        {
+            const auto selected = spatial_select_exact(rows, response, size, image.width, image.height, xy, true);
+            HctFeatures out{image.width, image.height, {}, {}};
+            describeRows(pyramid, candidates, selected, out, settings.execution);
+            return out;
+        };
+        auto seeds = level(0, options.seedLimit);
+        auto expanded = level(options.detailLimit, 0);
+        for (std::size_t i = 0; i < expanded.keypoints.size(); ++i)
+            expanded.keypoints[i].sourceId = i;
+        expanded.validate();
+        return {HctIndex(std::move(seeds)), std::move(expanded)};
+    }
+
     HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* valid_mask)
     {
         detail::checkCancelled(options.execution);
-        image.validate();
+        tensor_detail::StageTimer checks(tensor_detail::Stage::InputCheck);
+        // Check both buffers before wrapping them. Tensor extraction checks pixel
+        // values on the chosen device before it starts the pyramid.
+        const auto validate_input = [&](const GrayImage& input)
+        {
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+            if (options.execution.execution != Execution::Cpu)
+                return detail::validateGrayLayout(input);
+#endif
+            input.validate();
+        };
+        validate_input(image);
         hct_detail::validateExtraction(image.width, image.height, options);
         if (valid_mask)
         {
-            valid_mask->validate();
+            validate_input(*valid_mask);
             if (valid_mask->width != image.width || valid_mask->height != image.height)
             {
                 throw std::invalid_argument("HCT mask dimensions differ from image");
             }
         }
         using namespace hct_detail;
+        checks.next(tensor_detail::Stage::Count);
         if (options.execution.execution != Execution::Cpu)
         {
 #if defined(PLAMATCH_HAS_PLAMATRIX)
@@ -155,13 +239,7 @@ namespace plamatch
         tensor_detail::StageTimer timer(Stage::Selection);
         const float source_scale = options.downscale == 0 ? 0.5F : static_cast<float>(options.downscale);
         const auto candidate_geometry = [source_scale](const Candidate& point)
-        {
-            const float factor = std::ldexp(source_scale, point.octave);
-            return std::array<float, 4>{(point.x - 0.5F) * factor + 0.5F,
-                                        (point.y - 0.5F) * factor + 0.5F,
-                                        point.scale * factor,
-                                        point.response};
-        };
+        { return candidateGeometry(point, source_scale); };
         const auto limit = options.maxKeypoints == 0 ? std::numeric_limits<std::size_t>::max() : options.maxKeypoints;
         if (valid_mask)
         {
@@ -173,28 +251,7 @@ namespace plamatch
         }
         candidates = spatial_select_exact(candidates, limit, 0, image.width, image.height, candidate_geometry);
         timer.next(Stage::Orient);
-        std::vector<Row> rows;
-        for (std::size_t i = 0; i < candidates.size(); ++i)
-        {
-            detail::checkCancelled(options.execution);
-            const auto& candidate = candidates[i];
-            const auto geometry = candidate_geometry(candidate);
-            const auto& level = pyramid[candidate.octave].gaussian[candidate.level];
-            for (const float angle : orientation_peaks(level, candidate.x, candidate.y, candidate.scale))
-            {
-                Row row;
-                row.x = geometry[0];
-                row.y = geometry[1];
-                row.scale = geometry[2];
-                row.response = candidate.response;
-                row.orientation = angle;
-                row.octave = candidate.octave;
-                row.level = candidate.level;
-                row.laplacian_sign = candidate.laplacian_sign;
-                row.detector_id = i;
-                rows.push_back(row);
-            }
-        }
+        auto rows = assignOrientations(pyramid, candidates, source_scale, options.execution);
         timer.next(Stage::Selection);
         const auto geometry = [](const Row& row)
         { return std::array<float, 4>{row.x, row.y, row.scale, row.response}; };
@@ -202,27 +259,7 @@ namespace plamatch
         std::stable_partition(rows.begin(), rows.end(), [](const Row& row) { return row.laplacian_sign < 0; });
         timer.next(Stage::Describe);
         HctFeatures result{image.width, image.height, {}, {}};
-        result.keypoints.reserve(rows.size());
-        result.descriptors.reserve(rows.size());
-        std::map<std::size_t, std::size_t> canonical;
-        for (const auto& row : rows)
-        {
-            const auto [entry, inserted] = canonical.emplace(row.detector_id, result.keypoints.size());
-            result.keypoints.push_back({row.x - 0.5,
-                                        row.y - 0.5,
-                                        row.scale,
-                                        row.orientation,
-                                        row.response,
-                                        row.detector_id,
-                                        entry->second,
-                                        row.laplacian_sign});
-            detail::checkCancelled(options.execution);
-            // Preserve the original octave coordinates without a round trip through image space.
-            const auto& point = candidates[row.detector_id];
-            const auto& level = pyramid[point.octave].gaussian[point.level];
-            result.descriptors.push_back(
-                make_mldb_descriptor(level, point.x, point.y, point.scale, -row.orientation));
-        }
+        describeRows(pyramid, candidates, rows, result, options.execution);
         result.validate();
         return result;
     }

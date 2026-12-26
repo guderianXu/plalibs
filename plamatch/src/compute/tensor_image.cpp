@@ -6,19 +6,19 @@
 
 namespace plamatch
 {
+    void tensor_detail::checkPixels(const pm::Tensor& input)
+    {
+#if defined(PLAMATRIX_TENSOR_RANGE_API)
+        const bool valid = pm::all_in_range(input, 0, 1);
+#else
+        const bool valid = input.ge(0).logical_and(input.le(1)).sum().item<pm::Index>() == input.numel();
+#endif
+        if (!valid) throw std::invalid_argument("grayscale values must be finite and in [0,1]");
+    }
+
     namespace
     {
         namespace pm = plamatrix;
-
-        void checkPixels(const pm::Tensor& input)
-        {
-#if defined(PLAMATRIX_TENSOR_RANGE_API)
-            const bool valid = pm::all_in_range(input, 0, 1);
-#else
-            const bool valid = input.ge(0).logical_and(input.le(1)).sum().item<pm::Index>() == input.numel();
-#endif
-            if (!valid) throw std::invalid_argument("grayscale values must be finite and in [0,1]");
-        }
 
         template <typename Options, typename Validate, typename Extract>
         auto extract(const pm::Tensor& image, const Options& options, const pm::Tensor* mask,
@@ -40,8 +40,8 @@ namespace plamatch
             for (const auto type : {pm::kInt64, pm::kUInt8, pm::kBool})
                 if (!pm::isAvailable(image.device(), type))
                     throw std::runtime_error("Tensor image device lacks required index/byte/bool support");
-            checkPixels(image);
-            if (mask) checkPixels(*mask);
+            tensor_detail::checkPixels(image);
+            if (mask) tensor_detail::checkPixels(*mask);
             detail::checkCancelled(execution);
             return run(image.contiguous(), options, mask ? mask->contiguous() : pm::Tensor{});
         }

@@ -6,6 +6,7 @@ include(CMakePackageConfigHelpers)
 find_package(Threads REQUIRED)
 option(PLAMATCH_BUILD_TESTS "Build correctness and codec differential tests" ON)
 option(PLAMATCH_BUILD_TOOLS "Build the standalone matching CLI" ON)
+option(PLAMATCH_ENABLE_X86_SIMD "Enable runtime-dispatched x86-64 CPU kernels" ON)
 option(PLAMATCH_BUILD_BENCHMARKS "Build reproducible extraction/matching benchmarks" OFF)
 option(PLAMATCH_WITH_PLAMATRIX "Use public PlaMatrix Tensor APIs for HCT/SIFT scale space, detection and matching" OFF)
 option(PLAMATCH_TEST_REQUIRE_GPU "Fail Tensor tests if PlaMatrix cannot select a GPU" OFF)
@@ -21,13 +22,16 @@ add_library(plamatch
     src/codecs/jpeg.cpp src/codecs/jpeg_entropy.cpp src/codecs/jpeg_idct.cpp
     src/codecs/samples.cpp src/codecs/pnm.cpp src/codecs/bmp.cpp
     src/codecs/tiff.cpp src/codecs/tiff_directory.cpp src/codecs/tiff_compression.cpp
-    src/hct/detector.cpp src/hct/descriptor.cpp src/hct/extractor.cpp
-    src/hct/index.cpp src/hct/matcher.cpp src/hct/local_filter.cpp
+    src/hct/detector.cpp src/hct/descriptor.cpp src/hct/extractor.cpp src/hct/pyramid.cpp
+    src/hct/index.cpp src/hct/matcher.cpp src/hct/local_filter.cpp src/hct/guided.cpp
     src/sift/detector.cpp src/sift/descriptor.cpp src/sift/extractor.cpp src/sift/matcher.cpp
     src/sift/search.cpp)
 add_library(PlaMatch::plamatch ALIAS plamatch)
 target_link_libraries(plamatch PRIVATE Threads::Threads)
 target_compile_features(plamatch PUBLIC cxx_std_20)
+if(NOT PLAMATCH_ENABLE_X86_SIMD)
+    target_compile_definitions(plamatch PRIVATE PLAMATCH_DISABLE_X86_SIMD=1)
+endif()
 target_include_directories(plamatch PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -76,6 +80,8 @@ if(PLAMATCH_BUILD_BENCHMARKS)
     add_executable(plamatch_matching_benchmark benchmarks/matching.cpp)
     target_link_libraries(plamatch_matching_benchmark PRIVATE PlaMatch::plamatch)
     if(PLAMATCH_WITH_PLAMATRIX)
+        target_link_libraries(plamatch_hct_profile PRIVATE plamatrix::plamatrix)
+        target_compile_definitions(plamatch_hct_profile PRIVATE PLAMATCH_BENCHMARK_TENSOR=1)
         target_link_libraries(plamatch_matching_benchmark PRIVATE plamatrix::plamatrix)
         target_compile_definitions(plamatch_matching_benchmark PRIVATE PLAMATCH_BENCHMARK_TENSOR=1)
         add_executable(plamatch_scale_benchmark benchmarks/scaled_images.cpp)
@@ -107,6 +113,18 @@ if(PLAMATCH_BUILD_TESTS)
         target_compile_definitions(plamatch_tests PRIVATE PLAMATCH_TEST_PLAMATRIX=1)
     endif()
     add_test(NAME PlaMatchAlgorithms COMMAND plamatch_tests)
+    add_executable(plamatch_hct_parallel_tests tests/test_hct_parallel.cpp)
+    target_link_libraries(plamatch_hct_parallel_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchHctParallel COMMAND plamatch_hct_parallel_tests)
+    add_executable(plamatch_cpu_pyramid_forest_tests tests/test_cpu_pyramid_forest.cpp)
+    target_link_libraries(plamatch_cpu_pyramid_forest_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchCpuPyramidForest COMMAND plamatch_cpu_pyramid_forest_tests)
+    add_executable(plamatch_hct_scale_space_tests tests/test_hct_scale_space.cpp)
+    target_link_libraries(plamatch_hct_scale_space_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchHctScaleSpace COMMAND plamatch_hct_scale_space_tests)
+    add_executable(plamatch_guided_tests tests/test_guided_hct.cpp)
+    target_link_libraries(plamatch_guided_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchGuidedHct COMMAND plamatch_guided_tests)
     add_executable(plamatch_geometry_tests tests/test_geometry.cpp)
     target_link_libraries(plamatch_geometry_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchGeometry COMMAND plamatch_geometry_tests)

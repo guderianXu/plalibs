@@ -32,6 +32,8 @@ namespace plamatch::tensor_detail
     struct MatchInput
     {
         pm::Tensor descriptor, xy, detector, source, polarity;
+        // A nonnegative split replaces the polarity tensor for ordered HCT rows [-1..., +1...].
+        pm::Index polaritySplit = -1;
     };
     MatchInput uploadMatch(const HctFeatures& features, pm::Device device);
     MatchInput uploadMatch(const SiftFeatures& features, pm::Device device);
@@ -69,6 +71,11 @@ namespace plamatch::tensor_detail
     pm::Tensor seedSift(const pm::Tensor& volume, int intervals, double threshold);
     pm::Tensor seedHct(const pm::Tensor& volume, const ExecutionOptions& execution);
     pm::Tensor refineHct(const pm::Tensor& volume, const pm::Tensor& seeds, int octave);
+#if __has_include(<plamatrix/tensor/ops/hct_pyramid.h>) && __has_include(<plamatrix/tensor/ops/image_keypoints.h>) && \
+    __has_include(<plamatrix/tensor/ops/image_filters.h>)
+    DeviceFeatures orientHctPyramid(const std::vector<pm::Tensor>& planes, const DeviceFeatures& candidates,
+                                    const ExecutionOptions& execution);
+#endif
     pm::Tensor refineSift(const pm::Tensor& volume, const pm::Tensor& seeds, int octave, const SiftOptions& options);
     DeviceFeatures orient(const pm::Tensor& image,
                           const DeviceFeatures& candidates,

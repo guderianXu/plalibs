@@ -7,6 +7,7 @@
 #include "codecs/decoder.h"
 #include "codecs/samples.h"
 #include "common.h"
+#include "image_ops.h"
 #include "plamatch/image.h"
 
 namespace plamatch
@@ -19,13 +20,18 @@ namespace plamatch
         }
     }
 
-    void GrayImage::validate() const
+    void detail::validateGrayLayout(const GrayImage& image)
     {
-        if (width == 0 || height == 0 || width > 100000 || height > 100000 ||
-            gray.size() != detail::checkedProduct(width, height))
+        if (image.width == 0 || image.height == 0 || image.width > 100000 || image.height > 100000 ||
+            image.gray.size() != checkedProduct(image.width, image.height))
         {
             throw std::invalid_argument("invalid grayscale image dimensions or storage");
         }
+    }
+
+    void GrayImage::validate() const
+    {
+        detail::validateGrayLayout(*this);
         if (std::any_of(
                 gray.begin(), gray.end(), [](float value) { return !std::isfinite(value) || value < 0 || value > 1; }))
         {

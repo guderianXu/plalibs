@@ -51,35 +51,54 @@ namespace plamatch::tensor_detail
                         const ExecutionOptions& execution)
     {
         detail::checkCancelled(execution);
-        auto geometry = features.points.clone();
-        const auto factor = sourceFactor(geometry, source_scale);
-        const auto half = hct ? 0.5 : 0.0;
-        geometry.select(1, X).copy_((column(features.points, X) - half) * factor);
-        geometry.select(1, Y).copy_((column(features.points, Y) - half) * factor);
-        geometry.select(1, Scale).copy_(column(features.points, Scale) * factor);
-        const auto sources = transfer(canonicalSources(features.detector, execution), pm::Device(pm::kCPU));
-        const auto points = transfer(geometry, pm::Device(pm::kCPU)),
+        auto geometry = features.points;
+        if (!hct)
+        {
+            geometry = features.points.clone();
+            const auto factor = sourceFactor(geometry, source_scale);
+            geometry.select(1, X).copy_(column(features.points, X) * factor);
+            geometry.select(1, Y).copy_(column(features.points, Y) * factor);
+            geometry.select(1, Scale).copy_(column(features.points, Scale) * factor);
+        }
+        // HCT emits detector/bin order, keeps a subsequence and stably partitions by
+        // polarity. All orientations of a detector therefore form one contiguous run.
+        const auto sources = hct ? pm::Tensor{} : transfer(canonicalSources(features.detector, execution), pm::kCPU);
+        const auto points = transfer(geometry.contiguous(), pm::Device(pm::kCPU)),
                    identities = transfer(features.detector, pm::Device(pm::kCPU)),
                    descriptors = transfer(features.descriptor, pm::Device(pm::kCPU));
         const auto* p = points.data_ptr<float>();
         const auto* ids = identities.data_ptr<pm::Index>();
-        const auto* canonical = sources.data_ptr<pm::Index>();
+        const auto* canonical = hct ? nullptr : sources.data_ptr<pm::Index>();
+        const auto* bytes = hct ? descriptors.data_ptr<std::uint8_t>() : nullptr;
         keypoints.reserve(static_cast<std::size_t>(points.size(0)));
+        if (hct) hct->reserve(static_cast<std::size_t>(points.size(0)));
+        pm::Index first = 0;
         for (pm::Index i = 0; i < points.size(0); ++i)
         {
-            keypoints.push_back({p[i * Columns + X],
-                                 p[i * Columns + Y],
-                                 p[i * Columns + Scale],
-                                 p[i * Columns + Angle],
-                                 p[i * Columns + Response],
-                                 static_cast<std::size_t>(ids[i]),
-                                 static_cast<std::size_t>(canonical[i]),
-                                 static_cast<int>(p[i * Columns + Polarity])});
+            const auto* row = p + i * Columns;
+            float x = row[X], y = row[Y], scale = row[Scale];
             if (hct)
             {
-                BinaryDescriptor descriptor{};
-                std::memcpy(descriptor.data(), descriptors.data_ptr<std::uint8_t>() + i * 64, 64);
-                hct->push_back(descriptor);
+                // Convert while assembling public rows, retaining Float32 arithmetic
+                // before the values are promoted to the Keypoint double fields.
+                if (i && ids[i] != ids[i - 1]) first = i;
+                const float factor = std::ldexp(source_scale, static_cast<int>(row[Octave]));
+                x = (x - 0.5f) * factor;
+                y = (y - 0.5f) * factor;
+                scale *= factor;
+            }
+            keypoints.push_back({x,
+                                 y,
+                                 scale,
+                                 row[Angle],
+                                 row[Response],
+                                 static_cast<std::size_t>(ids[i]),
+                                 static_cast<std::size_t>(hct ? first : canonical[i]),
+                                 static_cast<int>(row[Polarity])});
+            if (hct)
+            {
+                auto& descriptor = hct->emplace_back();
+                std::memcpy(descriptor.data(), bytes + i * 64, 64);
             }
             else
             {

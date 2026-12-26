@@ -59,7 +59,8 @@ plamatch/
 │   │   └── tiff_compression.cpp # LZW、PackBits、Deflate、水平 predictor
 │   ├── hct/
 │   │   ├── internal.h      # 私有候选/八度类型
-│   │   ├── detector.cpp    # LoG 和尺度极值定位
+│   │   ├── pyramid.cpp     # CPU 高斯金字塔、分带计算与跨八度临时缓冲复用
+│   │   ├── detector.cpp    # CPU Laplacian 响应、尺度极值筛选和精定位
 │   │   ├── descriptor.cpp  # 方向与 MLDB
 │   │   ├── selector.h      # 空间配额与排名
 │   │   ├── extractor.cpp   # HCT 提取流水线及公开边界
@@ -89,7 +90,7 @@ plamatch/
 │   ├── hct_extraction.cpp  # HCT 提取耗时、检测点与方向行、已知平移和噪声对照
 │   ├── hct_profile.cpp     # HCT 六阶段计时、独立总耗时与逐次输出校验
 │   ├── scale_fixture.h     # 多分辨率基准共用的场景生成器和特征校验
-│   ├── scaled_images.cpp   # 1024/2048/4096、原尺寸实图、传输与热吞吐基准
+│   ├── scaled_images.cpp   # 合成图、原尺寸实图与传输计时，CPU HCT 合成图支持到 8192
 │   ├── run_scale_benchmarks.py # 串行编排、ABBA 对照、独立 Nsight/显存采样
 │   ├── analyze_scale_benchmarks.py # 输出校验、延迟/吞吐、CUDA 分配峰值和传输统计
 │   ├── synthetic_image.h   # 基准与重复性诊断共享的固定种子影像
@@ -100,6 +101,7 @@ plamatch/
 │   └── tensor_histogram.cpp # 长行 scatter/连续分块/顺序归约与独立浮点真值
 ├── tests/
 │   ├── test_algorithms.cpp  # 数学边界、变换、掩膜、错误与取消
+│   ├── test_hct_scale_space.cpp # 高斯层逐像素对照、分带接缝与极值并列规则
 │   ├── test_geometry.cpp    # 带噪声和离群点的模型验证、退化与取消
 │   ├── test_tensor_pipeline.cpp # 扫描真值、CPU 几何/方向对照、设备流水线
 │   ├── test_tensor_stages.cpp # 固定几何描述子、解析精化及视图边界
@@ -146,7 +148,7 @@ PlaMatrix 路径按极性分组穷举。公开 64 字节描述子按相邻字节
 
 局部过滤默认开启，比较两侧空间邻居身份；不超过 7 对时没有足够支持，返回空集。MatchOptions.localConsistency 只用于 HCT。它不等价于 F/E/H 几何内点。
 
-当前没有旧 coarse/guided 流，也不承诺与原目标产品、旧 RNG 或旧建树 tie 行为逐位一致。迁移源码来源见 [算法审阅](ALGORITHM_REVIEW.md)。
+引导 HCT 的 CPU 接口为 `guided_hct.h`。每个场景由 `GuidedHctBuilder` 按图像顺序建立两层特征。种子按尺度配额选择，细节按响应配额选择，共享金字塔。构建种子索引时显式维护批次内的随机序列和相等距离的访问顺序。查询使用普通 `matchHct`，至少 10 对种子通过筛选后，由占用网格预测双向位置，缺乏邻域支持时尝试单应变换。扩展查询在目标同极性的 3×3 网格中搜索，至少访问 256 个描述子，执行严格最近邻比值检验。结果按方向行对去重，可继续执行局部一致性过滤。不同方向的相同像素保留各自行号。该路径不执行像对预选。迁移来源见 [算法审阅](ALGORITHM_REVIEW.md)。
 
 HCT 在 CUDA 上每批处理最多 1024 个方向候选，且每批采样位置总数不超过 1048576。圆形支持域与中心边界检查共同保证梯度采样有效。MLDB 每批最多处理 1024 行，保持原有单元格求和顺序。增大批次减少了 Tensor 操作的调用次数，同时增加了单批临时存储。其他后端仍使用原有批次上限。
 

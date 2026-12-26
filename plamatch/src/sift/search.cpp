@@ -1,10 +1,9 @@
 #include <algorithm>
-#include <future>
 #include <numeric>
 #include <queue>
-#include <thread>
 
 #include "../common.h"
+#include "../parallel_rows.h"
 #include "matching.h"
 
 namespace plamatch::sift_detail
@@ -24,36 +23,17 @@ namespace plamatch::sift_detail
             return result;
         }
 
-        // Contiguous, ordered partitions keep the exact reverse reduction stable on ties.
-        std::size_t workers(std::size_t rows, std::size_t checks)
-        {
-            const auto grain = std::max<std::size_t>(16, 65536 / std::max<std::size_t>(checks, 1));
-            return std::max<std::size_t>(1, std::min<std::size_t>({8, std::thread::hardware_concurrency(),
-                                                                  rows / grain}));
-        }
-
-        template<class F>
-        void parallelRows(std::size_t rows, std::size_t count, const F& run)
-        {
-            std::vector<std::future<void>> tasks;
-            for (std::size_t w = 1; w < count; ++w)
-                tasks.push_back(std::async(std::launch::async, run, w, rows * w / count, rows * (w + 1) / count));
-            run(0, 0, rows / count);
-            for (auto& task : tasks)
-                task.get();
-        }
-
         void exact(Rows a, Rows b, std::vector<Nearest>& forward, std::vector<Nearest>& reverse,
                    const ExecutionOptions& execution)
         {
-            auto count = workers(a.size(), b.size());
+            auto count = detail::searchWorkers(a.size(), b.size());
             // Cap extra reverse buffers at 32 MiB even for very asymmetric feature sets.
             if (!reverse.empty())
                 count = std::min(count, 1 + (32 * 1024 * 1024 / sizeof(Nearest)) / b.size());
             std::vector<std::vector<Nearest>> partial(count - 1);
             for (auto& buffer : partial)
                 buffer.resize(reverse.size());
-            parallelRows(a.size(), count, [&](std::size_t w, std::size_t begin, std::size_t end)
+            detail::parallelRows(a.size(), count, [&](std::size_t w, std::size_t begin, std::size_t end)
             {
                 auto& back = w ? partial[w - 1] : reverse;
                 for (auto i = begin; i < end; ++i)
@@ -167,8 +147,8 @@ namespace plamatch::sift_detail
                 return;
             }
             const KdTree tree(data, options.execution);
-            parallelRows(queries.size(), workers(queries.size(), options.siftChecks),
-                         [&](std::size_t, std::size_t begin, std::size_t end)
+            detail::parallelRows(queries.size(), detail::searchWorkers(queries.size(), options.siftChecks),
+                                 [&](std::size_t, std::size_t begin, std::size_t end)
             {
                 for (auto i = begin; i < end; ++i)
                 {

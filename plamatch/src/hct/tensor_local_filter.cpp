@@ -2,6 +2,16 @@
 #include <bit>
 #include <cstdint>
 
+#if __has_include(<plamatrix/tensor/ops/nearest_xy.h>)
+#include <plamatrix/tensor/ops/nearest_xy.h>
+#define PLAMATCH_HAS_NEAREST_XY
+#endif
+
+#if __has_include(<plamatrix/tensor/ops/hct_matching.h>)
+#include <plamatrix/tensor/ops/hct_matching.h>
+#define PLAMATCH_HAS_HCT_MATCHING
+#endif
+
 #include "../compute/tensor_features.h"
 
 namespace plamatch::tensor_detail
@@ -54,6 +64,25 @@ namespace plamatch::tensor_detail
         {
             const auto count = xy.size(0), k = std::min<pm::Index>(10, count);
             std::vector<pm::Tensor> all_indices, all_distances;
+#ifdef PLAMATCH_HAS_NEAREST_XY
+            if (xy.is_cuda() && xy.dtype() == pm::kFloat32)
+            {
+                // Exact self-neighbors, including the point itself. Limit work between
+                // cancellation checks without splitting the candidate list for a query.
+                constexpr pm::Index comparisons = 16384 * 16384;
+                const auto batch = std::max<pm::Index>(1, comparisons / count);
+                for (pm::Index begin = 0; begin < count; begin += batch)
+                {
+                    detail::checkCancelled(execution);
+                    const auto queries = xy.narrow(0, begin, std::min(batch, count - begin));
+                    auto [values, indices] = pm::nearest_xy(queries, xy, k);
+                    if (batch >= count) return {std::move(indices), std::move(values)};
+                    all_indices.push_back(std::move(indices));
+                    all_distances.push_back(std::move(values));
+                }
+                return {pm::cat(all_indices, 0), pm::cat(all_distances, 0)};
+            }
+#endif
             for (pm::Index qb = 0; qb < count; qb += 64)
             {
                 const auto qn = std::min<pm::Index>(64, count - qb);
@@ -108,6 +137,19 @@ namespace plamatch::tensor_detail
         if (count <= 7)
             return indices(0, first_xy);
         const auto a = neighbors(first_xy, execution), b = neighbors(second_xy, execution);
+#ifdef PLAMATCH_HAS_HCT_MATCHING
+        if (first_xy.is_cuda() && first_xy.dtype() == pm::kFloat32)
+        {
+            detail::checkCancelled(execution);
+            const auto squared = [](std::size_t extent)
+            {
+                const float radius = static_cast<float>(extent) * 0.050000001F;
+                return radius * radius;
+            };
+            return compact(pm::hct_local_mask(a.distances, a.indices, b.distances, b.indices,
+                                              squared(first_extent), squared(second_extent)));
+        }
+#endif
         const auto keep_a = accepted(a, first_extent, execution), keep_b = accepted(b, second_extent, execution);
         const auto k = a.indices.size(1);
         const auto intersections = a.indices.view({count, k, 1})

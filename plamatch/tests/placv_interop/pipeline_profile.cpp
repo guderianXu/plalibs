@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -91,9 +92,13 @@ int main(int argc, char** argv)
         if (w < 128 || h < 128 || w > 8192 || h > 8192 || count < 1 || count > 1000)
             throw std::invalid_argument("Use 128..8192 pixels per axis and 1..1000 iterations");
         const bool vary = std::stoi(argv[4]) != 0, stages = std::stoi(argv[5]) != 0;
-        std::cout << "width,height,iteration,total_ms,upload_normalize_ms,filter_ms,hct_ms,sift_ms,match_ms,"
-                     "pyramid_ms,seeds_ms,refine_ms,orientation_ms,describe_ms,search_ms,local_ms,laplacian_ms,selection_ms,"
-                     "hct_matches,sift_matches,allocations,hits,peak_active_bytes,cached_bytes,reserved_bytes\n";
+        constexpr std::array stage_columns{
+            "pyramid_ms", "seeds_ms", "refine_ms", "orientation_ms", "describe_ms", "search_ms", "local_ms",
+            "laplacian_ms", "laplacian_detect_ms", "selection_ms", "export_ms", "input_check_ms", "upload_ms"};
+        static_assert(stage_columns.size() == static_cast<std::size_t>(detail::Stage::Count));
+        std::cout << "width,height,iteration,total_ms,upload_normalize_ms,filter_ms,hct_ms,sift_ms,match_ms";
+        for (const char* name : stage_columns) std::cout << ',' << name;
+        std::cout << ",hct_matches,sift_matches,allocations,hits,peak_active_bytes,cached_bytes,reserved_bytes\n";
         for (int i = 0; i < count; ++i)
             sample(w - (vary ? i % 13 : 0), h - (vary ? i % 7 : 0), i, stages);
         return 0;

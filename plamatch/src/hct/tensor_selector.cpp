@@ -1,5 +1,11 @@
 #include <algorithm>
 #include <cmath>
+#include <limits>
+
+#if __has_include(<plamatrix/tensor/ops/hct_selection.h>)
+#include <plamatrix/tensor/ops/hct_selection.h>
+#define PLAMATCH_HAS_HCT_SELECTION
+#endif
 
 #include "../compute/tensor_features.h"
 
@@ -16,6 +22,17 @@ namespace plamatch::tensor_detail
         const auto count = points.size(0);
         if (limit == 0 || static_cast<std::size_t>(count) <= limit)
             return indices(count, points);
+#ifdef PLAMATCH_HAS_HCT_SELECTION
+        if (points.is_cuda() && points.dtype() == pm::kFloat32 && count <= std::numeric_limits<int>::max())
+        {
+            detail::checkCancelled(execution);
+            auto selected = pm::hct_spatial_indices(points, static_cast<pm::Index>(limit),
+                                                     static_cast<pm::Index>(width), static_cast<pm::Index>(height),
+                                                     source_scale, oriented);
+            detail::checkCancelled(execution);
+            return selected;
+        }
+#endif
         const auto side = static_cast<pm::Index>(std::max(1.0, std::floor(std::sqrt(double(limit) * 0.125))));
         const auto factor = sourceFactor(points, source_scale);
         const auto x = (column(points, X) - 0.5) * factor + 0.5, y = (column(points, Y) - 0.5) * factor + 0.5;

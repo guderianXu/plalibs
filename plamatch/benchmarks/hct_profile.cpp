@@ -5,6 +5,10 @@
 #include <string>
 
 #include <plamatch/hct.h>
+#if defined(PLAMATCH_BENCHMARK_TENSOR) && __has_include(<plamatrix/tensor/cuda_memory.h>)
+#include <plamatrix/tensor/cuda_memory.h>
+#define PLAMATCH_PROFILE_CUDA_MEMORY
+#endif
 #include "../src/compute/tensor_timing.h"
 #include "scale_fixture.h"
 #include "synthetic_image.h"
@@ -18,17 +22,27 @@ int main(int argc, char** argv)
     try
     {
         if (argc < 3 || argc > 4)
-            throw std::invalid_argument("usage: plamatch_hct_profile cpu|gpu REPEATS [SIZE]");
+            throw std::invalid_argument("usage: plamatch_hct_profile cpu|gpu|gpu-match REPEATS [SIZE]");
         const std::string mode = argv[1];
         const int repeat = std::stoi(argv[2]);
         const int size = argc == 4 ? std::stoi(argv[3]) : 0;
-        if ((mode != "cpu" && mode != "gpu") || repeat < 1 || repeat > 100 ||
-            (argc == 4 && (size < 64 || size > 4096)))
+        const int maxSize = mode == "cpu" ? 8192 : 4096;
+        if ((mode != "cpu" && mode != "gpu" && mode != "gpu-match") || repeat < 1 || repeat > 100 ||
+            (argc == 4 && (size < 64 || size > maxSize)))
             throw std::invalid_argument("invalid mode, repeat count or size");
         HctOptions opts;
         opts.execution.execution = mode == "cpu" ? Execution::Cpu : Execution::PlaMatrixGpu;
+        MatchOptions matching;
+        if (mode == "gpu-match")
+            matching.execution = opts.execution;
+#ifdef PLAMATCH_PROFILE_CUDA_MEMORY
+        const auto device = mode == "cpu" ? plamatrix::Device(plamatrix::kCPU)
+                                          : plamatrix::defaultDevice(plamatrix::kFloat32);
+#endif
         std::cout << "mode,size,run,total_ms,gaussian_ms,log_ms,detect_ms,orient_ms,mldb_ms,selection_ms,"
-                     "points,rows,hash,shift_points,shift_rows,shift_hash,correct,matches,match_hash\n";
+                     "points,rows,hash,shift_points,shift_rows,shift_hash,correct,matches,match_hash,"
+                     "export_ms,cuda_peak_active_bytes,cuda_allocations,cuda_end_active_bytes,input_check_ms,upload_ms,"
+                     "match_ms,search_ms,local_ms,before_local,laplacian_detect_ms\n";
         for (int n : {512, 1024, 2048, 4096})
         {
             if (size) n = size;
@@ -37,14 +51,21 @@ int main(int argc, char** argv)
             for (int run = 0; run <= repeat; ++run)
             {
                 td::StageTimes times{};
-                td::synchronizeStages = mode == "gpu";
+                td::synchronizeStages = mode != "cpu";
                 td::stageTimes = &times;
                 const auto f = extractHct(image, opts);
                 td::stageTimes = nullptr;
                 td::synchronizeStages = false;
+#ifdef PLAMATCH_PROFILE_CUDA_MEMORY
+                const auto before = device.is_cuda() ? plamatrix::cudaMemoryStats(device) : plamatrix::CudaMemoryStats{};
+#endif
                 const auto start = Clock::now();
                 const auto plain = extractHct(image, opts);
                 const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+#ifdef PLAMATCH_PROFILE_CUDA_MEMORY
+                // Snapshot before extracting the second image or running either matcher.
+                const auto after = device.is_cuda() ? plamatrix::cudaMemoryStats(device) : plamatrix::CudaMemoryStats{};
+#endif
                 scale_fixture::Hash hash, check;
                 hash.features(f);
                 check.features(plain);
@@ -58,6 +79,8 @@ int main(int argc, char** argv)
                           << t(Stage::Laplacian) << ',' << t(Stage::Seeds) + t(Stage::Refine) << ','
                           << t(Stage::Orient) << ',' << t(Stage::Describe) << ',' << t(Stage::Selection)
                           << ',' << ids.size() << ',' << f.keypoints.size() << ',' << hash.value;
+                double match_ms = 0;
+                std::size_t before_local = 0;
                 if (run == repeat)
                 {
                     const auto shifted = extractHct(benchmark_detail::translated(image), opts);
@@ -65,7 +88,12 @@ int main(int argc, char** argv)
                     second.features(shifted);
                     ids.clear();
                     for (const auto& p : shifted.keypoints) ids.insert(p.detectorId);
-                    const auto result = matchHct(HctIndex(f), HctIndex(shifted));
+                    td::stageTimes = &times;
+                    const auto match_start = Clock::now();
+                    const auto result = matchHct(HctIndex(f), HctIndex(shifted), matching);
+                    match_ms = std::chrono::duration<double, std::milli>(Clock::now() - match_start).count();
+                    td::stageTimes = nullptr;
+                    before_local = result.beforeLocalFilter;
                     std::size_t correct = 0;
                     for (const auto& m : result.matches)
                     {
@@ -83,7 +111,25 @@ int main(int argc, char** argv)
                               << ',' << correct << ',' << result.matches.size() << ',' << pairs.value;
                 }
                 else std::cout << ",,,,,,";
-                std::cout << std::endl;
+                std::cout << ',' << t(Stage::Export);
+#ifdef PLAMATCH_PROFILE_CUDA_MEMORY
+                if (device.is_cuda())
+                {
+                    // A process-wide peak is attributable to one size only in single-size mode.
+                    std::cout << ',';
+                    if (size) std::cout << after.peakActiveBytes;
+                    std::cout << ',' << after.allocations - before.allocations << ',' << after.activeBytes;
+                }
+                else
+#endif
+                    std::cout << ",,,";
+                std::cout << ',' << t(Stage::InputCheck) << ',' << t(Stage::Upload);
+                if (run == repeat)
+                    std::cout << ',' << match_ms << ',' << t(Stage::Search) << ',' << t(Stage::Local)
+                              << ',' << before_local;
+                else std::cout << ",,,,";
+                std::cout << ',' << t(Stage::Laplacian) + t(Stage::Seeds) + t(Stage::Refine) +
+                                         t(Stage::LaplacianDetect) << std::endl;
             }
             if (size) break;
         }

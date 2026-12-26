@@ -5,13 +5,41 @@
 #include "internal.h"
 namespace plamatch::hct_detail
 {
+    // Equal rank does not imply equal descriptor. Use one explicit partition
+    // order on every platform when orientation is omitted from the ranking.
+    template <typename Iterator, typename Less>
+    void rankPositions(Iterator first, Iterator end, const Less& less, int budget)
+    {
+        if (end - first <= 16 || budget == 0)
+        {
+            std::stable_sort(first, end, less);
+            return;
+        }
+        const auto a = first + 1, b = first + (end - first) / 2, c = end - 1;
+        const auto pivot = less(*a, *b)
+            ? (less(*b, *c) ? b : (less(*a, *c) ? c : a))
+            : (less(*a, *c) ? a : (less(*b, *c) ? c : b));
+        std::iter_swap(first, pivot);
+        auto left = first + 1, right = end - 1;
+        for (;;)
+        {
+            while (less(*left, *first)) ++left;
+            while (less(*first, *right)) --right;
+            if (left >= right)
+                break;
+            std::iter_swap(left++, right--);
+        }
+        rankPositions(first, left, less, budget - 1);
+        rankPositions(left, end, less, budget - 1);
+    }
+
     template <typename Point, typename Geometry>
     std::vector<Point> spatial_select_exact(const std::vector<Point>& points,
                                             std::size_t response_quota,
                                             std::size_t scale_quota,
                                             std::size_t width,
                                             std::size_t height,
-                                            Geometry geometry)
+                                            Geometry geometry, bool rankByPosition = false)
     {
         const std::size_t limit = response_quota + scale_quota;
         if (limit == 0 || points.size() <= limit)
@@ -64,6 +92,14 @@ namespace plamatch::hct_detail
             // twenty orientation chunks.
             const Point& left_point = points[left.index];
             const Point& right_point = points[right.index];
+            // Guided selection ranks position records after polarity partition.
+            // Orientation variants of a detection have the same ranking key.
+            if (rankByPosition)
+            {
+                if (left_point.x != right_point.x)
+                    return left_point.x < right_point.x;
+                return left_point.y < right_point.y;
+            }
             const auto tie_less = [](const auto& a, const auto& b) -> int
             {
                 if (a < b)
@@ -104,8 +140,15 @@ namespace plamatch::hct_detail
         };
         for (std::size_t cell = 0; cell < cell_count; ++cell)
         {
-            std::sort(response_bins[cell].begin(), response_bins[cell].end(), rank_less);
-            std::sort(scale_bins[cell].begin(), scale_bins[cell].end(), rank_less);
+            const auto rank = [&](auto& bin)
+            {
+                if (rankByPosition)
+                    rankPositions(bin.begin(), bin.end(), rank_less, 64);
+                else
+                    std::sort(bin.begin(), bin.end(), rank_less);
+            };
+            if (response_quota) rank(response_bins[cell]);
+            if (scale_quota) rank(scale_bins[cell]);
         }
 
         // sub_26846F0 water-fills one common per-cell cap, then assigns the

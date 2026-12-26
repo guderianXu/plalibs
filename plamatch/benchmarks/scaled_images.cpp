@@ -116,9 +116,10 @@ int main(int argc, char** argv)
             const std::string flag = argv[i];
             if (flag == "--help")
             {
-                std::cout << "plamatch_scale_benchmark [--size 64..4096] [--repeat 0..100] "
+                std::cout << "plamatch_scale_benchmark [--size N] [--repeat 0..100] "
                              "[--algorithm hct|sift|both] [--max-keypoints 1..40000] [--execution cpu|gpu] "
                              "[--first image --second image]\n"
+                             "Sizes: 64..4096, up to 8192 with --algorithm hct --execution cpu.\n"
                              "Defaults: size=1024, repeat=2, max-keypoints=4000, execution=gpu.\n"
                              "Native-size real pairs use PlaMatch decoders. No resizing. Run 0 includes device "
                              "initialization.\n"
@@ -164,8 +165,9 @@ int main(int argc, char** argv)
             else
                 throw std::invalid_argument("Unknown argument: " + flag);
         }
-        if (size < 64 || size > 4096 || repeat < 0 || repeat > 100)
-            throw std::invalid_argument("Require size 64..4096 and repeat 0..100");
+        const int maxSize = algorithm == "hct" && execution.execution == plamatch::Execution::Cpu ? 8192 : 4096;
+        if (size < 64 || size > maxSize || repeat < 0 || repeat > 100)
+            throw std::invalid_argument("Require size 64.." + std::to_string(maxSize) + " and repeat 0..100");
         if (algorithm != "both" && algorithm != "hct" && algorithm != "sift")
             throw std::invalid_argument("Require algorithm hct, sift or both");
         if (first_path.empty() != second_path.empty())

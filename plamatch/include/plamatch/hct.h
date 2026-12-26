@@ -53,6 +53,7 @@ namespace plamatch
     private:
         struct Impl;
         std::unique_ptr<Impl> _impl;
+        friend class GuidedHctBuilder;
         friend MatchResult matchHct(const HctIndex&, const HctIndex&, const MatchOptions&);
     };
 

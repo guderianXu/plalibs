@@ -11,6 +11,11 @@
 #include <plamatch/sift.h>
 #include <plamatch/tensor.h>
 
+#if __has_include(<plamatrix/tensor/ops/hct_pyramid.h>) && __has_include(<plamatrix/tensor/cuda_memory.h>)
+#include <plamatrix/tensor/cuda_memory.h>
+#define PLAMATCH_TEST_PYRAMID_BATCH
+#endif
+
 #include "../src/compute/tensor_backend.h"
 #include "../src/compute/tensor_transfer.h"
 #include "../src/image_ops.h"
@@ -388,6 +393,88 @@ namespace
         std::cout << "Resident images, offset ROI, masks, cancellation and exact features passed\n";
     }
 
+    void hctInputChecks(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+#if defined(PLAMATRIX_TENSOR_RANGE_API)
+        if (!device.is_cuda()) return;
+        plamatch::HctOptions options;
+        options.execution = execution;
+        plamatch::GrayImage input{513, 512, std::vector<float>(513 * 512, 0.5f)};
+        auto mask = input;
+        td::TransferMetrics metrics;
+        struct Observe
+        {
+            td::TransferMetrics* previous = td::transferMetrics;
+            ~Observe() { td::transferMetrics = previous; }
+        } observe;
+        td::transferMetrics = &metrics;
+        auto reject = [&]
+        {
+            try { plamatch::extractHct(input, options, &mask); }
+            catch (const std::invalid_argument&) { return; }
+            throw std::runtime_error("HCT accepted invalid input");
+        };
+        mask.gray.pop_back();
+        reject();
+        require(!metrics.uploadBytes, "malformed mask storage must be rejected before any upload");
+        mask.gray.push_back(1);
+        input.gray[0] = -0.0f;
+        for (float bad : {-0.001f, 1.001f, std::numeric_limits<float>::infinity(),
+                          std::numeric_limits<float>::quiet_NaN()})
+        {
+            metrics = {};
+            input.gray.back() = bad;
+            reject();
+            require(metrics.uploadBytes == input.gray.size() * sizeof(float),
+                    "large CUDA image must be checked once on its destination before processing the mask");
+            metrics = {};
+            input.gray.back() = 1;
+            mask.gray.back() = bad;
+            reject();
+            require(metrics.uploadBytes == 2 * input.gray.size() * sizeof(float),
+                    "large mask should be checked using the uploaded pixels");
+            mask.gray.back() = 0;
+        }
+#endif
+    }
+
+    void hctRowOrder(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+        if (!device.is_cuda()) return;
+        const auto image = scene();
+        plamatch::HctOptions options;
+        options.execution = execution;
+        for (std::size_t limit : {0U, 1U, 32U})
+        {
+            options.maxKeypoints = limit;
+#ifdef PLAMATCH_TEST_PYRAMID_BATCH
+            const auto before = pm::cudaMemoryStats(device);
+#endif
+            const auto result = plamatch::extractHct(image, options);
+#ifdef PLAMATCH_TEST_PYRAMID_BATCH
+            const auto after = pm::cudaMemoryStats(device);
+            std::cout << "HCT allocation requests=" << after.allocations - before.allocations << '\n';
+            require(after.activeBytes == before.activeBytes, "HCT retained device tensors after export");
+            require(after.allocations - before.allocations < 256, "HCT per-layer gather/sort allocation regression");
+#endif
+            require(!limit || result.keypoints.size() <= limit, "HCT row limit exceeded");
+            std::size_t first = 0;
+            for (std::size_t i = 0; i < result.keypoints.size(); ++i)
+            {
+                const auto& p = result.keypoints[i];
+                if (i)
+                {
+                    const auto& prev = result.keypoints[i-1];
+                    require(prev.polarity < p.polarity ||
+                                (prev.polarity == p.polarity && prev.detectorId <= p.detectorId),
+                            "HCT stable polarity/detector ordering");
+                    if (prev.detectorId != p.detectorId) first = i;
+                }
+                require(p.sourceId == first, "canonical HCT row must be first surviving orientation");
+            }
+        }
+    }
+
     void pipeline(plamatch::Execution mode)
     {
         const auto image = scene();
@@ -544,6 +631,8 @@ int main(int argc, char** argv)
         matchingEdges(options.execution);
         std::cout << "Matching boundaries passed\n";
         residentInputs(device, options);
+        hctInputChecks(device, options);
+        hctRowOrder(device, options);
         pipeline(options.execution);
         if (device.is_cpu())
         {

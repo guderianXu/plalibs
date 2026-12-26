@@ -14,7 +14,7 @@ cmake --build --preset windows-plamatrix-cuda-release --parallel 8
 .\build\windows-plamatrix-cuda-release\Release\plamatch_scale_benchmark.exe --first ../../testData/rpc_stereo_pair/Images/img_01.tif --second ../../testData/rpc_stereo_pair/Images/img_02.tif --algorithm both --repeat 2 --max-keypoints 4000
 ```
 
-- `--size` 支持 64..4096，默认 1024；合成图固定种子，次图平移 +3/+2 像素。
+- `--size` 默认 1024。指定 `--algorithm hct --execution cpu` 时可测 64..8192，其余组合支持 64..4096。合成图使用固定种子，次图平移 +3/+2 像素。六档 CPU 对照见[大图测试报告](HCT_CPU_LARGE_SCALE.md)。
 - 合成图每个 Gaussian blob 只计算 8σ 范围，生成成本随像素数近似线性增长。
   它是独立的大图夹具，没有替换原小图 golden 输入。
 - 实图通过 `--first/--second` 成对指定，保持原尺寸、原像素方向，不缩放、不做几何变换。

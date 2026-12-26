@@ -1,31 +1,68 @@
 // Adapted from PlaScan PlaMatch-HCT CPU source; see docs/ALGORITHM_REVIEW.md.
 #include <algorithm>
+#include <bit>
 #include <cmath>
-#include <numeric>
-#include <stdexcept>
 
 #include "internal.h"
+#include "../cpu_features.h"
+#include "../parallel_rows.h"
 
 namespace plamatch::hct_detail
 {
-    Image laplacian_response(const Image& image, float sigma, const ExecutionOptions& execution)
+    namespace
     {
-        Image result;
-        result.width = image.width;
-        result.height = image.height;
-        result.gray.assign(image.width * image.height, 0.0F);
-        const float normalization = sigma * sigma;
-        for (std::size_t y = 1; y + 1 < image.height; ++y)
+        // A 2x2 winner and its derivative stencil need four adjacent response rows.
+        // Keep global image coordinates for subpixel refinement and border checks.
+        struct ResponseRows
         {
-            detail::checkCancelled(execution);
-            const auto* row = image.gray.data() + y * image.width;
-            const auto* above = row - image.width;
-            const auto* below = row + image.width;
-            auto* dst = result.gray.data() + y * image.width;
-            for (std::size_t x = 1; x + 1 < image.width; ++x)
-                dst[x] = (4.0F * row[x] - row[x - 1] - row[x + 1] - above[x] - below[x]) * normalization;
+            const float* rows[kGaussianLevels][4];
+            int first;
+
+            float at(int level, int x, int y) const { return rows[level][y - first][x]; }
+        };
+
+#if defined(PLAMATCH_X86_SIMD)
+        PLAMATCH_AVX512 std::size_t laplacianInterior(const float* row, std::size_t w, float gain, float* dst)
+        {
+            const auto* above = row - w;
+            const auto* below = row + w;
+            const auto mult = _mm512_set1_ps(gain);
+            const auto four = _mm512_set1_ps(4.f);
+            std::size_t x = 1;
+            for (; x + 16 < w; x += 16)
+            {
+                auto value = _mm512_mul_ps(_mm512_loadu_ps(row + x), four);
+                value = _mm512_sub_ps(value, _mm512_loadu_ps(row + x - 1));
+                value = _mm512_sub_ps(value, _mm512_loadu_ps(row + x + 1));
+                value = _mm512_sub_ps(value, _mm512_loadu_ps(above + x));
+                value = _mm512_sub_ps(value, _mm512_loadu_ps(below + x));
+                _mm512_storeu_ps(dst + x, _mm512_mul_ps(value, mult));
+            }
+            return x;
         }
-        return result;
+#endif
+
+        void laplacianRow(const Image& image, std::size_t y, float sigma, float* dst, bool vectorized)
+        {
+            const auto w = image.width;
+            if (y + 1 == image.height)
+            {
+                std::fill_n(dst, w, 0.f);
+                return;
+            }
+            const auto* row = image.gray.data() + y * w;
+            const auto* above = row - w;
+            const auto* below = row + w;
+            const float gain = sigma * sigma;
+            std::size_t x = 1;
+#if defined(PLAMATCH_X86_SIMD)
+            if (vectorized) x = laplacianInterior(row, w, gain, dst);
+#else
+            (void)vectorized;
+#endif
+            for (; x + 1 < w; ++x)
+                dst[x] = (4.0F * row[x] - row[x - 1] - row[x + 1] - above[x] - below[x]) * gain;
+        }
     }
 
     bool solve3x3(const float h[3][3], const float gradient[3], float offset[3])
@@ -53,12 +90,12 @@ namespace plamatch::hct_detail
         return true;
     }
 
-    bool refine_extremum(const Octave& octave, int level, int x, int y, Candidate& candidate)
+    static bool refine_extremum(const GaussianBand& band, const ResponseRows& responses,
+                                int level, int x, int y, Candidate& candidate)
     {
         const auto value = [&](int dl, int dx, int dy)
         {
-            return octave.log[static_cast<std::size_t>(level + dl)].at(static_cast<std::size_t>(x + dx),
-                                                                       static_cast<std::size_t>(y + dy));
+            return responses.at(level + dl, x + dx, y + dy);
         };
         const float center = value(0, 0, 0);
         const float gradient[3] = {0.5F * (value(0, 1, 0) - value(0, -1, 0)),
@@ -108,119 +145,217 @@ namespace plamatch::hct_detail
         // level sigma: border = refined_scale * 7 (0x26E4AA0).
         const float border = candidate.scale * 7.0F;
         if (border > candidate.x || border > candidate.y ||
-            candidate.x > static_cast<float>(octave.gaussian[0].width) - border ||
-            candidate.y > static_cast<float>(octave.gaussian[0].height) - border)
+            candidate.x > static_cast<float>(band.gaussian[0].width) - border ||
+            candidate.y > static_cast<float>(band.fullHeight) - border)
             return false;
         return true;
     }
 
-    void detect_candidates(const Octave& octave, int octave_index, const HctOptions& options,
-                           std::vector<Candidate>& result)
+    namespace
     {
-        const auto& execution = options.execution;
-        const int width = static_cast<int>(octave.gaussian[0].width);
-        const int height = static_cast<int>(octave.gaussian[0].height);
-        // 0x26E5470 evaluates LoG samples in 2x2x2 blocks.  The eight sample
-        // order is level, then y, then x.  The max/min index is updated only
-        // on a strict comparison, so the first sample wins an exact tie.
-        // Neighbours outside that winning sample's source block are then
-        // compared strictly.  This is observably different from testing each
-        // sample against all 26 neighbours: flat two-pixel LoG plateaus retain
-        // the first sample in the block.
-        const auto process_block_row = [&](int block_level, int block_y, std::vector<Candidate>& output)
+        // Seven neighbours belong to the same 2x2x2 block. A tie there is
+        // resolved by scan order. The other 19 neighbours must be strictly worse.
+        template<bool maximum>
+        bool outsideExtremum(const ResponseRows& responses, int blockLevel, int x, int index, float value)
         {
-            for (int block_x = 2; block_x + 2 < width; block_x += 2)
+            const auto worse = [=](float sample) { return maximum ? sample < value : sample > value; };
+            const auto rowWorse = [=](const float* row)
             {
-                struct BlockSample
+                return worse(row[x]) && worse(row[x - 1]) && worse(row[x + 1]);
+            };
+            const int otherLevel = index & 4 ? blockLevel + 2 : blockLevel - 1;
+            const int y = 1 + ((index >> 1) & 1);
+            const auto* outside = responses.rows[otherLevel];
+            if (!rowWorse(outside[y])) return false;
+            const int column = index & 1 ? x + 1 : x - 1;
+            const int edge = index & 2 ? 3 : 0;
+            for (int l = blockLevel; l < blockLevel + 2; ++l)
+            {
+                const auto* rows = responses.rows[l];
+                if (!worse(rows[1][column]) || !worse(rows[2][column]) || !rowWorse(rows[edge]))
+                    return false;
+            }
+            return rowWorse(outside[y - 1]) && rowWorse(outside[y + 1]);
+        }
+
+        struct BlockRow
+        {
+            const GaussianBand& band;
+            const ResponseRows& responses;
+            int blockLevel;
+            int blockY;
+            int octaveIndex;
+            float threshold;
+            std::vector<Candidate>& output;
+
+            template<bool maximum>
+            void emit(int blockX, int index, float value) const
+            {
+                const int l = blockLevel + (index >> 2);
+                const int x = blockX + (index & 1);
+                const int y = blockY + ((index >> 1) & 1);
+                if (l > kIntervals || x + 2 >= int(band.gaussian[0].width) ||
+                    y + 2 >= band.fullHeight ||
+                    !outsideExtremum<maximum>(responses, blockLevel, x, index, value))
+                    return;
+                Candidate candidate;
+                if (!refine_extremum(band, responses, l, x, y, candidate) || candidate.response < threshold)
+                    return;
+                candidate.octave = octaveIndex;
+                output.push_back(candidate);
+            }
+
+            void scanBlock(int x) const
+            {
+                const auto* low = responses.rows[blockLevel];
+                const auto* high = responses.rows[blockLevel + 1];
+                const float values[8] = {low[1][x], low[1][x + 1], low[2][x], low[2][x + 1],
+                                         high[1][x], high[1][x + 1], high[2][x], high[2][x + 1]};
+                float peak = values[0], trough = values[0];
+                for (int i = 1; i < 8; ++i)
                 {
-                    float value;
-                    int level;
-                    int x;
-                    int y;
-                };
-                std::array<BlockSample, 8> samples{};
-                std::size_t sample_index = 0;
-                for (int level_offset = 0; level_offset < 2; ++level_offset)
-                {
-                    const int level = block_level + level_offset;
-                    const Image& image = octave.log[static_cast<std::size_t>(level)];
-                    for (int y_offset = 0; y_offset < 2; ++y_offset)
-                    {
-                        for (int x_offset = 0; x_offset < 2; ++x_offset)
-                        {
-                            const int x = block_x + x_offset;
-                            const int y = block_y + y_offset;
-                            samples[sample_index++] = {
-                                image.at(static_cast<std::size_t>(x), static_cast<std::size_t>(y)), level, x, y};
-                        }
-                    }
+                    peak = std::max(peak, values[i]);
+                    trough = std::min(trough, values[i]);
                 }
-
-                std::size_t maximum_index = 0;
-                std::size_t minimum_index = 0;
-                for (std::size_t index = 1; index < samples.size(); ++index)
+                // Preserve level, row and column order on ties, maximum first.
+                const auto first = [&](float value)
                 {
-                    if (samples[index].value > samples[maximum_index].value)
-                        maximum_index = index;
-                    if (samples[index].value < samples[minimum_index].value)
-                        minimum_index = index;
-                }
-
-                const auto emit_if_extremum = [&](std::size_t index, bool maximum)
-                {
-                    const BlockSample& sample = samples[index];
-                    if (sample.level > kIntervals || sample.x + 2 >= width || sample.y + 2 >= height)
-                        return;
-                    for (int dl = -1; dl <= 1; ++dl)
-                    {
-                        const Image& neighbor = octave.log[static_cast<std::size_t>(sample.level + dl)];
-                        for (int dy = -1; dy <= 1; ++dy)
-                        {
-                            for (int dx = -1; dx <= 1; ++dx)
-                            {
-                                if (dl == 0 && dx == 0 && dy == 0)
-                                    continue;
-                                const int neighbor_level = sample.level + dl;
-                                const int neighbor_x = sample.x + dx;
-                                const int neighbor_y = sample.y + dy;
-                                const bool inside_source_block =
-                                    neighbor_level >= block_level && neighbor_level < block_level + 2 &&
-                                    neighbor_x >= block_x && neighbor_x < block_x + 2 && neighbor_y >= block_y &&
-                                    neighbor_y < block_y + 2;
-                                if (inside_source_block)
-                                    continue;
-                                const float other = neighbor.at(static_cast<std::size_t>(neighbor_x),
-                                                                static_cast<std::size_t>(neighbor_y));
-                                if (maximum ? sample.value <= other : sample.value >= other)
-                                    return;
-                            }
-                        }
-                    }
-                    Candidate candidate;
-                    if (!refine_extremum(octave, sample.level, sample.x, sample.y, candidate))
-                        return;
-                    if (candidate.response < options.contrastThreshold)
-                        return;
-                    candidate.octave = octave_index;
-                    output.push_back(candidate);
+                    for (int i = 0; i < 7; ++i)
+                        if (values[i] == value) return i;
+                    return 7;
                 };
+                if (peak >= 0.f) emit<true>(x, first(peak), peak);
+                if (trough <= 0.f && trough != peak) emit<false>(x, first(trough), trough);
+            }
 
-                // 0x26E5A2A gates the block maximum against the configured
-                // +response threshold and 0x26E620D gates the minimum
-                // against its negation.  The public default captured at
-                // 0x26E4810 is exactly +0.0, so an all-positive block must
-                // not emit its (positive) minimum, and an all-negative
-                // block must not emit its maximum.
-                if (samples[maximum_index].value >= 0.0F)
-                    emit_if_extremum(maximum_index, true);
-                if (minimum_index != maximum_index && samples[minimum_index].value <= -0.0F)
-                    emit_if_extremum(minimum_index, false);
+#if defined(PLAMATCH_X86_SIMD)
+            // Each lane is a column in the 2x2x2 block. A winning column
+            // must beat its outside neighbour and may tie its partner. Test
+            // the two common neighbours on the exterior scale as well.
+            PLAMATCH_AVX512 void scan512() const
+            {
+                const int width = int(band.gaussian[0].width);
+                const auto* l = responses.rows[blockLevel];
+                const auto* h = responses.rows[blockLevel + 1];
+                const auto* lower = responses.rows[blockLevel - 1];
+                const auto zero = _mm512_setzero_ps();
+                int x = 1;
+                for (; x + 15 < width; x += 14)
+                {
+                    const auto a = _mm512_loadu_ps(l[1] + x);
+                    const auto b = _mm512_loadu_ps(l[2] + x);
+                    const auto c = _mm512_loadu_ps(h[1] + x);
+                    const auto d = _mm512_loadu_ps(h[2] + x);
+                    const auto lowMax = _mm512_max_ps(a, b);
+                    const auto lowMin = _mm512_min_ps(a, b);
+                    const auto peak = _mm512_max_ps(lowMax, _mm512_max_ps(c, d));
+                    const auto trough = _mm512_min_ps(lowMin, _mm512_min_ps(c, d));
+                    const auto below1 = _mm512_loadu_ps(lower[1] + x);
+                    const auto below2 = _mm512_loadu_ps(lower[2] + x);
+                    const auto lowPeak = _mm512_cmp_ps_mask(peak, lowMax, _CMP_EQ_OQ);
+                    const auto lowTrough = _mm512_cmp_ps_mask(trough, lowMin, _CMP_EQ_OQ);
+                    unsigned maxima = lowPeak & _mm512_cmp_ps_mask(peak, _mm512_max_ps(below1, below2), _CMP_GT_OQ);
+                    unsigned minima = lowTrough & _mm512_cmp_ps_mask(trough, _mm512_min_ps(below1, below2), _CMP_LT_OQ);
+                    if (blockLevel + 1 <= kIntervals)
+                    {
+                        const auto* upper = responses.rows[blockLevel + 2];
+                        const auto above1 = _mm512_loadu_ps(upper[1] + x);
+                        const auto above2 = _mm512_loadu_ps(upper[2] + x);
+                        maxima |= ~lowPeak & _mm512_cmp_ps_mask(peak, _mm512_max_ps(above1, above2), _CMP_GT_OQ);
+                        minima |= ~lowTrough & _mm512_cmp_ps_mask(trough, _mm512_min_ps(above1, above2), _CMP_LT_OQ);
+                    }
+                    maxima &= _mm512_cmp_ps_mask(peak, zero, _CMP_GE_OQ);
+                    minima &= _mm512_cmp_ps_mask(trough, zero, _CMP_LE_OQ);
+                    // Seven pairs occupy lanes 1..14. Lanes 0 and 15 are
+                    // the two outside neighbours, also used by adjacent vectors.
+                    const auto partner = _mm512_setr_epi32(0, 2, 1, 4, 3, 6, 5, 8, 7, 10, 9, 12, 11, 14, 13, 15);
+                    maxima &= _mm512_cmp_ps_mask(peak, _mm512_permutexvar_ps(partner, peak), _CMP_GE_OQ);
+                    minima &= _mm512_cmp_ps_mask(trough, _mm512_permutexvar_ps(partner, trough), _CMP_LE_OQ);
+                    maxima &= _mm512_cmp_ps_mask(peak, _mm512_permute_ps(peak, 0xb1), _CMP_GT_OQ);
+                    minima &= _mm512_cmp_ps_mask(trough, _mm512_permute_ps(trough, 0xb1), _CMP_LT_OQ);
+                    const auto cols = maxima | minima;
+                    for (unsigned blocks = (cols | (cols >> 1)) & 0x2aaa; blocks; blocks &= blocks - 1)
+                        scanBlock(x + std::countr_zero(blocks));
+                }
+                for (++x; x + 2 < width; x += 2) scanBlock(x);
+            }
+#endif
+
+            void scan() const
+            {
+                const auto width = int(band.gaussian.front().width);
+                for (int x = 2; x + 2 < width; x += 2) scanBlock(x);
             }
         };
+    }
 
+    void detect_candidates(const Octave& octave, const std::array<float, kGaussianLevels>& sigmas,
+                           int octave_index, const HctOptions& options, std::vector<Candidate>& result)
+    {
+        const auto& g = octave.gaussian;
+        const GaussianBand band{{g[0], g[1], g[2], g[3], g[4]}, 0, int(g[0].height)};
+        detectBand(band, sigmas, octave_index, options, result, result);
+    }
+
+    void detectBand(const GaussianBand& band, const std::array<float, kGaussianLevels>& sigmas,
+                    int octave_index, const HctOptions& options, std::vector<Candidate>& lower, std::vector<Candidate>& upper)
+    {
+        const auto& execution = options.execution;
+        const int width = static_cast<int>(band.gaussian[0].width);
+        const int height = static_cast<int>(band.gaussian[0].height);
         detail::checkCancelled(execution);
-        for (int block_level = 1; block_level <= kIntervals; block_level += 2)
-            for (int block_y = 2; block_y + 2 < height; block_y += 2)
-                process_block_row(block_level, block_y, result);
+        if (width < 5 || height < 5) return;
+#if defined(PLAMATCH_X86_SIMD)
+        const bool vectorized = detail::cpuFeatures().avx512 && width >= 32;
+#else
+        constexpr bool vectorized = false;
+#endif
+        const auto block_rows = std::size_t((height - 3) / 2);
+        const auto pixels = std::size_t(width) * height;
+        const std::size_t cap = pixels >= 4 * 1024 * 1024 ? 24 : 16;
+        // Scalar detection scans every block, so smaller stripes pay off even with std::async.
+        const auto grain = vectorized ? detail::scaleSpaceGrain : std::size_t{64 * 1024};
+        const auto workers = std::max<std::size_t>(1, std::min<std::size_t>(
+            {cap, std::thread::hardware_concurrency(), block_rows / 16, pixels / grain}));
+        std::vector<std::array<std::vector<Candidate>, 2>> stripes(workers);
+        detail::parallelRows(block_rows, workers, [&](std::size_t worker, std::size_t begin, std::size_t end)
+        {
+            std::vector<float> ring(4 * kGaussianLevels * std::size_t(width));
+            ResponseRows responses{};
+            for (auto i = begin; i < end; ++i)
+            {
+                detail::checkCancelled(execution);
+                const int block_y = 2 + 2 * int(i);
+                responses.first = band.firstRow + block_y - 1;
+                for (int level = 0; level < kGaussianLevels; ++level)
+                {
+                    for (int j = 0; j < 4; ++j)
+                    {
+                        const int y = block_y - 1 + j;
+                        auto* row = ring.data() + (4 * level + (y & 3)) * std::size_t(width);
+                        responses.rows[level][j] = row;
+                        if (i == begin || j >= 2)
+                            laplacianRow(band.gaussian[level], y, sigmas[level], row, vectorized);
+                    }
+                }
+                for (int depth = 0; depth < 2; ++depth)
+                {
+                    const BlockRow row{band, responses, 1 + 2 * depth, band.firstRow + block_y, octave_index,
+                                       options.contrastThreshold, stripes[worker][depth]};
+#if defined(PLAMATCH_X86_SIMD)
+                    if (vectorized) row.scan512();
+                    else
+#endif
+                        row.scan();
+                }
+            }
+        });
+        // Preserve scale-major order and the original tie order across stripe boundaries.
+        for (int depth = 0; depth < 2; ++depth)
+        {
+            auto& output = depth ? upper : lower;
+            for (auto& stripe : stripes)
+                output.insert(output.end(), stripe[depth].begin(), stripe[depth].end());
+        }
     }
 } // namespace plamatch::hct_detail

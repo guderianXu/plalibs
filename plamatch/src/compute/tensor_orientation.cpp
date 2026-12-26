@@ -15,8 +15,64 @@
 #define PLAMATCH_HAS_ORIENTATION_PEAKS
 #endif
 
+#if defined(PLAMATCH_HAS_ORIENTATION_PEAKS) && __has_include(<plamatrix/tensor/ops/hct_pyramid.h>)
+#include <plamatrix/tensor/ops/hct_pyramid.h>
+#define PLAMATCH_HAS_PYRAMID_HISTOGRAM
+#endif
+
 namespace plamatch::tensor_detail
 {
+#ifdef PLAMATCH_HAS_ORIENTATION_PEAKS
+    static DeviceFeatures expandHctPeaks(const pm::Tensor& histogram, const DeviceFeatures& candidates)
+    {
+        const auto [mask, angles] = pm::orientation_peaks36(histogram);
+        // nonzero is row-major, so the result is already ordered by input row and bin.
+        const auto locations = mask.nonzero();
+        if (!locations.size(0))
+            return {pm::empty({0, Columns}, histogram.options()), pm::empty({0}, histogram.options().dtype(pm::kInt64)), {}};
+        const auto rows = locations.select(1, 0).clone(), bins = locations.select(1, 1).clone();
+        auto expanded = candidates.points.index_select(0, rows);
+        expanded.select(1, Angle).copy_(angles.view({angles.numel()}).index_select(0, rows * 36 + bins));
+        expanded.select(1, Bin).copy_(bins.to(pm::kFloat32));
+        return {expanded, candidates.detector.index_select(0, rows), {}};
+    }
+
+    template <typename Histogram>
+    static DeviceFeatures orientHctBatches(const DeviceFeatures& candidates, const ExecutionOptions& execution,
+                                           Histogram histogram)
+    {
+        // Bound the 36-bin temporary arrays without changing kernels or row order
+        // when maxKeypoints is disabled. A batch boundary never splits a detector.
+        constexpr pm::Index batch = 65536;
+        const auto count = candidates.points.size(0);
+        if (!count) return candidates;
+        std::vector<pm::Tensor> points, identities;
+        for (pm::Index begin = 0; begin < count; begin += batch)
+        {
+            detail::checkCancelled(execution);
+            const auto size = std::min(batch, count - begin);
+            const DeviceFeatures slice{candidates.points.narrow(0, begin, size),
+                                       candidates.detector.narrow(0, begin, size), {}};
+            auto result = expandHctPeaks(histogram(slice.points), slice);
+            if (count <= batch) return result;
+            points.push_back(std::move(result.points));
+            identities.push_back(std::move(result.detector));
+        }
+        return {pm::cat(points, 0), pm::cat(identities, 0), {}};
+    }
+
+#ifdef PLAMATCH_HAS_PYRAMID_HISTOGRAM
+    DeviceFeatures orientHctPyramid(const std::vector<pm::Tensor>& planes, const DeviceFeatures& candidates,
+                                    const ExecutionOptions& execution)
+    {
+        return orientHctBatches(candidates, execution, [&](const pm::Tensor& points)
+        {
+            return pm::hct_pyramid_histogram36(planes, points);
+        });
+    }
+#endif
+#endif
+
     DeviceFeatures orient(const pm::Tensor& image,
                           const DeviceFeatures& candidates,
                           bool hct,
@@ -33,20 +89,12 @@ namespace plamatch::tensor_detail
                                     : std::min<pm::Index>(support_radius, std::max(image.size(0), image.size(1)));
         const auto side = 2 * max_radius + 1, samples = side * side;
 #ifdef PLAMATCH_HAS_ORIENTATION_PEAKS
-        // Bound temporary histogram storage for uncapped feature sets.
-        if (hct && image.is_cuda() && image.dtype() == pm::kFloat32 && count <= 65536)
+        if (hct && image.is_cuda() && image.dtype() == pm::kFloat32)
         {
-            detail::checkCancelled(execution);
-            const auto hist = pm::gradient_histogram36(image, candidates.points.narrow(1, 0, 3), 1.5, max_radius);
-            const auto [mask, angles] = pm::orientation_peaks36(hist);
-            const auto locations = mask.nonzero();
-            if (!locations.size(0))
-                return {pm::empty({0, Columns}, image.options()), pm::empty({0}, image.options().dtype(pm::kInt64)), {}};
-            const auto rows = locations.select(1, 0).clone(), bins = locations.select(1, 1).clone();
-            auto expanded = candidates.points.index_select(0, rows);
-            expanded.select(1, Angle).copy_(angles.view({count * 36}).index_select(0, rows * 36 + bins));
-            expanded.select(1, Bin).copy_(bins.to(pm::kFloat32));
-            return {expanded, candidates.detector.index_select(0, rows), {}};
+            return orientHctBatches(candidates, execution, [&](const pm::Tensor& points)
+            {
+                return pm::gradient_histogram36(image, points.narrow(1, 0, 3), 1.5, max_radius);
+            });
         }
 #endif
         const auto constants =

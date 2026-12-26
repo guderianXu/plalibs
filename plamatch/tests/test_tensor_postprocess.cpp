@@ -9,7 +9,13 @@
 #include <stdexcept>
 
 #include "../src/compute/tensor_features.h"
+#include "../src/compute/tensor_transfer.h"
 #include "../src/hct/selector.h"
+
+#if __has_include(<plamatrix/tensor/ops/hct_selection.h>) && __has_include(<plamatrix/tensor/cuda_memory.h>)
+#include <plamatrix/tensor/cuda_memory.h>
+#define PLAMATCH_TEST_SPATIAL_ALLOCATIONS
+#endif
 
 namespace
 {
@@ -63,6 +69,90 @@ namespace
         require(rejected, "Compaction must reject non-Bool masks");
     }
 
+    void largeOrientation(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+#if defined(PLAMATCH_TEST_SPATIAL_ALLOCATIONS) && __has_include(<plamatrix/tensor/ops/hct_pyramid.h>) && \
+    __has_include(<plamatrix/tensor/ops/image_keypoints.h>) && __has_include(<plamatrix/tensor/ops/image_filters.h>)
+        if (!device.is_cuda()) return;
+        constexpr pm::Index count = 65539;
+        std::vector<float> gradient(32 * 32), rows(count * td::Columns);
+        for (std::size_t i = 0; i < gradient.size(); ++i) gradient[i] = float(i % 32) / 32;
+        for (pm::Index i = 0; i < count; ++i)
+        {
+            auto* p = rows.data() + i * td::Columns;
+            p[td::X] = i == 65536 ? 0.5f : 15.5f;
+            p[td::Y] = 15.5f;
+            p[td::Scale] = 1;
+            p[td::Level] = float(1 + i % 3);
+        }
+        const auto cpu = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
+        const auto image = pm::from_blob(gradient.data(), {32, 32}, cpu).to(device);
+        const auto points = pm::from_blob(rows.data(), {count, td::Columns}, cpu).to(device);
+        const td::DeviceFeatures input{points, td::indices(count, points), {}};
+        const auto before = pm::cudaMemoryStats(device).allocations;
+        const auto oriented = td::orient(image, input, true, execution, 5);
+        const auto requests = pm::cudaMemoryStats(device).allocations - before;
+        const auto ids = oriented.detector.cpu();
+        require(ids.numel() == count - 1, "uncapped orientation count at batch boundary");
+        for (pm::Index i = 0; i < ids.numel(); ++i)
+            require(ids.data_ptr<pm::Index>()[i] == i + (i >= 65536), "orientation order across batches");
+        std::cout << "Uncapped orientation allocation requests=" << requests << '\n';
+        require(requests < 100, "uncapped HCT fell back to per-level Tensor peak calculations");
+        const auto mixed = td::orientHctPyramid({image, image, image}, input, execution);
+        require(mixed.detector.eq(oriented.detector).sum().item<pm::Index>() == ids.numel() &&
+                    mixed.points.eq(oriented.points).sum().item<pm::Index>() == oriented.points.numel(),
+                "cross-level HCT histogram batches differ from a single plane");
+#endif
+    }
+
+    void hctExport(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+        constexpr int n = 12;
+        float rows[n][td::Columns]{};
+        pm::Index ids[n]{};
+        std::uint8_t bytes[n][64]{};
+        for (int i = 0; i < n; ++i)
+        {
+            const int octave = i / 2;
+            rows[i][td::X] = 12.21f + octave;
+            rows[i][td::Y] = 10.34f + octave;
+            rows[i][td::Scale] = 2.125f;
+            rows[i][td::Octave] = float(octave);
+            rows[i][td::Polarity] = i < 6 ? -1.f : 1.f;
+            rows[i][td::Angle] = float(i) / 8;
+            ids[i] = 100 + 3 * octave;
+            for (int k = 0; k < 64; ++k) bytes[i][k] = std::uint8_t(i * 64 + k);
+        }
+        const auto cpu = pm::TensorOptions().device(pm::kCPU);
+        const td::DeviceFeatures features{
+            pm::from_blob(rows, {n, td::Columns}, cpu.dtype(pm::kFloat32)).to(device),
+            pm::from_blob(ids, {n}, cpu.dtype(pm::kInt64)).to(device),
+            pm::from_blob(bytes, {n, 64}, cpu.dtype(pm::kUInt8)).to(device)};
+        for (float scale : {0.5f, 1.f, 2.f, 4.f, 8.f})
+        {
+            plamatch::HctFeatures output{8192, 8192, {}, {}};
+#ifdef PLAMATCH_TEST_SPATIAL_ALLOCATIONS
+            const auto before = device.is_cuda() ? pm::cudaMemoryStats(device).allocations : 0;
+#endif
+            td::exportFeatures(features, output.keypoints, &output.descriptors, nullptr, scale, execution);
+            require(output.keypoints.size() == n && output.descriptors.size() == n, "HCT export shape");
+            for (int i = 0; i < n; ++i)
+            {
+                const float factor = std::ldexp(scale, i / 2);
+                const auto& p = output.keypoints[i];
+                require(p.x == (rows[i][td::X] - 0.5f) * factor && p.y == (rows[i][td::Y] - 0.5f) * factor &&
+                            p.scale == rows[i][td::Scale] * factor && p.orientation == rows[i][td::Angle] &&
+                            p.detectorId == std::size_t(ids[i]) && p.sourceId == std::size_t(i / 2 * 2) &&
+                            std::equal(output.descriptors[i].begin(), output.descriptors[i].end(), bytes[i]),
+                        "HCT export must preserve Float32 geometry, identities and descriptor rows");
+            }
+#ifdef PLAMATCH_TEST_SPATIAL_ALLOCATIONS
+            if (device.is_cuda())
+                require(pm::cudaMemoryStats(device).allocations == before, "HCT export allocated CUDA temporaries");
+#endif
+        }
+    }
+
     void packedMatching(pm::Device device, const plamatch::ExecutionOptions& execution)
     {
         std::mt19937 random(521);
@@ -88,15 +178,76 @@ namespace
         first.descriptors[128] = second.descriptors[511];
         const auto a = td::uploadMatch(first, device), b = td::uploadMatch(second, device);
         const auto words = a.descriptor.cpu();
-        require(words.dtype() == pm::kInt64 && words.size(1) == 32, "HCT packed descriptor shape/dtype");
-        for (std::size_t row = 0; row < first.descriptors.size(); ++row)
-            for (std::size_t lane = 0; lane < 32; ++lane)
+#if defined(PLAMATRIX_TENSOR_DISTANCE_API)
+        if (device.is_cuda())
+        {
+            require(words.dtype() == pm::kUInt8 && words.size(1) == 64, "CUDA HCT must keep 64 bytes per row");
+            for (std::size_t row = 0; row < first.descriptors.size(); ++row)
+                require(std::equal(first.descriptors[row].begin(), first.descriptors[row].end(),
+                                   words.data_ptr<std::uint8_t>() + row * 64),
+                        "CUDA HCT upload changed MLDB bytes");
+
+            plamatch::MatchOptions options;
+            options.execution = execution;
+            options.localConsistency = false;
+            for (const bool grouped : {false, true})
             {
-                const auto expected = pm::Index(first.descriptors[row][lane * 2]) |
-                                      (pm::Index(first.descriptors[row][lane * 2 + 1]) << 8);
-                require(words.data_ptr<pm::Index>()[row * 32 + lane] == expected,
-                        "HCT byte pair packing must not depend on host endianness");
+                auto sample = make(130);
+                // Exact duplicates across polarities must never compete for the same top-2.
+                for (std::size_t i = 0; i < 65; ++i)
+                {
+                    const auto negative = grouped ? i : 2 * i;
+                    const auto positive = grouped ? i + 65 : 2 * i + 1;
+                    sample.keypoints[negative].polarity = -1;
+                    sample.descriptors[positive] = sample.descriptors[negative];
+                }
+                const plamatch::HctIndex index(std::move(sample));
+                td::TransferMetrics metrics;
+                struct Observe
+                {
+                    td::TransferMetrics* previous = td::transferMetrics;
+                    ~Observe() { td::transferMetrics = previous; }
+                } observe;
+                td::transferMetrics = &metrics;
+                for (int run = 0; run < 2; ++run)
+                {
+#if defined(PLAMATCH_TEST_SPATIAL_ALLOCATIONS) && __has_include(<plamatrix/tensor/ops/hct_matching.h>)
+                    const auto before = pm::cudaMemoryStats(device).allocations;
+#endif
+                    const auto result = plamatch::matchHct(index, index, options);
+#if defined(PLAMATCH_TEST_SPATIAL_ALLOCATIONS) && __has_include(<plamatrix/tensor/ops/hct_matching.h>)
+                    if (run)
+                        require(pm::cudaMemoryStats(device).allocations - before <= 48,
+                                "HCT cached small matches scheduled too many temporaries");
+#endif
+                    require(index.deviceUploadCount() == 1 && result.directionalCount == 260 &&
+                                result.matches.size() == 130, "HCT polarity grouping and index reuse");
+                    for (std::size_t i = 0; i < result.matches.size(); ++i)
+                    {
+                        const auto& match = result.matches[i];
+                        require(match.first == i && match.second == i && match.firstDescriptor == i &&
+                                    match.secondDescriptor == i && match.distance == 0 && match.ratio == 0,
+                                "HCT grouped and interleaved row identity");
+                    }
+                    if (grouped)
+                        require(metrics.uploadBytes == 130 * (64 + 2 * sizeof(float) + 2 * sizeof(pm::Index)),
+                                "Already grouped CUDA descriptors should not upload per-row polarity");
+                }
             }
+        }
+        else
+#endif
+        {
+            require(words.dtype() == pm::kInt64 && words.size(1) == 32, "HCT packed descriptor shape/dtype");
+            for (std::size_t row = 0; row < first.descriptors.size(); ++row)
+                for (std::size_t lane = 0; lane < 32; ++lane)
+                {
+                    const auto expected = pm::Index(first.descriptors[row][lane * 2]) |
+                                          (pm::Index(first.descriptors[row][lane * 2 + 1]) << 8);
+                    require(words.data_ptr<pm::Index>()[row * 32 + lane] == expected,
+                            "HCT byte pair packing must not depend on host endianness");
+                }
+        }
         td::DeviceNearest reverse;
         const auto nearest = td::nearestDevice(a.descriptor, b.descriptor, true, execution, &reverse);
         const auto oracle = td::nearestDevice(b.descriptor, a.descriptor, true, execution);
@@ -301,6 +452,44 @@ namespace
         }
     }
 
+    void largeSelector(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+        if (!device.is_cuda()) return;
+        // More than one quota-scan block, with dense duplicate keys, sparse cells,
+        // image-edge points and an incomplete final sorting tile.
+        constexpr pm::Index count = 13007;
+        std::vector<float> data;
+        std::mt19937 rng(51);
+        for (pm::Index i = 0; i < count; ++i)
+        {
+            const int level = int(i % 3) + 1;
+            const int octave = int(i % 4);
+            data.insert(data.end(), {float(rng() % 512), float(rng() % 256), float(1 + rng() % 6),
+                                     float(i % 7), float(i % 19), float(level), float(octave),
+                                     i % 2 ? -1.f : 1.f, 0.f});
+        }
+        const auto input = pm::from_blob(data.data(), {count, td::Columns}, pm::TensorOptions().device(pm::kCPU));
+        const auto uploaded = input.to(device);
+        for (const bool oriented : {false, true})
+        {
+            const auto expected = td::selectSpatial(input, 4097, 1024, 512, 0.5f, oriented, {});
+#ifdef PLAMATCH_TEST_SPATIAL_ALLOCATIONS
+            const auto before = pm::cudaMemoryStats(device).allocations;
+#endif
+            const auto rows = td::selectSpatial(uploaded, 4097, 1024, 512, 0.5f, oriented, execution);
+#ifdef PLAMATCH_TEST_SPATIAL_ALLOCATIONS
+            const auto requests = pm::cudaMemoryStats(device).allocations - before;
+            std::cout << "Spatial selection allocation requests=" << requests << '\n';
+            require(requests < 32, "spatial selection still materializes per-key and per-iteration tensors");
+#endif
+            const auto result = rows.cpu();
+            require(result.numel() == 4097 && result.numel() == expected.numel() &&
+                        std::equal(result.data_ptr<pm::Index>(), result.data_ptr<pm::Index>() + result.numel(),
+                                   expected.data_ptr<pm::Index>()),
+                    "large HCT selector differs from stable multi-pass Tensor selection");
+        }
+    }
+
     std::vector<pm::Index> scalarFilter(const std::vector<float>& a, const std::vector<float>& b)
     {
         const std::size_t count = a.size() / 2, k = std::min<std::size_t>(10, count);
@@ -347,6 +536,38 @@ namespace
                 result.push_back(static_cast<pm::Index>(q));
         }
         return result;
+    }
+
+    void largeLocal(pm::Device device, const plamatch::ExecutionOptions& execution)
+    {
+#if defined(PLAMATCH_TEST_SPATIAL_ALLOCATIONS) && __has_include(<plamatrix/tensor/ops/nearest_xy.h>)
+        if (!device.is_cuda()) return;
+        constexpr int count = 1031;
+        std::vector<float> a, b;
+        for (int i = 0; i < count; ++i)
+        {
+            // Repeated positions and equidistant neighbors across two full 512-row tiles.
+            const float x = float(8 * (i % 32)), y = float(8 * ((i / 32) % 32));
+            a.insert(a.end(), {x, y});
+            b.insert(b.end(), {i % 7 ? x + 2 : 300 - x, i % 5 ? y + 3 : 300 - y});
+        }
+        const auto cpu = pm::TensorOptions().device(pm::kCPU).dtype(pm::kFloat32);
+        const auto x = pm::from_blob(a.data(), {count, 2}, cpu).to(device);
+        const auto y = pm::from_blob(b.data(), {count, 2}, cpu).to(device);
+        const auto expected = scalarFilter(a, b);
+        const auto before = pm::cudaMemoryStats(device).allocations;
+        const auto actual = td::localFilter(x, y, 512, 512, execution).cpu();
+        const auto requests = pm::cudaMemoryStats(device).allocations - before;
+        require(actual.numel() == static_cast<pm::Index>(expected.size()) &&
+                    std::equal(expected.begin(), expected.end(), actual.data_ptr<pm::Index>()),
+                "large local consistency differs from stable brute-force neighbors");
+        std::cout << "Local filtering allocation requests=" << requests << '\n';
+#if __has_include(<plamatrix/tensor/ops/hct_matching.h>)
+        require(requests <= 24, "local consistency scheduled too many temporaries");
+#else
+        require(requests < 128, "local consistency allocated pairwise distance tiles");
+#endif
+#endif
     }
 
     void local(pm::Device device, const plamatch::ExecutionOptions& execution)
@@ -415,6 +636,8 @@ int main(int argc, char**)
         execution.execution = argc > 1 ? plamatch::Execution::PlaMatrixGpu : plamatch::Execution::PlaMatrixAuto;
         const auto device = td::resolveDevice(execution);
         std::cout << "Postprocess device=" << td::deviceName(device) << '\n';
+        hctExport(device, execution);
+        largeOrientation(device, execution);
         compaction(device);
         packedMatching(device, execution);
         siftMatching(device, execution);
@@ -423,8 +646,10 @@ int main(int argc, char**)
         order(device, execution);
         std::cout << "Stable order and canonical identities passed\n";
         selector(device, execution);
+        largeSelector(device, execution);
         std::cout << "Spatial quota scalar oracle passed\n";
         local(device, execution);
+        largeLocal(device, execution);
         std::cout << "Local consistency brute-force oracle passed\n";
         matching(execution);
         std::cout << "Canonical matching passed\n";

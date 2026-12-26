@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -11,6 +13,8 @@
 #include <plamatch/hct.h>
 #include <plamatch/sift.h>
 #include "../src/image_ops.h"
+#include "../src/hct/internal.h"
+#include "../src/hct/index.h"
 
 namespace
 {
@@ -140,6 +144,8 @@ namespace
         plamatch::BinaryDescriptor one{};
         one[0] = 7;
         require(plamatch::hammingDistance({}, one) == 3, "Hamming known distance");
+        one.fill(255);
+        require(plamatch::hammingDistance({}, one) == 512, "Hamming counts every bit of a raw descriptor");
     }
 
     void siftTest()
@@ -253,17 +259,85 @@ namespace
     {
         std::vector<float> scratch;
         std::mt19937 random(513);
-        for (std::size_t width : {129, 32, 7, 63})
+        for (const auto [width, height] : {std::pair<std::size_t, std::size_t>{129, 35}, {32, 35}, {7, 35},
+                                           {63, 35}, {64, 64}, {65, 33}, {255, 131}, {256, 129},
+                                           {1, 1}, {71, 2}, {1, 83}, {1025, 777}})
         {
-            plamatch::GrayImage image{width, 35, std::vector<float>(width * 35)};
+            plamatch::GrayImage image{width, height, std::vector<float>(width * height)};
             for (auto& value : image.gray)
-                value = float(random() % 1024) / 1024;
-            for (double sigma : {1.25, 1.6, 2.45})
+                value = float(int(random() % 2048) - 1024) / 1024;
+            for (double sigma : {1.1, 1.25, 1.6, 1.85, 2.45})
             {
                 const auto reference = plamatch::detail::gaussianBlur(image, sigma);
                 const auto batched = plamatch::detail::gaussianBlur(image, sigma, {}, &scratch);
-                require(batched.gray == reference.gray, "HCT Gaussian border or summation order changed");
+                require(batched.gray.size() == reference.gray.size() &&
+                            std::memcmp(batched.gray.data(), reference.gray.data(), reference.gray.size() * sizeof(float)) == 0,
+                        "HCT Gaussian border or summation order changed");
+                if (height >= 512)
+                    require(scratch.size() < image.gray.size() / 2, "HCT blur retained a full-size intermediate");
             }
+        }
+    }
+
+    void hctResponseStripes()
+    {
+        using namespace plamatch::hct_detail;
+        constexpr std::size_t width = 1025, height = 1027;
+        Octave octave;
+        for (auto& plane : octave.gaussian)
+        {
+            plane = {width, height};
+            std::fill_n(plane.storage.get(), width * height, 0.f);
+        }
+        // Cover both depth tiles, both signs, and both sides of row partitions.
+        const std::array<int, 8> ys{127, 130, 255, 258, 511, 514, 767, 770};
+        for (int level : {1, 3})
+            for (std::size_t i = 0; i < ys.size(); ++i)
+                octave.gaussian[level].pixels()[ys[i] * width + 100 * level + 20 * (i % 2)] = i % 2 ? -1.f : 1.f;
+        const std::array<float, kGaussianLevels> sigmas{1, 1, 1, 1, 1};
+        std::vector<Candidate> result;
+        detect_candidates(octave, sigmas, 2, {}, result);
+        require(result.size() == ys.size() * 2, "HCT stripe lost or duplicated a Laplacian winner");
+        for (std::size_t i = 0; i < result.size(); ++i)
+        {
+            const auto& p = result[i];
+            const int level = i < ys.size() ? 1 : 3;
+            require(p.level == level && p.octave == 2 && p.laplacian_sign == (i % 2 ? -1 : 1) &&
+                        p.response == 12 && p.x == 100 * level + 20 * (i % 2) + 0.5f &&
+                        p.y == ys[i % ys.size()] + 0.5f, "HCT stripe order, response or global coordinate changed");
+        }
+        std::stop_source stop;
+        stop.request_stop();
+        plamatch::HctOptions cancelled;
+        cancelled.execution.cancellation = stop.get_token();
+        mustThrow([&] { detect_candidates(octave, sigmas, 2, cancelled, result); });
+    }
+
+    void hctLocalTies()
+    {
+        plamatch::HctFeatures a{4096, 4096, {}, {}}, b = a;
+        std::vector<plamatch::Match> matches;
+        const auto center = [](std::size_t id)
+        {
+            return plamatch::Keypoint{double(id % 8 * 512), double(id / 8 * 512)};
+        };
+        // Each cluster has eight equal coordinates. One row moves to the next cluster,
+        // leaving only itself in the intersection of its two neighborhoods.
+        for (std::size_t i = 0; i < 512; ++i)
+        {
+            a.keypoints.push_back(center(i / 8));
+            b.keypoints.push_back(center((i / 8 + (i % 8 == 7)) % 64));
+            matches.push_back({i, i});
+        }
+        const auto result = plamatch::hct_detail::filterLocal(a, b, matches, {});
+        require(result.size() == 448, "HCT fifth-distance ties or radius cutoff changed");
+        for (std::size_t i = 0; i < result.size(); ++i)
+            require(result[i].first == i + i / 7, "HCT local filtering changed stable row order");
+        for (std::size_t count : {9, 8, 7})
+        {
+            matches.resize(count);
+            const auto kept = plamatch::hct_detail::filterLocal(a, a, matches, {});
+            require(kept.size() == (count <= 7 ? 0 : 8), "HCT short neighborhood length");
         }
     }
 
@@ -370,7 +444,6 @@ namespace
         mustThrow([&] { plamatch::matchHct(empty, empty, options); });
 #endif
         options.execution.execution = plamatch::Execution::PlaMatrixAuto;
-#if defined(PLAMATCH_TEST_PLAMATRIX)
         constexpr std::size_t count = 1030;
         plamatch::HctFeatures a{64, 64, {}, {}}, b = a;
         std::mt19937 rng(731);
@@ -394,6 +467,7 @@ namespace
         }
         // Independent exhaustive integer oracle, including both polarities and block boundaries.
         std::vector<std::size_t> oracle(count);
+        std::vector<unsigned> runnerUp(count, 999);
         for (std::size_t i = 0; i < count; ++i)
         {
             unsigned best = 999;
@@ -402,13 +476,45 @@ namespace
                 const auto distance = plamatch::hammingDistance(a.descriptors[i], b.descriptors[j]);
                 if (distance < best)
                 {
+                    runnerUp[i] = best;
                     best = distance;
                     oracle[i] = j;
                 }
+                else if (distance < runnerUp[i])
+                    runnerUp[i] = distance;
             }
             require(best == 1 && oracle[i] == (i + 2) % count, "HCT planted exhaustive oracle");
         }
-        plamatch::HctIndex x(std::move(a)), y(std::move(b));
+        const plamatch::HctIndex x(a), y(b);
+        // Each polarity is smaller than the CPU search budget. All neighbors
+        // must agree with exhaustive search, even when two callers build the same trees.
+        plamatch::MatchOptions cpu;
+        cpu.localConsistency = false;
+        const auto check = [&]
+        {
+            const auto result = plamatch::matchHct(x, y, cpu);
+            require(result.directionalCount == count * 2 && result.matches.size() == count, "CPU HCT two directions");
+            for (std::size_t i = 0; i < count; ++i)
+            {
+                const auto& m = result.matches[i];
+                require(m.first == i && m.second == oracle[i] && m.firstDescriptor == i &&
+                            m.secondDescriptor == m.second && m.distance == 1 && m.ratio == 1.0 / runnerUp[i],
+                        "CPU HCT ordered nearest and second-nearest distances");
+            }
+        };
+        auto other = std::async(std::launch::async, check);
+        check();
+        other.get();
+        a.descriptors[count - 2] = a.descriptors[0];
+        const plamatch::HctIndex collisions(a);
+        const auto shared = plamatch::matchHct(collisions, y, cpu);
+        require(shared.directionalCount == 2 * (count - 2) && shared.matches.size() == count - 2,
+                "CPU HCT target uniqueness must include queries in other partitions");
+        b.descriptors[0] = b.descriptors[2];
+        const auto tied = plamatch::matchHct(collisions, plamatch::HctIndex(b), cpu);
+        require(tied.directionalCount == 2 * (count - 2) && tied.matches.size() == count - 2,
+                "CPU HCT rejects duplicates across worker boundaries");
+#if defined(PLAMATCH_TEST_PLAMATRIX)
         options.localConsistency = false;
         const auto result = plamatch::matchHct(x, y, options);
         require(result.matches.size() == count, "Matrix HCT cross-block count");
@@ -494,6 +600,8 @@ int main()
     {
         imageValidation();
         hctBlurAgreement();
+        hctResponseStripes();
+        hctLocalTies();
         maskedQuota(plamatch::Execution::Cpu);
         matchIdentity(plamatch::Execution::Cpu);
 #if defined(PLAMATCH_TEST_PLAMATRIX)

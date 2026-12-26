@@ -29,12 +29,37 @@ auto sift = plamatch::extractSiftTensor(pixels, s);
   从四个源码目录的父目录配置 `cmake -S plamatch/tests/placv_interop -B placv/tmp/tasks/interop/build -DCMAKE_PREFIX_PATH=<安装前缀>`，
   构建后运行 `ctest --test-dir placv/tmp/tasks/interop/build -V`。程序单独接受 `--host` 或 `--resident` 以便跟踪传输。
 
+## HCT 高斯层和极值
+
+支持 `PLAMATRIX_TENSOR_FILTER_CHAIN_API` 时，CUDA Float32 路径按组调用
+`symmetric_filter2d_chain`。首组包括输入平滑，后续组以第 3 层抽取的图像作为第 0 层。
+CPU 和 Tensor 入口共享高斯系数生成，中心项和对称像素对的累加顺序相同。
+
+支持 `PLAMATRIX_TENSOR_HCT_LAPLACIAN_API` 时，`hct_laplacian_extrema` 在共享内存中
+按块构造响应，保留两种极性的获胜编码，压缩后只为入选点重算精定位所需的 19 个样本。
+旧版依赖可继续使用 `laplacian_stack` 与 `hct_extrema` 或其组合算子实现。
+分阶段基准的 `laplacian_detect_ms` 含响应、检测和精定位，融合时不再拆分单独的耗时。
+
 ## CUDA 描述子匹配
 
 在支持 `PLAMATRIX_TENSOR_DISTANCE_API` 的安装包上，HCT 和 SIFT 使用公开的
 `TensorStream::nearest2` 同时计算两个方向的最近和次近候选。HCT 极性组共享一个流，
-各组单独等待完成事件。原有比值筛选、互检、身份映射和局部过滤继续使用原流程。
+各组单独等待完成事件。SIFT 仍使用原来的比值筛选和互检。
 取消在提交前和结果消费时检查，已排入流的任务需要完成。大任务的取消可能需要等候全部分块。
+
+CUDA 下的 HCT 直接上传 `UInt8[N,64]`，其中 MLDB 有效位为 498 位，剩余位按 `HctFeatures::validate` 要求为零。
+对先负后正的连续极性组，索引缓存保存原描述子和原行号的切片。外部传入的交错极性仍按原顺序收集各组。
+新版 PlaMatrix 每个 64×64 距离块同时统计行、列前两名，距离相同优先小行号。每个双向任务的候选工作区最多 2 MiB。
+只提供通用 `nearest2` 的版本仍可接受 UInt8。CPU Tensor 和没有距离接口的旧包保留 32 列 Int64 打包路径。
+若另有 `plamatrix/tensor/ops/hct_matching.h`，HCT 将各极性组的 Int64 双向结果直接传给
+`hct_match_candidates`。每个方向只统计通过严格比值检验的查询，删除目标冲突后按检测点对去重。
+距离并列时沿用原始组序、正向优先和组内行序。筛选前计数、规范位置和获胜方向均保留。
+`hct_local_mask` 使用两侧各自的第五邻居上中位数和平方半径，逐行检查至少三个共同邻居。
+筛选仍在设备上完成。没有这些接口时仍走原组合算子。
+新版 `search_ms` 包含方向去重和规范排序，跨版本比较请用完整的 `match_ms`。
+
+测量方法及结果见 [高斯金字塔、Laplacian 与匹配调度](HCT_PYRAMID_SCHEDULING.md) 和
+[Hamming 与双向 Top-2 对照](HCT_HAMMING_TOP2.md)。
 
 启用 `PLAMATCH_BUILD_BENCHMARKS` 和 `PLAMATCH_WITH_PLAMATRIX` 后，在构建目录运行
 `./plamatch_matching_benchmark hct-gpu 7 hct.csv` 和
@@ -104,7 +129,7 @@ SIFT 距离改为设备平方差归约，不用范数减点积；现在 ratio、
 
 ## 内存与性能
 
-描述子按有限采样批次处理，CUDA 方向/描述子单批基础采样预算为 524288 点，CPU 为 131072 点，分别最多 128/64 行；单行本身超过预算时仍处理一行。SIFT 每个基础采样有 8 个三线性投票。MLDB 分批 128 行，描述子输出预分配后分批写入。一次提取内复用只读常量，调用结束即释放缓存；没有跨调用持久显存缓存。HCT 方向按精化允许的尺度偏移上界缩小采样网格，保持所有有效票的原顺序。排序在 N≤512 时使用稳定的两两比较排名，单张矩阵最多 262144 个元素；超过阈值使用 O(N log²N) 排序网络，避免大特征集平方内存。匹配距离块为 HCT 128×512×32 Int64、SIFT 128×512×128 float 量级。HCT 将相邻字节显式打包成非负 16 位值，使用 UInt8 popcount 表并以 Int64 求和，保留精确汉明距离；单个展开 Int64 缓冲不超过 16 MiB，top-2 跨块留在设备。SIFT 匹配只上传描述子，不再打包它不读取的 HCT 身份/几何字段。
+描述子按有限采样批次处理，CUDA 方向/描述子单批基础采样预算为 524288 点，CPU 为 131072 点，分别最多 128/64 行；单行本身超过预算时仍处理一行。SIFT 每个基础采样有 8 个三线性投票。MLDB 分批 128 行，描述子输出预分配后分批写入。一次提取内复用只读常量，调用结束即释放缓存；没有跨调用持久显存缓存。HCT 方向按精化允许的尺度偏移上界缩小采样网格，保持所有有效票的原顺序。排序在 N≤512 时使用稳定的两两比较排名，单张矩阵最多 262144 个元素；超过阈值使用 O(N log²N) 排序网络，避免大特征集平方内存。旧版组合算子的匹配距离块为 HCT 128×512×32 Int64、SIFT 128×512×128 float 量级。该路径将 HCT 相邻字节显式打包成非负 16 位值，使用 UInt8 popcount 表并以 Int64 求和，保留精确汉明距离；单个展开 Int64 缓冲不超过 16 MiB，top-2 跨块留在设备。SIFT 匹配只上传描述子，不再打包它不读取的 HCT 身份/几何字段。
 
 HCT 局部邻域当前是分块穷举，峰值工作缓冲有界，但总工作量为 O(M²)，大匹配集应继续优化为空间索引。CUDA 大样本局部过滤的第五邻距上中位数使用最多 31 次非负 Float32 位序计数归约，不再生成前 N/2 项；仅标量计数回读，保持精确阈值。设备 Gaussian 金字塔目前为后续按组描述子计算保留，输入大时显存峰值需要实测；解码工作缓冲限额不等于提取器显存限额。
 

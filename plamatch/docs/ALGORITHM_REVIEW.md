@@ -4,7 +4,7 @@
 
 ## 当前抽库状态
 
-HCT 的 CPU LoG/方向/MLDB、空间选择及局部 AABB 数学已抽入 src/hct，删除了原工程的回放、转储和 GPU 分支。HCTree 改用实例私有 mt19937 与稳定节点优先队列；不承诺原进程随机流或旧 tie 行为的逐位一致。公开像点坐标改为整数像素中心。当前不提供 coarse/guided。独立 SIFT、自有 PNG/JPEG 与可选 PlaMatrix Matrix 路径已实现，详见 [当前架构](PROJECT_ARCHITECTURE.md) 和 [实施状态](IMPLEMENTATION_PLAN.md)。以下是原目录的来源审阅，原工程的历史测试通过声明不作为本库测试结果。
+HCT 的 CPU LoG/方向/MLDB、空间选择及局部 AABB 数学已抽入 src/hct，删除了原工程的回放、转储和 GPU 分支。普通 HCTree 使用实例私有 mt19937 与稳定节点优先队列。公开像点坐标改为整数像素中心。CPU 引导 HCT 另有独立的批次建树和空间扩展接口。像对预选仍由调用方负责。独立 SIFT、自有 PNG/JPEG 与可选 PlaMatrix 路径已实现，详见 [当前架构](PROJECT_ARCHITECTURE.md) 和 [实施状态](IMPLEMENTATION_PLAN.md)。以下是原目录的来源审阅，原工程的历史测试通过声明不作为本库测试结果。
 
 ## 1. 主要结论
 

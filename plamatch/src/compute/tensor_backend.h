@@ -18,6 +18,7 @@ namespace plamatch::tensor_detail
     std::string deviceName(pm::Device device);
     std::string executionName(const ExecutionOptions& execution);
     pm::Tensor upload(const GrayImage& image, pm::Device device);
+    void checkPixels(const pm::Tensor& input);
     GrayImage downloadImage(const pm::Tensor& image);
     pm::Tensor gaussianBlur(const pm::Tensor& image,
                             double sigma,

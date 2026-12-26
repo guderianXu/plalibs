@@ -6,6 +6,7 @@
 #include <plamatrix/nn/functional.h>
 
 #include "tensor_backend.h"
+#include "../image_ops.h"
 #include "tensor_transfer.h"
 #include "tensor_constants.h"
 
@@ -91,25 +92,10 @@ namespace plamatch::tensor_detail
                             pm::Index tile_sample_budget)
     {
         namespace F = pm::nn::functional;
-        if (!std::isfinite(sigma) || sigma <= 0 || sigma > 100)
-        {
-            throw std::invalid_argument("Gaussian sigma must be in (0,100]");
-        }
-        const int radius = static_cast<int>(4 * sigma + 1);
+        auto kernel = detail::gaussianKernel(sigma);
+        const int radius = static_cast<int>(kernel.size()) - 1;
         if (tile_sample_budget != 0 && tile_sample_budget < radius)
             throw std::invalid_argument("Gaussian tile budget must hold at least one radius");
-        std::vector<float> kernel(static_cast<std::size_t>(radius + 1));
-        const float variance = static_cast<float>(sigma * sigma);
-        double sum = -1;
-        for (int i = 0; i <= radius; ++i)
-        {
-            kernel[i] = static_cast<float>(std::exp(-0.5 * i * i / variance));
-            sum += static_cast<double>(kernel[i] * 2);
-        }
-        for (auto& value : kernel)
-        {
-            value = static_cast<float>(value / sum);
-        }
 #ifdef PLAMATCH_HAS_IMAGE_FILTERS
         if (!batch_small_images && image.is_cuda() && image.dtype() == pm::kFloat32 &&
             radius <= 32 && tile_sample_budget == 0)

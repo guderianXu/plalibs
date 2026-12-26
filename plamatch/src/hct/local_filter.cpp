@@ -1,12 +1,14 @@
 // Spatial AABB filter adapted from the existing PlaMatch-HCT CPU implementation.
 #include <algorithm>
 #include <cmath>
-#include <iterator>
+#include <array>
 #include <numeric>
 #include <queue>
 
 #include "../common.h"
+#include "../parallel_rows.h"
 #include "index.h"
+#include "guided_internal.h"
 namespace plamatch::hct_detail
 {
     namespace
@@ -37,8 +39,13 @@ namespace plamatch::hct_detail
 
             std::vector<Neighbor> nearest(std::size_t query, std::size_t count) const
             {
+                return nearest(static_cast<float>(_points[query].x), static_cast<float>(_points[query].y), count);
+            }
+
+            std::vector<Neighbor> nearest(float query_x, float query_y, std::size_t count) const
+            {
                 std::vector<Neighbor> result;
-                result.reserve(std::min(count, _points.size()));
+                result.reserve(std::min(count + 1, _points.size()));
                 if (_root == _invalidNode || count == 0)
                     return result;
                 struct Branch
@@ -59,8 +66,6 @@ namespace plamatch::hct_detail
                 };
                 std::priority_queue<Branch, std::vector<Branch>, BranchCompare> pending;
                 pending.push({0.0F, _root});
-                const float query_x = static_cast<float>(_points[query].x);
-                const float query_y = static_cast<float>(_points[query].y);
                 while (!pending.empty())
                 {
                     Branch branch = pending.top();
@@ -251,42 +256,64 @@ namespace plamatch::hct_detail
             std::size_t _root = _invalidNode;
         };
 
-        float median_fifth_neighbor_distance(const SpatialNeighborIndex& index, const std::vector<Vec2>& points)
+        float localThreshold(std::vector<float>& distances)
         {
-            std::vector<float> distances;
-            distances.reserve(points.size());
-            for (std::size_t query = 0; query < points.size(); ++query)
-            {
-                const std::vector<Neighbor> nearest = index.nearest(query, 5);
-                distances.push_back(nearest.front().squared_distance);
-                for (const Neighbor& neighbor : nearest)
-                    distances.back() = std::max(distances.back(), neighbor.squared_distance);
-            }
             const auto middle = distances.begin() + static_cast<std::ptrdiff_t>(distances.size() / 2);
             std::nth_element(distances.begin(), middle, distances.end());
-            return *middle;
+            return *middle * 4.0F;
         }
 
-        std::vector<std::size_t> accepted_neighbors(const SpatialNeighborIndex& index,
-                                                    std::size_t query,
-                                                    float local_threshold,
-                                                    float global_threshold)
+        struct Neighborhoods
         {
-            const std::vector<Neighbor> nearest = index.nearest(query, 10);
-            std::vector<std::size_t> accepted;
-            accepted.reserve(nearest.size());
-            for (std::size_t rank = 0; rank < nearest.size(); ++rank)
+            std::array<Neighbor, 10> first, second;
+        };
+
+        bool consistent(std::span<const Neighbor> a, std::span<const Neighbor> b,
+                        float local_a, float local_b, float global_a, float global_b)
+        {
+            // Each index visits a leaf once, so an id can contribute at most one vote.
+            int votes = 0;
+            for (std::size_t i = 0; i < a.size(); ++i)
             {
-                const float threshold = rank < 5 ? local_threshold : global_threshold;
-                if (nearest[rank].squared_distance <= threshold)
-                    accepted.push_back(nearest[rank].match);
+                if (a[i].squared_distance > (i < 5 ? local_a : global_a)) continue;
+                for (std::size_t j = 0; j < b.size(); ++j)
+                {
+                    if (a[i].match != b[j].match || b[j].squared_distance > (j < 5 ? local_b : global_b))
+                        continue;
+                    if (++votes == 3) return true;
+                    break;
+                }
             }
-            std::sort(accepted.begin(), accepted.end());
-            accepted.erase(std::unique(accepted.begin(), accepted.end()), accepted.end());
-            return accepted;
+            return false;
         }
 
     } // namespace
+    std::vector<std::size_t> nearestSeedCells(std::span<const std::size_t> counts, std::size_t columns)
+    {
+        std::vector<Vec2> locations;
+        std::vector<std::size_t> occupied, nearest(counts.size(), counts.size());
+        for (std::size_t i = 0; i < counts.size(); ++i)
+        {
+            if (!counts[i])
+                continue;
+            locations.push_back({static_cast<double>(i % columns), static_cast<double>(i / columns)});
+            occupied.push_back(i);
+        }
+        const SpatialNeighborIndex tree(locations);
+        for (std::size_t i = 0; i < counts.size(); ++i)
+        {
+            if (counts[i])
+                nearest[i] = i;
+            else
+            {
+                const auto found = tree.nearest(static_cast<float>(i % columns), static_cast<float>(i / columns), 1);
+                if (!found.empty() && found.front().squared_distance <= 16.0F)
+                    nearest[i] = occupied[found.front().match];
+            }
+        }
+        return nearest;
+    }
+
     std::vector<Match> filterLocal(const HctFeatures& first,
                                    const HctFeatures& second,
                                    const std::vector<Match>& matches,
@@ -294,28 +321,63 @@ namespace plamatch::hct_detail
     {
         if (matches.size() <= 7)
             return {};
+        const auto n = matches.size();
         std::vector<Vec2> first_points, second_points;
+        first_points.reserve(n);
+        second_points.reserve(n);
         for (const auto& match : matches)
         {
             first_points.push_back({first.keypoints[match.first].x, first.keypoints[match.first].y});
             second_points.push_back({second.keypoints[match.second].x, second.keypoints[match.second].y});
         }
         const SpatialNeighborIndex first_index(first_points), second_index(second_points);
-        const float first_local = median_fifth_neighbor_distance(first_index, first_points) * 4.0F;
-        const float second_local = median_fifth_neighbor_distance(second_index, second_points) * 4.0F;
-        const float first_radius = static_cast<float>(std::max(first.width, first.height)) * 0.050000001F;
-        const float second_radius = static_cast<float>(std::max(second.width, second.height)) * 0.050000001F;
-        std::vector<Match> output;
-        for (std::size_t query = 0; query < matches.size(); ++query)
+        // The fifth distance is the same for k=5 and k=10, including tied
+        // distances. Keep exactly the k=10 visit order for the later id test.
+        constexpr std::size_t max_cached = 16 * 1024 * 1024 / sizeof(Neighborhoods);
+        std::vector<Neighborhoods> cache(n <= max_cached ? n : 0);
+        std::vector<float> fifth_a(n), fifth_b(n);
+        const auto workers = std::max<std::size_t>(1, std::min<std::size_t>(
+            {8, std::thread::hardware_concurrency(), n / 128}));
+        detail::parallelRows(n, workers, [&](std::size_t, std::size_t begin, std::size_t end)
         {
-            detail::checkCancelled(execution);
-            const auto a = accepted_neighbors(first_index, query, first_local, first_radius * first_radius);
-            const auto b = accepted_neighbors(second_index, query, second_local, second_radius * second_radius);
-            std::vector<std::size_t> common;
-            std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(common));
-            if (common.size() >= 3)
-                output.push_back(matches[query]);
-        }
+            for (auto i = begin; i < end; ++i)
+            {
+                detail::checkCancelled(execution);
+                const auto a = first_index.nearest(i, cache.empty() ? 5 : 10);
+                const auto b = second_index.nearest(i, cache.empty() ? 5 : 10);
+                fifth_a[i] = a[4].squared_distance;
+                fifth_b[i] = b[4].squared_distance;
+                if (cache.empty()) continue;
+                std::copy(a.begin(), a.end(), cache[i].first.begin());
+                std::copy(b.begin(), b.end(), cache[i].second.begin());
+            }
+        });
+        const float local_a = localThreshold(fifth_a), local_b = localThreshold(fifth_b);
+        const auto squaredRadius = [](const HctFeatures& image)
+        {
+            const float r = static_cast<float>(std::max(image.width, image.height)) * 0.050000001F;
+            return r * r;
+        };
+        const float radius_a = squaredRadius(first), radius_b = squaredRadius(second);
+        const auto k = std::min<std::size_t>(10, n);
+        std::vector<unsigned char> keep(n);
+        // Beyond the cache budget, recompute in parallel with bounded scratch.
+        detail::parallelRows(n, cache.empty() ? workers : 1, [&](std::size_t, std::size_t begin, std::size_t end)
+        {
+            for (auto i = begin; i < end; ++i)
+            {
+                detail::checkCancelled(execution);
+                keep[i] = cache.empty()
+                    ? consistent(first_index.nearest(i, 10), second_index.nearest(i, 10),
+                                 local_a, local_b, radius_a, radius_b)
+                    : consistent(std::span(cache[i].first).first(k), std::span(cache[i].second).first(k),
+                                 local_a, local_b, radius_a, radius_b);
+            }
+        });
+        std::vector<Match> output;
+        output.reserve(std::count(keep.begin(), keep.end(), 1));
+        for (std::size_t i = 0; i < n; ++i)
+            if (keep[i]) output.push_back(matches[i]);
         return output;
     }
 } // namespace plamatch::hct_detail
