@@ -138,6 +138,18 @@ int main(int argc, char** argv)
         assert(out.calibration.initialFocalPixels == options.focalLengthPixels);
         assert(!out.calibration.testedPairs);
     }
+    assert(out.reconstruction.calibrationGroups.size() == 1);
+    const auto& report = out.reconstruction.calibrationGroups.front();
+    assert(report.initialFocalPixels == out.calibration.initialFocalPixels);
+    assert(report.source == out.calibration.source && report.finalFocalPixels > 0);
+    assert(report.effectiveIntrinsicMask == out.reconstruction.effectiveIntrinsicMask);
+    assert(report.imageIds.size() == 6);
+    if (automatic)
+    {
+        assert(report.confidence == FocalConfidence::Low);
+        assert(report.observability == FocalObservability::Weak);
+        assert(std::find(report.reasons.begin(), report.reasons.end(), "diagonal_prior") != report.reasons.end());
+    }
     if (ordinary)
     {
         assert(out.features.size() == 6 && out.pairs.size() == 15);

@@ -86,10 +86,14 @@ configure_file(
 add_library(plasfm STATIC
     src/api.cpp
     src/quality.cpp
+    src/calibration.cpp
+    src/components/world_alignment.cpp
     src/bundle/frame_bundle.cpp
     src/bundle/input_poses.cpp
     src/bundle/frame_structure.cpp
     src/components/component_graph.cpp
+    src/components/recovery.cpp
+    src/components/cross_resection.cpp
     src/components/sim3_fit.cpp
     src/geometry/camera_geometry.cpp
     src/geometry/real_roots.cpp
@@ -100,6 +104,7 @@ add_library(plasfm STATIC
     src/initialization/track_pair.cpp
     src/initialization/inverse_depth.cpp
     src/registration/resection.cpp
+    src/registration/evidence.cpp
     src/registration/incremental.cpp
     src/registration/frame_tracks.cpp
     src/registration/p3p.cpp
@@ -233,6 +238,18 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_frame_structure_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_frame_structure_test COMMAND plasfm_frame_structure_test)
 
+    add_executable(plasfm_world_alignment_test tests/world_alignment_test.cpp)
+    target_link_libraries(plasfm_world_alignment_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_world_alignment_test COMMAND plasfm_world_alignment_test)
+
+    add_executable(plasfm_calibration_groups_test tests/calibration_groups_test.cpp)
+    target_link_libraries(plasfm_calibration_groups_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_calibration_groups_test COMMAND plasfm_calibration_groups_test)
+
+    add_executable(plasfm_weak_graph_test tests/weak_graph_test.cpp)
+    target_link_libraries(plasfm_weak_graph_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_weak_graph_test COMMAND plasfm_weak_graph_test)
+
     add_executable(plasfm_external_matches_test tests/external_matches_test.cpp)
     target_link_libraries(plasfm_external_matches_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_external_matches_test COMMAND plasfm_external_matches_test)
@@ -283,6 +300,9 @@ if(PLASFM_BUILD_TESTS)
         endforeach()
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(Python3_Interpreter_FOUND)
+            add_test(NAME plasfm_photo_diagnostics_test
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/photo_diagnostics_test.py"
+                    $<TARGET_FILE:plasfm_photos> "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos/images")
             execute_process(COMMAND "${Python3_EXECUTABLE}" -c "import numpy"
                 RESULT_VARIABLE _plasfm_numpy OUTPUT_QUIET ERROR_QUIET)
         endif()

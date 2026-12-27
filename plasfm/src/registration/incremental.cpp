@@ -1,5 +1,6 @@
 #include "plasfm/registration/incremental.hpp"
 #include "next_pose.hpp"
+#include "evidence.hpp"
 
 #include <algorithm>
 #include <unordered_map>
@@ -85,7 +86,7 @@ std::optional<detail::NextPose> detail::selectNextPose(
     const std::vector<TrackInput>& tracks,
     const std::vector<PointResult>& points,
     const std::unordered_set<EntityId>& registered,
-    bool allowSparseRecovery, const Callbacks& callbacks)
+    bool allowSparseRecovery, const Callbacks& callbacks, std::vector<RegistrationFailure>* failures)
 {
     std::unordered_map<EntityId, std::vector<ResectionObservation>> byImage;
     visitCorrespondences(tracks, points, [&](const Observation& obs, const PointResult& point) {
@@ -103,6 +104,13 @@ std::optional<detail::NextPose> detail::selectNextPose(
         return incrementalCandidateBetter({a->id, byImage.at(a->id).size()},
                                           {b->id, byImage.at(b->id).size()});
     });
+    if (failures)
+    {
+        failures->clear();
+        for (const auto& image : images)
+            if (!registered.contains(image.id) && byImage[image.id].size() < 5)
+                failures->push_back(evidence(image, byImage.at(image.id), 5));
+    }
     std::optional<NextPose> best;
     std::size_t completed = 0;
     for (const auto* image : candidates)
@@ -127,6 +135,8 @@ std::optional<detail::NextPose> detail::selectNextPose(
         ++completed;
         if (callbacks.cancelled())
             return std::nullopt;
+        if (failures && !estimate.succeeded())
+            failures->push_back(evidence(*image, observations, options.minimumCorrespondences, &estimate));
         const auto support = estimate.acceptedTrackIds.size();
         if (estimate.succeeded() && estimate.pose &&
             (!best || incrementalCandidateBetter({image->id, support}, {best->imageId, best->support})))

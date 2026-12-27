@@ -1,7 +1,7 @@
 #pragma once
 
 #include "plasfm/problem.hpp"
-#include "plasfm/callbacks.hpp"
+#include "plasfm/result.hpp"
 
 #include <placamera/frame_camera.h>
 #include <plamatrix/dense/matrix.h>
@@ -22,6 +22,7 @@ std::vector<placamera::Pose> relativePoses(const plamatrix::Matrix3d& essential,
 // these two images, in the same order as the arguments.
 std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageInput& second,
                                            const std::vector<TrackInput>& tracks, std::uint64_t seed,
-                                           bool unknownFocal, const Callbacks& callbacks = {});
+                                           bool unknownFocal, const Callbacks& callbacks,
+                                           RegistrationFailure& failure);
 
 } // namespace plasfm::initialization::detail

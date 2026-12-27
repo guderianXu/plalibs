@@ -39,6 +39,9 @@ struct TwoViewResult
     std::size_t cheiralityInliers = 0;
     std::vector<EntityId> acceptedMatchIds;
     std::string message;
+    /** Greatest cheirality count over pose branches, before robust pixel gating. */
+    std::size_t positiveDepth = 0;
+    bool evaluatedPose = false;
 
     bool succeeded() const noexcept
     {

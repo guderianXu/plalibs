@@ -33,9 +33,13 @@ int process(std::span<const fs::path> args)
     {
         std::cout << "plasfm_photos --output DIR [--focal-px F|auto] [--require-geometric-focal] "
                      "[--matcher guided-hct|hct] [--masks DIR] [--pairs FILE] [--adaptive] "
+                     "[--recover-components] [--fixed-intrinsics] [--max-focal-drift FRACTION] "
                      "[--keypoints-per-mpx N] [--tiepoint-limit N] [--downscale N] IMAGE...\n"
                      "Default: infer a shared focal length from image pairs. Weak motion uses a diagonal prior "
-                     "unless --require-geometric-focal is set.\n";
+                     "unless --require-geometric-focal is set.\n"
+                     "--pairs, track_pair_selected and *_1based fields use one-based image IDs.\n"
+                     "Legacy geometry TSV image indices, source_seed_images and *_0based fields are zero-based.\n"
+                     "--recover-components saves unresolved local models in separate component_ID directories.\n";
         return args.empty() ? 2 : 0;
     }
     for (std::size_t i = 0; i < args.size(); ++i)
@@ -70,6 +74,17 @@ int process(std::span<const fs::path> args)
         }
         else if (arg == "--masks")
             masks = next();
+        else if (arg == "--max-focal-drift")
+        {
+            const auto limit = number<double>(next());
+            if (!std::isfinite(limit) || limit < 0)
+                throw std::invalid_argument("expected a nonnegative fractional focal drift limit");
+            options.solver.quality.maximumRelativeFocalDrift = limit;
+        }
+        else if (arg == "--recover-components")
+            options.solver.recoverComponents = true;
+        else if (arg == "--fixed-intrinsics")
+            options.solver.intrinsicPolicy = IntrinsicPolicy::Fixed;
         else if (arg == "--adaptive")
             options.solver.refineSharedIntrinsics = false;
         else if (arg == "--matcher")
@@ -124,9 +139,20 @@ int process(std::span<const fs::path> args)
                   << '\n';
     for (const auto& d : result.diagnostics)
         std::cout << d.code << " " << d.message << '\n';
+    std::cout << "status=" << tools::statusName(result.status) << " components=" << result.components.size() << '\n';
     if (result.initialImageIds)
-        std::cout << "source_seed_images=" << (*result.initialImageIds)[0] - 1 << ','
-                  << (*result.initialImageIds)[1] - 1 << '\n';
+    {
+        const auto [a, b] = *result.initialImageIds;
+        const auto first = images.at(a - 1).path.filename().u8string();
+        const auto second = images.at(b - 1).path.filename().u8string();
+        std::cout << "seed_image_ids_1based=" << a << ',' << b << '\n'
+                  << "seed_image_indices_0based=" << a - 1 << ',' << b - 1 << '\n'
+                  << "seed_filenames=" << std::string(first.begin(), first.end()) << ','
+                  << std::string(second.begin(), second.end()) << '\n'
+                  << "source_seed_images=" << a - 1 << ',' << b - 1 << '\n';
+    }
+    if (!result.attempts.empty())
+        tools::exportDiagnostics(output, out, images);
     if (result.succeeded() || result.status == Status::PartialSuccess)
         tools::exportPhotos(output, out);
     return result.succeeded() ? 0 : 1;

@@ -18,6 +18,7 @@ struct ImageInput
     EntityId id = 0;
     placamera::ImageId sourceId;
     placamera::RasterModelPtr camera;
+    EntityId calibrationGroupId = 0; ///< Zero denotes the default shared sensor.
 };
 
 struct Observation
@@ -113,6 +114,8 @@ struct Problem
     std::vector<TrackInput> tracks;
     std::vector<ComponentTie> componentTies;
     Constraints constraints;
+    /** Optional initialized structure in the supplied pose frame. Not a constraint. */
+    std::vector<PointSeed> pointSeeds;
 };
 
 bool validate(const Problem& problem, std::vector<struct Diagnostic>* diagnostics = nullptr);

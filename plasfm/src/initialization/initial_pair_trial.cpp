@@ -1,4 +1,5 @@
 #include "plasfm/initialization/initial_pair_trial.hpp"
+#include "../work.hpp"
 #include "../registration/next_pose.hpp"
 #include "../bundle/policy.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
@@ -265,6 +266,8 @@ InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
                                           const Options& options,
                                           const PairTrialOptions& settings)
 {
+    plasfm::detail::WorkTimer timer(&AttemptWork::initialPairs, candidate.inlierCount);
+    plasfm::detail::BundlePhase phase(&AttemptWork::trialBundle);
     InitialPairTrial trial;
     trial.candidate = candidate;
     trial.score.firstImageId = candidate.firstImageId;

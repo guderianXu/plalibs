@@ -98,6 +98,9 @@ int main()
         return 1;
     }
 
+    if (independent.attempts.empty() || independent.attempts.back().work.elapsedSeconds <= 0 ||
+        independent.attempts.back().method != plasfm::AttemptMethod::Components)
+        return 1;
     plasfm::Problem withIsolated = problem;
     const auto isolated = makeCamera(frame, "component-isolated", "component-isolated", 10.0);
     withIsolated.images.push_back({5, isolated->imageId(), isolated});
@@ -107,7 +110,9 @@ int main()
         [](const plasfm::CameraResult& camera) { return camera.imageId == 5; });
     if (isolatedResult.status != plasfm::Status::PartialSuccess || isolatedResult.cameras.size() != 5 ||
         isolatedResult.components.size() != 3 || isolatedCamera == isolatedResult.cameras.end() ||
-        isolatedCamera->registered || isolatedCamera->model != isolated)
+        isolatedCamera->registered || isolatedCamera->model != isolated ||
+        isolatedResult.registrationFailures.size() != 1 ||
+        isolatedResult.registrationFailures.front().reason != "no_input_observations")
     {
         return 1;
     }
@@ -129,6 +134,24 @@ int main()
     {
         return 1;
     }
+    if (result.attempts.back().work.finalBundle.calls == 0 ||
+        std::any_of(result.points.begin(), result.points.end(), [&](const auto& p) {
+            return p.componentId != result.components.front().id;
+        }))
+        return 1;
+    auto grouped = problem;
+    for (auto& image : grouped.images)
+        image.calibrationGroupId = image.id < 3 ? 51 : 88;
+    plasfm::Options masks;
+    masks.intrinsicPolicy = plasfm::IntrinsicPolicy::Mask;
+    masks.intrinsicGroupMasks[51][4] = true;
+    masks.intrinsicGroupMasks[88] = {};
+    const auto twoLenses = plasfm::run(grouped, masks);
+    if (!twoLenses.succeeded() || twoLenses.calibrationGroups.size() != 2 ||
+        !twoLenses.effectiveIntrinsicMask[4] ||
+        std::any_of(twoLenses.calibrationGroups.begin(), twoLenses.calibrationGroups.end(),
+            [&](const auto& g) { return g.effectiveIntrinsicMask != masks.intrinsicGroupMasks.at(g.groupId); }))
+        return 1;
     const auto pending = std::find_if(
         result.diagnostics.begin(), result.diagnostics.end(), [](const plasfm::Diagnostic& diagnostic) {
             return diagnostic.code == "component_merge_pending";

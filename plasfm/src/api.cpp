@@ -1,5 +1,7 @@
 #include "plasfm/sfm.hpp"
 #include "quality.hpp"
+#include "work.hpp"
+#include "components/recovery.hpp"
 #include "bundle/policy.hpp"
 #include "bundle/frame_refinement.hpp"
 #include "bundle/input_poses.hpp"
@@ -11,6 +13,7 @@
 #include "plasfm/initialization/initial_pair_trial.hpp"
 #include "plasfm/initialization/two_view_initialize.hpp"
 #include "registration/next_pose.hpp"
+#include "registration/evidence.hpp"
 #include "registration/frame_tracks.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 
@@ -116,6 +119,7 @@ std::vector<PointResult> triangulatePointResults(
     const std::unordered_set<EntityId>* activeImageIds,
     TriangulationAttempts* attempts = nullptr)
 {
+    detail::WorkTimer timer(&AttemptWork::structure, tracks.size());
     std::unordered_map<EntityId, const ImageInput*> imagesById;
     imagesById.reserve(problem.images.size());
     for (const ImageInput& image : problem.images)
@@ -632,6 +636,8 @@ bool mergeComponentResults(const Problem& problem,
         merged.imageIds.erase(std::unique(merged.imageIds.begin(), merged.imageIds.end()), merged.imageIds.end());
         std::sort(merged.pointIds.begin(), merged.pointIds.end());
         merged.pointIds.erase(std::unique(merged.pointIds.begin(), merged.pointIds.end()), merged.pointIds.end());
+        for (auto& point : aggregate.points)
+            point.componentId = merged.id;
         aggregate.components = {std::move(merged)};
         const Diagnostic diagnostic{DiagnosticSeverity::Info,
                                     "component_merged",
@@ -662,7 +668,7 @@ bool refineMergedBundle(const Problem& problem,
         {
             return false;
         }
-        images.push_back({input.id, input.sourceId, camera->second->model});
+        images.push_back({input.id, input.sourceId, camera->second->model, input.calibrationGroupId});
     }
     if (images.size() < 2)
     {
@@ -765,6 +771,7 @@ bool refineMergedBundle(const Problem& problem,
             if (!model)
                 return false;
             camera.model = model.value();
+            camera.effectiveIntrinsicMask = bundleResult.committedGroupMasks.at(images[index].calibrationGroupId);
         }
     }
     aggregate.effectiveIntrinsicMask = bundleResult.committedCalibrationMask;
@@ -799,10 +806,14 @@ Result runIndependentComponents(const Problem& problem,
             allSucceeded = false;
             continue;
         }
-        auto local = run(partition, options, callbacks);
+        auto localOptions = bundle::detail::optionsForSubset(options, partition);
+        if (!problem.componentTies.empty())
+            localOptions.recoverComponents = false;
+        auto local = run(partition, localOptions, callbacks);
         for (auto& attempt : local.attempts)
         {
-            attempt.componentId = graph.components[index].id;
+            if (!attempt.componentId)
+                attempt.componentId = graph.components[index].id;
             aggregate.attempts.push_back(std::move(attempt));
         }
         for (std::size_t i = 0; i < local.effectiveIntrinsicMask.size(); ++i)
@@ -811,6 +822,10 @@ Result runIndependentComponents(const Problem& problem,
         aggregate.points.insert(aggregate.points.end(), local.points.begin(), local.points.end());
         aggregate.tracks.insert(aggregate.tracks.end(), local.tracks.begin(), local.tracks.end());
         aggregate.components.insert(aggregate.components.end(), local.components.begin(), local.components.end());
+        aggregate.registrationFailures.insert(aggregate.registrationFailures.end(),
+            local.registrationFailures.begin(), local.registrationFailures.end());
+        aggregate.componentMerges.insert(aggregate.componentMerges.end(),
+            local.componentMerges.begin(), local.componentMerges.end());
         aggregate.diagnostics.insert(aggregate.diagnostics.end(), local.diagnostics.begin(), local.diagnostics.end());
         allSucceeded = allSucceeded && local.succeeded();
         sawUnsupportedComponent = sawUnsupportedComponent || local.status == Status::UnsupportedCameraModel;
@@ -1123,6 +1138,7 @@ bool refineRegisteredBundle(const std::vector<EntityId>& registeredOrder,
     {
         bundleOptions.pointSeeds.push_back({point.id, point.position.position});
     }
+    detail::BundlePhase phase(bundleOptions.refineScaleCameraPose ? &AttemptWork::finalBundle : &AttemptWork::localBundle);
     auto bundleResult =
         bundle::solveFrameBundle(images, activeTracks, bundleOptions);
     if (bundleResult.rejection)
@@ -1221,7 +1237,7 @@ bool registerIncrementalImages(const Problem& problem,
             break;
         }
         const auto selected = registration::detail::selectNextPose(
-            geometryProblem.images, tracks, result.points, registered, true, callbacks);
+            geometryProblem.images, tracks, result.points, registered, true, callbacks, &result.registrationFailures);
         if (callbacks.cancelled())
             return true;
         if (!selected)
@@ -1262,6 +1278,8 @@ bool registerIncrementalImages(const Problem& problem,
         result.diagnostics.push_back(diagnostic);
         publishDiagnostic(diagnostic, callbacks);
     }
+    if (registered.size() == geometryProblem.images.size())
+        result.registrationFailures.clear();
     return false;
 }
 
@@ -1490,6 +1508,18 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
         callbacks.onProgress(Stage::TrackConstruction, 0.0);
     }
 
+    for (const auto& [group, mask] : options.intrinsicGroupMasks)
+    {
+        if (options.intrinsicPolicy != IntrinsicPolicy::Mask || !bundle::detail::validMask(mask) ||
+            std::none_of(problem.images.begin(), problem.images.end(),
+                         [group](const auto& image) { return image.calibrationGroupId == group; }))
+        {
+            result.status = Status::InvalidInput;
+            result.diagnostics.push_back({DiagnosticSeverity::Error, "invalid_group_mask",
+                "per-group masks need Mask policy, a valid parameter selection and a matching input sensor"});
+            return result;
+        }
+    }
     if (options.intrinsicPolicy == IntrinsicPolicy::Mask && !bundle::detail::validMask(options.intrinsicMask))
     {
         result.status = Status::InvalidInput;
@@ -1498,27 +1528,29 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
         return result;
     }
     if (options.intrinsicPolicy == IntrinsicPolicy::Adaptive ||
-        (options.intrinsicPolicy == IntrinsicPolicy::Mask && bundle::detail::hasParameters(options.intrinsicMask)))
+        (options.intrinsicPolicy == IntrinsicPolicy::Mask && (bundle::detail::hasParameters(options.intrinsicMask) ||
+            !options.intrinsicGroupMasks.empty())))
     {
         using Numeric = placamera::FramePinholeNumericState;
-        std::optional<Numeric> sensor;
+        std::map<EntityId, std::optional<Numeric>> sensors;
         for (const auto& image : problem.images)
         {
             const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+            auto& sensor = sensors[image.calibrationGroupId];
             if (frame && !sensor)
                 sensor = Numeric::fromModel(*frame);
             if (!frame || !bundle::detail::compatibleSensors(*sensor, Numeric::fromModel(*frame)))
             {
                 result.status = Status::InvalidInput;
                 result.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
-                    "shared calibration requires compatible perspective cameras for all views"});
+                    "shared calibration requires compatible perspective cameras within each group"});
                 return result;
             }
         }
     }
     const auto& constraints = problem.constraints;
     const bool useInputPoses = options.poseMode == PoseMode::Known || options.poseMode == PoseMode::RefineInput;
-    if ((!useInputPoses && (!constraints.fixedCameraIds.empty() || !constraints.fixedPoints.empty() ||
+    if ((!useInputPoses && (!problem.pointSeeds.empty() || !constraints.fixedCameraIds.empty() || !constraints.fixedPoints.empty() ||
                             !constraints.pointConstraints.empty() || !constraints.posePriors.empty())) ||
         (useInputPoses && options.initializeFromTracks))
     {
@@ -1544,6 +1576,7 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
         auto rawOptions = options;
         rawOptions.refineFocalDuringRegistration &= bundle::detail::focalMayChange(options);
         auto trackAttempt = [&](bool robustPair) {
+            detail::AttemptTimer timer(robustPair);
             auto candidate = registration::detail::reconstructTracks(problem, rawOptions, callbacks, robustPair);
             if (candidate.succeeded() || candidate.status == Status::PartialSuccess)
                 publishTracks(problem.tracks, candidate);
@@ -1552,11 +1585,15 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
             bundle::detail::resolveScale(candidate, constraints.scaleBars);
             detail::assess(problem, candidate, options,
                            robustPair ? AttemptMethod::RobustTracks : AttemptMethod::UnposedTracks);
+            timer.finish(candidate);
             return candidate;
         };
         auto raw = trackAttempt(false);
         const bool fixed = options.intrinsicPolicy == IntrinsicPolicy::Fixed ||
-            (options.intrinsicPolicy == IntrinsicPolicy::Mask && !bundle::detail::hasParameters(options.intrinsicMask));
+            (options.intrinsicPolicy == IntrinsicPolicy::Mask && std::all_of(problem.images.begin(),
+                problem.images.end(), [&](const auto& image) {
+                    return !bundle::detail::hasParameters(bundle::detail::groupMask(options, image.calibrationGroupId));
+                }));
         if (fixed && options.quality.retryFixedTracks && !raw.succeeded() && !raw.attempts.empty() &&
             raw.status != Status::Cancelled)
         {
@@ -1565,6 +1602,8 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
             else
                 raw = selectAttempt(std::move(raw), trackAttempt(true), "fixed_track_retry");
         }
+        if (options.recoverComponents)
+            raw = components::detail::recover(problem, problem.tracks, options, callbacks, std::move(raw));
         for (const auto& diagnostic : raw.diagnostics)
             publishDiagnostic(diagnostic, callbacks);
         return raw;
@@ -1603,6 +1642,7 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
     }
     if (useInputPoses)
     {
+        detail::AttemptTimer timer;
         auto known = bundle::detail::adjustInputPoses(problem, tracks, options, callbacks);
         if (known.succeeded() || known.status == Status::PartialSuccess)
         {
@@ -1610,6 +1650,7 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
             publishComponents(tracks, problem, known);
         }
         detail::assess(problem, known, options, AttemptMethod::KnownPoses);
+        timer.finish(known);
         for (const auto& d : known.diagnostics)
             publishDiagnostic(d, callbacks);
         return known;
@@ -1625,8 +1666,10 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
                 "scale bars need a single connected reconstruction or supplied poses"});
             return result;
         }
+        detail::AttemptTimer timer;
         auto combined = runIndependentComponents(problem, tracks, imageComponents, options, callbacks);
         detail::assess(problem, combined, options, AttemptMethod::Components);
+        timer.finish(combined);
         return combined;
     }
 
@@ -1637,18 +1680,22 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
                 publishDiagnostic(d, callbacks);
     };
     auto attempt = [&](double threshold) {
+        detail::AttemptTimer timer(threshold > 0);
         auto candidate = solveConnected(problem, tracks, options, {threshold, callbacks}, result);
         if (callbacks.cancelled())
             candidate.status = Status::Cancelled;
         bundle::detail::resolveScale(candidate, constraints.scaleBars);
         detail::assess(problem, candidate, options,
                        threshold > 0 ? AttemptMethod::RobustPair : AttemptMethod::Original);
+        timer.finish(candidate);
         return candidate;
     };
     auto first = attempt(0);
     if (first.succeeded() || first.status == Status::Cancelled || first.attempts.empty() ||
         problem.verifiedPairs.empty() || !options.quality.retryVerifiedPairs)
     {
+        if (options.recoverComponents)
+            first = components::detail::recover(problem, tracks, options, callbacks, std::move(first));
         publishQuality(first);
         return first;
     }
@@ -1662,6 +1709,8 @@ Result run(const Problem& problem, const Options& options, const Callbacks& user
     // must never turn into Success solely because its residuals decreased.
     auto retry = attempt(options.quality.robustPairThresholdPixels);
     auto selected = selectAttempt(std::move(first), std::move(retry), "verified_pair_retry");
+    if (options.recoverComponents)
+        selected = components::detail::recover(problem, tracks, options, callbacks, std::move(selected));
     publishQuality(selected);
     return selected;
 }
@@ -1721,6 +1770,13 @@ Result solveConnected(const Problem& problem, const std::vector<TrackInput>& tra
         }
         else
         {
+            auto f = registration::detail::seedFailure(*twoViewInitialization);
+            f.seedMatches = initialPair->inlierCount;
+            f.imageId = initialPair->firstImageId;
+            f.seedPartnerId = initialPair->secondImageId;
+            result.registrationFailures.push_back(f);
+            std::swap(f.imageId, *f.seedPartnerId);
+            result.registrationFailures.push_back(std::move(f));
             result.diagnostics.push_back({DiagnosticSeverity::Warning,
                                           "two_view_initialization_pending",
                                           twoViewInitialization->message});
@@ -1738,6 +1794,7 @@ Result solveConnected(const Problem& problem, const std::vector<TrackInput>& tra
 
     if (options.poseMode == PoseMode::Unposed && (!twoViewInitialization || !twoViewInitialization->succeeded()))
     {
+        publishTracks(tracks, result);
         result.status = Status::Failed;
         result.diagnostics.push_back({DiagnosticSeverity::Error, "unposed_initialization_failed",
                                       "no valid pair pose was recovered from the supplied matches"});
@@ -1783,6 +1840,7 @@ Result solveConnected(const Problem& problem, const std::vector<TrackInput>& tra
     }
     else if (twoViewInitialization && twoViewInitialization->succeeded())
     {
+        detail::BundlePhase phase(&AttemptWork::trialBundle);
         refineInitialPairWithBundle(problem, tracks, options, geometryProblem, result, settings);
         result.points = triangulatePointResults(tracks, geometryProblem, &initialRegisteredImages);
     }

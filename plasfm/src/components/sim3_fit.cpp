@@ -63,24 +63,26 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         output.message = "similarity fitting requires at least three correspondences";
         return output;
     }
+    double weightSum = 0;
     for (const SimilarityCorrespondence& correspondence : correspondences)
     {
-        if (!finite(correspondence.source) || !finite(correspondence.target))
+        weightSum += correspondence.weight;
+        if (!(correspondence.weight > 0) || !std::isfinite(weightSum) ||
+            !finite(correspondence.source) || !finite(correspondence.target))
         {
-            output.message = "similarity correspondences must be finite";
+            output.message = "similarity correspondences must be finite with positive weights";
             return output;
         }
     }
 
-    const double count = static_cast<double>(correspondences.size());
     std::array<double, 3> sourceMean{};
     std::array<double, 3> targetMean{};
     for (const SimilarityCorrespondence& correspondence : correspondences)
     {
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
-            sourceMean[axis] += correspondence.source[axis] / count;
-            targetMean[axis] += correspondence.target[axis] / count;
+            sourceMean[axis] += correspondence.weight * correspondence.source[axis] / weightSum;
+            targetMean[axis] += correspondence.weight * correspondence.target[axis] / weightSum;
         }
     }
 
@@ -94,14 +96,14 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         {
             sourceDelta[axis] = correspondence.source[axis] - sourceMean[axis];
             targetDelta[axis] = correspondence.target[axis] - targetMean[axis];
-            sourceVariance += sourceDelta[axis] * sourceDelta[axis] / count;
+            sourceVariance += correspondence.weight * sourceDelta[axis] * sourceDelta[axis] / weightSum;
         }
         for (int row = 0; row < 3; ++row)
         {
             for (int column = 0; column < 3; ++column)
             {
                 covariance(row, column) += targetDelta[static_cast<std::size_t>(row)] *
-                                           sourceDelta[static_cast<std::size_t>(column)] / count;
+                                           sourceDelta[static_cast<std::size_t>(column)] * correspondence.weight / weightSum;
             }
         }
     }
@@ -111,13 +113,31 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         return output;
     }
 
-    const auto decomposition = covariance.jacobiSvd<plamatrix::ComputeFullU | plamatrix::ComputeFullV>();
-    if (decomposition.info() != plamatrix::Success)
+    // A planar camera path has rank two. Its tiny third column can prevent
+    // the fixed-size Jacobi sweep's relative convergence test from settling.
+    // Use PlaMatrix's general SVD with orthonormal completion in that case.
+    constexpr auto factors = plamatrix::ComputeFullU | plamatrix::ComputeFullV;
+    const auto decomposition = covariance.jacobiSvd<factors>();
+    plamatrix::Matrix3d u, v;
+    plamatrix::Vector3d singular;
+    const auto extract = [&](const auto& svd) {
+        u = svd.matrixU();
+        v = svd.matrixV();
+        singular = svd.singularValues();
+    };
+    if (decomposition.info() == plamatrix::Success)
+        extract(decomposition);
+    else
     {
-        output.message = "PlaMatrix failed to factor the similarity covariance";
-        return output;
+        const plamatrix::MatrixXd dynamic = covariance;
+        const auto fallback = dynamic.jacobiSvd<factors>();
+        if (fallback.info() != plamatrix::Success)
+        {
+            output.message = "PlaMatrix failed to factor the similarity covariance";
+            return output;
+        }
+        extract(fallback);
     }
-    const auto& singular = decomposition.singularValues();
     // Rank two determines a proper rotation. Rank one leaves the roll
     // about a collinear camera trajectory or point set entirely arbitrary.
     if (!(singular(1) > 3.0 * std::numeric_limits<double>::epsilon() * singular(0)))
@@ -125,8 +145,7 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         output.message = "collinear similarity correspondences do not determine a rotation";
         return output;
     }
-    const plamatrix::Matrix3d u = decomposition.matrixU();
-    const plamatrix::Matrix3d v = decomposition.matrixV();
+    output.shapeRatio = singular(1) / singular(0);
     const double orientation = determinant(u * v.transpose()) < 0.0 ? -1.0 : 1.0;
     plamatrix::Matrix3d correction = plamatrix::Matrix3d::Identity();
     correction(2, 2) = orientation;
@@ -164,10 +183,10 @@ SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& c
         for (std::size_t axis = 0; axis < 3; ++axis)
         {
             const double residual = transformed[axis] - correspondence.target[axis];
-            squaredError += residual * residual;
+            squaredError += correspondence.weight * residual * residual;
         }
     }
-    output.rms = std::sqrt(squaredError / count);
+    output.rms = std::sqrt(squaredError / weightSum);
     output.succeeded = std::isfinite(output.rms);
     if (!output.succeeded)
     {

@@ -9,7 +9,7 @@ namespace
 {
 using namespace plasfm;
 
-enum class Motion { General, Translation, Rotation, Planar };
+enum class Motion { General, Translation, Rotation, Planar, NearRotation, NearPlane };
 
 std::vector<TrackInput> scene(double focal, Motion motion, double scale, bool noisy)
 {
@@ -19,15 +19,16 @@ std::vector<TrackInput> scene(double focal, Motion motion, double scale, bool no
     for (EntityId i = 0; i < 220; ++i)
     {
         const double x = uniform(rng) * 1.4, y = uniform(rng) * 0.95;
-        const double z = motion == Motion::Planar ? 6 : 6 + 1.8 * uniform(rng);
+        const double z = motion == Motion::Planar ? 6 : 6 + (motion == Motion::NearPlane ? 1e-5 : 1.8) * uniform(rng);
         TrackInput track{i + 1, {}};
         for (EntityId view = 0; view < 5; ++view)
         {
             const double offset = static_cast<double>(view) - 2;
             const double yaw = motion == Motion::Translation ? 0 : -0.095 * offset;
             const double pitch = motion == Motion::Translation ? 0 : 0.075 * std::sin(1.4 * offset);
-            const double a = motion == Motion::Rotation ? x : x - 0.55 * offset;
-            const double b = motion == Motion::Rotation ? y : y - 0.12 * offset * offset;
+            const double length = motion == Motion::Rotation ? 0 : motion == Motion::NearRotation ? 1e-5 : 1.0;
+            const double a = x - length * 0.55 * offset;
+            const double b = y - length * 0.12 * offset * offset;
             const double depth = std::sin(yaw) * a + std::cos(yaw) * z;
             const double rotatedX = std::cos(yaw) * a - std::sin(yaw) * z;
             const double rotatedY = std::cos(pitch) * b - std::sin(pitch) * depth;
@@ -69,7 +70,7 @@ int main()
                 assert(std::abs(fit.initialFocalPixels / (scale * focal) - 1) < (noisy ? 0.06 : 1e-4));
             }
 
-    for (auto motion : {Motion::Translation, Motion::Rotation, Motion::Planar})
+    for (auto motion : {Motion::Translation, Motion::Rotation, Motion::Planar, Motion::NearPlane, Motion::NearRotation})
     {
         auto tracks = scene(1024, motion, 1, false);
         const auto weak = photos::estimateFocal(tracks, 1280, 960, {});

@@ -53,6 +53,17 @@ Result adjustInputPoses(const Problem& problem, const std::vector<TrackInput>& t
             return invalid("fixed points need a unique track ID and finite coordinates");
         settings.fixedTrackIds.push_back(p.trackId);
     }
+    std::unordered_set<EntityId> seeds, available;
+    for (const auto& track : tracks)
+        available.insert(track.id);
+    for (const auto& seed : problem.pointSeeds)
+    {
+        if (!available.contains(seed.trackId) || !seeds.insert(seed.trackId).second ||
+            !std::all_of(seed.point.begin(), seed.point.end(), [](double x) { return std::isfinite(x); }))
+            return invalid("structure seeds require known unique tracks and finite coordinates");
+        if (!fixedTracks.contains(seed.trackId))
+            settings.pointSeeds.push_back(seed);
+    }
     if (!problem.componentTies.empty())
         return invalid("component ties require independent component reconstruction");
     if (callbacks.onProgress)

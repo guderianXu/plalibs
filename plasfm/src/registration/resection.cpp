@@ -1,6 +1,8 @@
 #include "plasfm/registration/resection.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 #include "p3p.hpp"
+#include "evidence.hpp"
+#include "../work.hpp"
 #include "../geometry/consensus.hpp"
 
 #include <plamatrix/plamatrix.h>
@@ -36,6 +38,26 @@ std::optional<CalibratedObservation> calibrate(const placamera::FramePinholeMode
         return std::nullopt;
     return CalibratedObservation{&obs, {x / norm, y / norm, 1.0 / norm}};
 }
+
+// Count support by stable track, ground point and measured pixel. Use the
+// same definition for the PnP design matrix and for failure diagnostics.
+struct IndependentMatches
+{
+    std::set<EntityId> tracks;
+    std::set<placamera::Vector3> positions;
+    std::set<std::pair<double, double>> pixels;
+
+    bool insert(const ResectionObservation& obs)
+    {
+        const auto pixel = std::pair{obs.pixel.sample, obs.pixel.line};
+        if (tracks.contains(obs.trackId) || positions.contains(obs.point.position) || pixels.contains(pixel))
+            return false;
+        tracks.insert(obs.trackId);
+        positions.insert(obs.point.position);
+        pixels.insert(pixel);
+        return true;
+    }
+};
 
 double determinant(const plamatrix::Matrix3d& matrix) noexcept
 {
@@ -166,6 +188,7 @@ struct PoseScore
 {
     std::vector<const ResectionObservation*> inliers;
     double squaredError = 0.0;
+    std::size_t positiveDepth = 0;
 
     bool betterThan(const PoseScore& other) const
     {
@@ -183,8 +206,9 @@ PoseScore classify(const placamera::FramePinholeNumericState& camera,
     {
         const auto& observation = *entry.measurement;
         const auto projection = camera.groundToImage(observation.point);
-        if (!projection)
+        if (!projection || !projection.value().positiveDepth)
             continue;
+        ++score.positiveDepth;
         const double dx = projection.value().image.sample - observation.pixel.sample;
         const double dy = projection.value().image.line - observation.pixel.line;
         const double error = dx * dx + dy * dy;
@@ -306,6 +330,7 @@ ResectionResult estimateFramePose(const ImageInput& image,
                                   const std::vector<ResectionObservation>& observations,
                                   const ResectionOptions& options)
 {
+    plasfm::detail::WorkTimer timer(&AttemptWork::resections, observations.size());
     ResectionResult output;
     const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
     if (frame == nullptr || frame->pinholeDefinition().projectionModel() != placamera::FrameProjectionModel::Perspective ||
@@ -316,7 +341,7 @@ ResectionResult estimateFramePose(const ImageInput& image,
                                       "resection requires a perspective, positive-depth FramePinholeModel"});
         return output;
     }
-    if (options.minimumCorrespondences < 4 || observations.size() < options.minimumCorrespondences ||
+    if (options.minimumCorrespondences < 4 ||
         !(options.maximumReprojectionErrorPixels > 0.0) || !std::isfinite(options.maximumReprojectionErrorPixels))
     {
         output.diagnostics.push_back({DiagnosticSeverity::Error, "insufficient_resection_correspondences",
@@ -326,19 +351,19 @@ ResectionResult estimateFramePose(const ImageInput& image,
 
     std::vector<CalibratedObservation> valid;
     valid.reserve(observations.size());
-    std::set<EntityId> trackIds;
-    std::set<placamera::Vector3> positions;
-    std::set<std::pair<double, double>> pixels;
+    IndependentMatches independent;
     for (const auto& obs : observations)
     {
         const auto calibrated = calibrate(*frame, obs);
-        if (!calibrated || trackIds.contains(obs.trackId) || positions.contains(obs.point.position) ||
-            pixels.contains({obs.pixel.sample, obs.pixel.line}))
-            continue;
-        trackIds.insert(obs.trackId);
-        positions.insert(obs.point.position);
-        pixels.emplace(obs.pixel.sample, obs.pixel.line);
-        valid.push_back(*calibrated);
+        if (calibrated && independent.insert(obs))
+            valid.push_back(*calibrated);
+    }
+    output.independentCorrespondences = valid.size();
+    if (observations.size() < options.minimumCorrespondences)
+    {
+        output.diagnostics.push_back({DiagnosticSeverity::Error, "insufficient_resection_correspondences",
+                                      "fewer observations than the requested resection minimum"});
+        return output;
     }
     if (valid.size() < options.minimumCorrespondences)
     {
@@ -353,6 +378,8 @@ ResectionResult estimateFramePose(const ImageInput& image,
     const auto consider = [&](const placamera::Pose& pose) {
         camera.setPose(pose);
         auto score = classify(camera, valid, thresholdSquared);
+        output.poseTested = true;
+        output.positiveDepth = std::max(output.positiveDepth, score.positiveDepth);
         if (score.betterThan(best))
         {
             output.pose = pose;
@@ -388,6 +415,8 @@ ResectionResult estimateFramePose(const ImageInput& image,
         refinePose(camera, valid, thresholdSquared, best, options.callbacks);
         if (cancelled())
             return output;
+        output.positiveDepth = best.positiveDepth;
+        output.geometricInliers = best.inliers.size();
         if (best.inliers.size() >= options.minimumCorrespondences)
         {
             output.status = Status::Success;
@@ -397,6 +426,8 @@ ResectionResult estimateFramePose(const ImageInput& image,
             return output;
         }
     }
+    output.geometricInliers = best.inliers.size();
+    if (output.pose) output.positiveDepth = best.positiveDepth;
     output.pose.reset();
     output.diagnostics.push_back({DiagnosticSeverity::Warning, "resection_reprojection_rejected",
                                   "no pose satisfied the minimum reprojection support"});
@@ -406,6 +437,7 @@ ResectionResult estimateFramePose(const ImageInput& image,
 ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<ResectionObservation>& observations,
                                      std::uint64_t seed, const Callbacks& callbacks)
 {
+    plasfm::detail::WorkTimer timer(&AttemptWork::resections, observations.size());
     // Different raw track hypotheses can share a pixel. Retain them until
     // the pose disambiguates them. P3P itself rejects coincident rays.
     const auto& frame = dynamic_cast<const placamera::FramePinholeModel&>(*image.camera);
@@ -413,8 +445,9 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
     for (const auto& obs : observations)
         if (const auto entry = calibrate(frame, obs))
             valid.push_back(*entry);
+    ResectionResult result;
     if (valid.size() < 5)
-        return {};
+        return result;
 
     using geometry::detail::ConsensusLevels;
     auto camera = placamera::FramePinholeNumericState::fromModel(frame);
@@ -461,6 +494,7 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
     const auto level = levels.select(best);
     if (!models[level])
         return {};
+    result.poseTested = true;
     camera.setPose(*models[level]);
     // Start with the selected level as a squared pixel budget, then
     // reclassify against the full sensor tolerance after each fixed-set fit.
@@ -469,7 +503,11 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
     for (int step = 0; step < 5; ++step)
     {
         if (score.inliers.size() < 3)
-            return {};
+        {
+            result.geometricInliers = score.inliers.size();
+            result.positiveDepth = score.positiveDepth;
+            return result;
+        }
         // classify() preserves input order, so the mask is an ordered subset.
         std::vector<CalibratedObservation> fixed;
         fixed.reserve(score.inliers.size());
@@ -494,18 +532,56 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
     // themselves. Require a fourth independent correspondence beyond P3P.
     std::set<placamera::Vector3> positions;
     std::set<std::pair<double, double>> pixels;
-    ResectionResult result;
     for (const auto* obs : score.inliers)
     {
         positions.insert(obs->point.position);
         pixels.emplace(obs->pixel.sample, obs->pixel.line);
         result.acceptedTrackIds.push_back(obs->trackId);
     }
+    result.geometricInliers = std::min(positions.size(), pixels.size());
+    result.positiveDepth = score.positiveDepth;
     if (score.inliers.size() < 5 || positions.size() < 4 || pixels.size() < 4)
-        return {};
+    {
+        result.acceptedTrackIds.clear();
+        return result;
+    }
     result.status = Status::Success;
     result.pose = camera.pose();
     return result;
+}
+
+RegistrationFailure detail::evidence(const ImageInput& image, const std::vector<ResectionObservation>& matches,
+                                     std::size_t minimum, const ResectionResult* estimate)
+{
+    RegistrationFailure report;
+    report.imageId = image.id;
+    report.minimumCorrespondences = minimum;
+    report.rawCorrespondences = matches.size();
+    const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+    IndependentMatches independent;
+    if (frame)
+        for (const auto& obs : matches)
+            if (calibrate(*frame, obs))
+                independent.insert(obs);
+    report.independentCorrespondences = independent.tracks.size();
+    report.resectionAttempted = estimate && (estimate->poseTested || report.independentCorrespondences >= minimum);
+    if (estimate)
+    {
+        report.geometricInliers = std::min(estimate->geometricInliers, report.independentCorrespondences);
+        report.positiveDepth = estimate->positiveDepth;
+    }
+    if (report.independentCorrespondences < minimum)
+    {
+        report.stage = RegistrationStage::Correspondences;
+        report.reason = "insufficient_2d_3d";
+    }
+    else
+    {
+        report.stage = RegistrationStage::Resection;
+        report.reason = !estimate || !estimate->poseTested ? "resection_no_pose" :
+            estimate->positiveDepth < minimum ? "insufficient_positive_depth" : "insufficient_geometric_inliers";
+    }
+    return report;
 }
 
 } // namespace plasfm::registration

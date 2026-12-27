@@ -3,6 +3,7 @@
 #include "policy.hpp"
 
 #include <plabundle/solver.h>
+#include "../work.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -94,28 +95,36 @@ bool detail::respectsMask(const placamera::FramePinholeNumericState& before,
     return candidate == original;
 }
 
+const placamera::FramePinholeNumericState* detail::calibrationSource(const FrameBundleResult& solution,
+                                                                   EntityId group)
+{
+    const auto mask = solution.committedGroupMasks.find(group);
+    if (mask == solution.committedGroupMasks.end() || !hasParameters(mask->second))
+        return nullptr;
+    const auto& groups = solution.calibrationGroupIds;
+    const auto it = std::find(groups.begin(), groups.end(), group);
+    if (it == groups.end())
+        return nullptr;
+    return &solution.cameras.at(static_cast<std::size_t>(it - groups.begin()));
+}
+
 bool detail::applyCalibration(std::vector<ImageInput>& images, const FrameBundleResult& solution)
 {
     if (!hasParameters(solution.committedCalibrationMask))
         return true;
     if (solution.cameras.empty())
         return false;
-    const auto& shared = solution.cameras.front();
     for (auto& image : images)
     {
+        const auto* source = calibrationSource(solution, image.calibrationGroupId);
+        if (!source)
+            continue;
+        const auto& shared = *source;
         const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
         if (!frame)
             return false;
         auto state = placamera::FramePinholeNumericState::fromModel(*frame);
-        if (state.principalPointDecomposition())
-            state.setCalibration(shared.calibration());
-        else
-        {
-            auto intrinsics = shared.intrinsics();
-            intrinsics.pixelPitch = state.intrinsics().pixelPitch;
-            state.setIntrinsics(intrinsics);
-            state.setDistortion(shared.distortion());
-        }
+        copyCalibration(state, shared);
         auto model = state.toModel(state.instanceId(), state.definitionId());
         if (!model)
             return false;
@@ -178,6 +187,44 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
         output.status = Status::InvalidInput;
         output.diagnostics.push_back({DiagnosticSeverity::Error, "invalid_bundle_constraints", message});
         return output;
+    };
+    // Solver group indices are dense ints. Keep public IDs intact even when
+    // only part of the sensor set participates in a pair trial.
+    std::map<EntityId, int> groups;
+    std::map<EntityId, std::size_t> representative;
+    auto selectedMask = options.intrinsicMask;
+    if (!options.intrinsicGroupMasks.empty())
+    {
+        if (options.adaptiveCalibrationMask)
+            return invalid("explicit group masks cannot be combined with adaptive calibration");
+        selectedMask = Mask{};
+    }
+    for (std::size_t i = 0; i < images.size(); ++i)
+    {
+        const auto id = images[i].calibrationGroupId;
+        output.calibrationGroupIds.push_back(id);
+        const auto [group, inserted] = groups.try_emplace(id, static_cast<int>(groups.size()));
+        problem.cameraCalibrationGroupIds.push_back(group->second);
+        if (inserted)
+            representative.emplace(id, i);
+        if (!options.intrinsicGroupMasks.empty())
+        {
+            const auto overrideMask = options.intrinsicGroupMasks.find(id);
+            const auto mask = overrideMask != options.intrinsicGroupMasks.end()
+                ? overrideMask->second : options.intrinsicMask.value_or(Mask{});
+            if (!validMask(mask))
+                return invalid("unsupported calibration group mask");
+            output.committedGroupMasks[id] = mask;
+            problem.calibrationGroupMasks[group->second] = mask;
+            for (std::size_t j = 0; j < mask.size(); ++j)
+                (*selectedMask)[j] |= mask[j];
+        }
+    }
+    const auto compatibleGroups = [&]() {
+        for (std::size_t i = 0; i < images.size(); ++i)
+            if (!compatibleSensors(cameras[representative.at(images[i].calibrationGroupId)], cameras[i]))
+                return false;
+        return true;
     };
     if (!options.posePriors.empty())
     {
@@ -396,7 +443,7 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     }
     solverOptions.calibration.refineCameraPose = options.refineCameraPose;
     solverOptions.calibration.refineSharedFocalLength = options.refineSharedIntrinsics;
-    if (options.intrinsicMask)
+    if (selectedMask)
     {
         if (options.adaptiveCalibrationMask)
         {
@@ -406,7 +453,7 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
             return output;
         }
         auto& calibration = solverOptions.calibration;
-        const auto& mask = *options.intrinsicMask;
+        const auto& mask = *selectedMask;
         if (!validMask(mask))
             return invalid("intrinsic mask must enable focal length, select only K1, or be empty");
         calibration.hasTrustedSharedFocalPrior = !mask[0] && mask[4];
@@ -418,15 +465,13 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
         calibration.refineSharedRadialDistortion = mask[4] || mask[5] || mask[6] || mask[7] || mask[8];
         calibration.refineSharedHighOrderDistortion = mask[5] || mask[6] || mask[7] || mask[8];
         calibration.refineSharedMetashapeParameters = mask[9] || mask[10] || mask[11] || mask[12];
-        if (std::any_of(mask.begin(), mask.end(), [](bool flag) { return flag; }))
-            for (const auto& camera : cameras)
-                if (!compatibleSensors(cameras.front(), camera))
-                {
-                    output.status = Status::InvalidInput;
-                    output.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
-                        "masked calibration requires a single shared perspective sensor"});
-                    return output;
-                }
+        if (hasParameters(mask) && !compatibleGroups())
+        {
+            output.status = Status::InvalidInput;
+            output.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
+                "masked calibration requires compatible cameras within each sensor group"});
+            return output;
+        }
     }
     if (options.adaptiveCalibrationMask)
     {
@@ -455,16 +500,12 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
                 return output;
             }
         }
-        const auto& first = cameras.front();
-        for (const auto& camera : cameras)
+        if (!compatibleGroups())
         {
-            if (!compatibleSensors(first, camera))
-            {
-                output.status = Status::InvalidInput;
-                output.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
-                    "adaptive calibration requires a single shared perspective sensor"});
-                return output;
-            }
+            output.status = Status::InvalidInput;
+            output.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
+                "adaptive calibration requires compatible cameras within each sensor group"});
+            return output;
         }
         // Trial parameters influence the normal equations, but only
         // significant changes become part of the published calibration.
@@ -488,8 +529,10 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
         output.status = Status::Cancelled;
         return output;
     }
-    if (callbacks.shouldCancel || callbacks.onWork)
+    plasfm::detail::WorkTimer timer(nullptr, tracks.size());
+    if (callbacks.shouldCancel || callbacks.onWork || plasfm::detail::AttemptTimer::active)
         solverOptions.solver.progressCallback = [&](const plabundle::IterationSummary& step) {
+            timer.iteration();
             return callbacks.report(Stage::BundleAdjustment, WorkUnit::BundleIterations,
                                     step.currentIteration, step.maxIterations);
         };
@@ -542,11 +585,13 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
             output.committedCalibrationMask[i] = plabundle::sharedIntrinsicParameterEnabled(
                 solverOptions, static_cast<plabundle::IntrinsicParameter>(i));
     output.cameras = solved.refinedCameras.empty() ? std::move(cameras) : solved.refinedCameras;
-    if (options.intrinsicMask)
+    for (const auto id : output.calibrationGroupIds)
+        output.committedGroupMasks.try_emplace(id, output.committedCalibrationMask);
+    if (selectedMask)
     {
-        const auto& mask = *options.intrinsicMask;
         for (std::size_t i = 0; i < output.cameras.size(); ++i)
         {
+            const auto& mask = output.committedGroupMasks.at(images[i].calibrationGroupId);
             const auto original = placamera::FramePinholeNumericState::fromModel(
                 dynamic_cast<const placamera::FramePinholeModel&>(*images[i].camera));
             auto& state = output.cameras[i];

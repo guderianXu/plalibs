@@ -16,3 +16,4 @@
 #include "plasfm/sfm.hpp"
 #include "plasfm/tracks/track_graph.hpp"
 #include "plasfm/version.hpp"
+#include "plasfm/world_alignment.hpp"

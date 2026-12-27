@@ -31,6 +31,10 @@ struct ResectionResult
     std::optional<placamera::Pose> pose;
     std::vector<EntityId> acceptedTrackIds;
     std::vector<Diagnostic> diagnostics;
+    std::size_t independentCorrespondences = 0;
+    std::size_t geometricInliers = 0;
+    std::size_t positiveDepth = 0;
+    bool poseTested = false;
 
     bool succeeded() const noexcept
     {

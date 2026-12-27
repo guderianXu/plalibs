@@ -1,10 +1,12 @@
 #include "frame_tracks.hpp"
 #include "p3p.hpp"
+#include "evidence.hpp"
 #include "plasfm/initialization/initial_pair_trial.hpp"
 
 #include "../bundle/frame_refinement.hpp"
 #include "../bundle/policy.hpp"
 #include "../quality.hpp"
+#include "../work.hpp"
 #include "../initialization/track_pair.hpp"
 
 #include <algorithm>
@@ -147,16 +149,12 @@ struct Block
             auto state = Numeric::fromModel(frame(image));
             if (registered.contains(id))
                 state = solved.cameras[i++];
-            else if (!bundle::detail::hasParameters(solved.committedCalibrationMask))
-                continue;
-            else if (state.principalPointDecomposition())
-                state.setCalibration(solved.cameras.front().calibration());
             else
             {
-                auto intrinsics = solved.cameras.front().intrinsics();
-                intrinsics.pixelPitch = state.intrinsics().pixelPitch;
-                state.setIntrinsics(intrinsics);
-                state.setDistortion(solved.cameras.front().distortion());
+                const auto* shared = bundle::detail::calibrationSource(solved, image.calibrationGroupId);
+                if (!shared)
+                    continue;
+                bundle::detail::copyCalibration(state, *shared);
             }
             auto model = state.toModel(state.instanceId(), state.definitionId());
             if (!model)
@@ -170,6 +168,7 @@ struct Block
 
     bool optimize(const Options& options, bool trial, Quality* score = nullptr, Result* output = nullptr)
     {
+        plasfm::detail::BundlePhase phase(trial ? &AttemptWork::trialBundle : &AttemptWork::growthBundle);
         for (int pass = 0; pass < 5; ++pass)
         {
             auto config = settings(options);
@@ -180,8 +179,12 @@ struct Block
             if (!apply(solved))
             {
                 if (output)
+                {
+                    if (solved.rejection)
+                        output->bundleRejections.push_back(*solved.rejection);
                     output->diagnostics.insert(output->diagnostics.end(),
                                                solved.diagnostics.begin(), solved.diagnostics.end());
+                }
                 return false;
             }
             if (output)
@@ -197,6 +200,8 @@ struct Block
 
     bool refine(const Options& options, Result& result, bool releaseSensor = false)
     {
+        plasfm::detail::BundlePhase phase(result.structureHistory.empty()
+            ? &AttemptWork::localBundle : &AttemptWork::finalBundle);
         Tracks deferred;
         const auto selected = active(&deferred);
         auto config = settings(options);
@@ -244,7 +249,8 @@ struct NextView
     std::size_t total;
 };
 
-std::vector<NextView> resect(const Block& block, const Tracks& raw, std::uint64_t seed)
+std::vector<NextView> resect(const Block& block, const Tracks& raw, std::uint64_t seed,
+                             std::vector<RegistrationFailure>* failures = nullptr)
 {
     std::unordered_map<EntityId, const PointResult*> landmarks;
     for (const auto& p : block.points)
@@ -260,18 +266,31 @@ std::vector<NextView> resect(const Block& block, const Tracks& raw, std::uint64_
                 correspondences[obs.imageId].push_back({track.id, p->second->position, obs.pixel});
     }
 
+    if (failures)
+    {
+        failures->clear();
+        for (const auto& [id, image] : block.all)
+            if (!block.registered.contains(id) && !correspondences.contains(id))
+                failures->push_back(evidence(image, {}, 5));
+    }
     std::vector<NextView> candidates;
     std::size_t completed = 0;
     for (const auto& [id, matches] : correspondences)
     {
         if (!block.callbacks.report(Stage::Registration, WorkUnit::Resections, completed++, correspondences.size()))
             return {};
-        if (matches.size() < 5)
-            continue;
         const auto& image = block.all.at(id);
+        if (matches.size() < 5)
+        {
+            if (failures)
+                failures->push_back(evidence(image, matches, 5));
+            continue;
+        }
         const auto estimate = resectTracks(image, matches, seed, block.callbacks);
         if (estimate.succeeded())
             candidates.push_back({id, *estimate.pose, estimate.acceptedTrackIds.size(), matches.size()});
+        else if (failures)
+            failures->push_back(evidence(image, matches, 5, &estimate));
     }
     if (!block.callbacks.report(Stage::Registration, WorkUnit::Resections, completed, correspondences.size()))
         return {};
@@ -343,7 +362,7 @@ std::optional<Score> evaluate(const std::map<EntityId, ImageInput>& images, cons
 // already joined by each input track. Track IDs and the full block stay intact.
 std::optional<initialization::detail::TrackPair> recoverTrackPair(
     const ImageInput& a, const ImageInput& b, const Tracks& common,
-    const Options& options, const Callbacks& callbacks)
+    const Options& options, const Callbacks& callbacks, RegistrationFailure& failure)
 {
     Problem pair;
     pair.images = {a, b};
@@ -359,7 +378,15 @@ std::optional<initialization::detail::TrackPair> recoverTrackPair(
     const auto trial = initialization::evaluateInitialPairTrial(
         pair, common, candidate, options, {options.quality.robustPairThresholdPixels, callbacks});
     if (!trial.succeeded() || trial.bundle.points.size() < 8)
+    {
+        failure = seedFailure(trial.initialization);
+        if (trial.succeeded())
+        {
+            failure.stage = RegistrationStage::Triangulation;
+            failure.reason = "insufficient_seed_points";
+        }
         return std::nullopt;
+    }
     return initialization::detail::TrackPair{*trial.initialization.secondPose, trial.bundle.points.size()};
 }
 
@@ -367,6 +394,7 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
                                     const Options& options, const Callbacks& callbacks, Result& result,
                                     bool robustPair)
 {
+    plasfm::detail::BundlePhase phase(&AttemptWork::trialBundle);
     std::map<Pair, std::size_t> counts;
     for (const auto& track : raw)
     {
@@ -386,6 +414,16 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
     // unposed job into an exhaustive collection of speculative BAs.
     if (robustPair && order.size() > 40)
         order.resize(40);
+    std::map<EntityId, RegistrationFailure> lastFailures;
+    auto noteSeed = [&](const Pair& ids, std::size_t count, RegistrationFailure failure) {
+        failure.seedMatches = count;
+        for (int i = 0; i < 2; ++i)
+        {
+            failure.imageId = ids[i];
+            failure.seedPartnerId = ids[1 - i];
+            lastFailures[ids[i]] = failure;
+        }
+    };
     std::vector<Candidate> candidates;
     std::size_t bestSupport = 0;
     std::size_t completed = 0;
@@ -398,6 +436,9 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
             result.status = Status::Cancelled;
             return std::nullopt;
         }
+        std::optional<plasfm::detail::WorkTimer> timer;
+        if (!robustPair)
+            timer.emplace(&AttemptWork::initialPairs, count);
         Tracks common;
         for (const auto& track : raw)
         {
@@ -413,14 +454,17 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
         }
         const auto& first = images.at(ids[0]);
         const auto& second = images.at(ids[1]);
-        auto geometry = robustPair ? recoverTrackPair(first, second, common, options, callbacks)
+        RegistrationFailure failure;
+        auto geometry = robustPair ? recoverTrackPair(first, second, common, options, callbacks, failure)
             : initialization::detail::estimateTrackPair(first, second, common, options.randomSeed,
-                                                        options.refineFocalDuringRegistration, callbacks);
+                                                        options.refineFocalDuringRegistration, callbacks, failure);
         if (geometry)
         {
             bestSupport = std::max(bestSupport, geometry->support);
             candidates.push_back({ids, count, *geometry});
         }
+        else
+            noteSeed(ids, count, std::move(failure));
     }
     if (!callbacks.report(Stage::Initialization, WorkUnit::CandidatePairs, completed, order.size()))
         return std::nullopt;
@@ -442,7 +486,14 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
         }
         const auto score = evaluate(images, raw, c, options, callbacks);
         if (!score)
+        {
+            RegistrationFailure failure;
+            failure.stage = RegistrationStage::BundleAdjustment;
+            failure.reason = "seed_bundle_rejected";
+            failure.geometricInliers = c.geometry.support;
+            noteSeed(c.ids, c.matches, std::move(failure));
             continue;
+        }
         info(result, "track_pair_trial", "images " + std::to_string(c.ids[0]) + "," + std::to_string(c.ids[1]) +
              " support=" + std::to_string(c.geometry.support) + "/" + std::to_string(c.matches) +
              " views=" + std::to_string(score->views) + " points=" + std::to_string(score->quality.points) +
@@ -458,6 +509,15 @@ std::optional<Candidate> choosePair(const std::map<EntityId, ImageInput>& images
         if (best->stable(images.size()))
             break;
     }
+    if (!chosen)
+        for (const auto& [id, image] : images)
+        {
+            auto& failure = lastFailures[id];
+            failure.imageId = id;
+            if (failure.reason.empty())
+                failure.reason = "insufficient_pair_matches";
+            result.registrationFailures.push_back(std::move(failure));
+        }
     return chosen;
 }
 
@@ -492,6 +552,7 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
         !options.refineCameraPose || options.bundleMaxIterations < 1)
         return fail(Status::InvalidInput, "raw frame reconstruction needs unposed tracks and pose refinement");
     std::map<EntityId, ImageInput> images;
+    std::map<EntityId, Numeric> sensors;
     for (auto image : problem.images)
     {
         const auto* model = dynamic_cast<const Frame*>(image.camera.get());
@@ -499,13 +560,11 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
             model->acquisition().rollingShutterMode != placamera::RollingShutterMode::Disabled ||
             !model->acquisition().rollingShutter.isIdentity() || model->pinholeDefinition().depthAxisFlipped())
             return fail(Status::UnsupportedCameraModel, "expected global-shutter perspective frames with positive depth");
-        if (!images.empty())
-        {
-            const auto& first = frame(images.begin()->second);
-            if (model->groundFrame() != first.groundFrame() ||
-                !bundle::detail::compatibleSensors(Numeric::fromModel(first), Numeric::fromModel(*model)))
-                return fail(Status::InvalidInput, "raw tracks need a shared calibration and coordinate frame");
-        }
+        const auto state = Numeric::fromModel(*model);
+        const auto [sensor, inserted] = sensors.try_emplace(image.calibrationGroupId, state);
+        if ((!images.empty() && model->groundFrame() != frame(images.begin()->second).groundFrame()) ||
+            (!inserted && !bundle::detail::compatibleSensors(sensor->second, state)))
+            return fail(Status::InvalidInput, "raw tracks need compatible calibration per group and a common frame");
         setPose(image, placamera::Pose::create(model->groundFrame(), {0, 0, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}));
         images.emplace(image.id, std::move(image));
     }
@@ -534,12 +593,25 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
     info(result, "track_pair_selected", "images " + std::to_string(pair->ids[0]) + "," +
          std::to_string(pair->ids[1]) + " " + summary(block));
 
+    const auto bundleFailed = [&](const char* phase, const char* message) {
+        if (cancelled())
+            return result;
+        for (auto id : block.registered)
+        {
+            RegistrationFailure failure;
+            failure.imageId = id;
+            failure.stage = RegistrationStage::BundleAdjustment;
+            failure.reason = phase;
+            result.registrationFailures.push_back(std::move(failure));
+        }
+        return fail(Status::Failed, message);
+    };
     for (;;)
     {
         if (cancelled())
             return result;
         if (!block.optimize(options, false, nullptr, &result))
-            return fail(Status::Failed, "incremental adjustment failed");
+            return bundleFailed("growth_bundle_rejected", "incremental adjustment failed");
         info(result, "track_growth", summary(block));
         if (callbacks.onProgress)
             callbacks.onProgress(Stage::Registration, static_cast<double>(block.registered.size()) / images.size());
@@ -550,7 +622,7 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
         }
         if (block.registered.size() == images.size())
             break;
-        const auto candidates = resect(block, raw, options.randomSeed);
+        const auto candidates = resect(block, raw, options.randomSeed, &result.registrationFailures);
         if (candidates.empty())
             break;
         const auto support = candidates.front().support;
@@ -567,6 +639,8 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
         }
         block.updateVisible(raw);
     }
+    if (block.registered.size() == images.size())
+        result.registrationFailures.clear();
     if (callbacks.onProgress)
         callbacks.onProgress(Stage::BundleAdjustment, 0.0);
     if (cancelled())
@@ -575,7 +649,7 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
     {
         if (!result.bundleRejections.empty())
             result.rejectedStructureStage = StructureStage::Local;
-        return fail(Status::Failed, "local frame adjustment failed");
+        return bundleFailed("local_bundle_rejected", "local frame adjustment failed");
     }
     info(result, "track_local_refined", summary(block));
 
@@ -641,7 +715,7 @@ Result reconstructTracks(const Problem& problem, const Options& options, const C
             " removed=" + std::to_string(assembly.removedTrackIds.size())});
     }
     else if (!refined)
-        return fail(Status::Failed, "assembled frame adjustment failed");
+        return bundleFailed("final_bundle_rejected", "assembled frame adjustment failed");
     else
     {
         result.structureHistory.back().selected = true;

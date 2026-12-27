@@ -40,10 +40,12 @@
 - `CameraResult.registered` 表示相机已注册到所在组件的 SfM 规范。仅使用输入位姿三角化时仍可发布有效三维点，对应相机保留输入状态且 `registered` 为 `false`。未合并组件可能各自使用独立的 Sim(3) 规范。
 - 多个断开组件会分别执行局部 SfM 并聚合结果。若 `componentTies` 不足以完成合并，保留局部几何并发布 `component_merge_pending`。合并后的点作为初值送入 `plabundle` 全局 BA，并固定各局部组件的规范相机和 tie 点。全局 BA 成功时发布 `global_bundle_solved`，否则保留合并结果并发布 `global_bundle_skipped`。
 - 增量阶段如果 BA 没有产生可用解，或仍有输入图像未注册，会分别发布 `incremental_bundle_skipped`、`incremental_registration_incomplete` 诊断；部分结果不会被静默当作完整重建。
-- 组件级失败后的重试策略和与旧实现的完整阶段级差分仍未完成。全局 BA 通过固定每个局部组件的规范相机和 `componentTies` 对应的轨迹点，消除独立规范自由度；后续仍需要真实项目序列化数据验证其与旧实现的阶段级数值一致性。
+- 注册停滞时可打开 `recoverComponents`，对未注册视图分别求解。优先使用具有双侧深度的共同点拟合 Sim(3)。共同点不足时，可用不同地标的双向后方交会和独立留出检验。两条路径都需通过联合 BA 及平差后的复查。其余局部结果按分量发布。每视图失败依据与每次求解的工作量见[外部匹配指南](external-matches.md)。
+- `alignFreeNetwork` 使用单分量自由网和非共线控制点或相机位置拟合带权 Sim(3)，生成带有世界坐标位姿、点初值和约束的 `RefineInput` 问题。
+- 显式 `componentTies` 路径与旧实现的完整阶段级差分仍未完成。全局 BA 通过固定每个局部组件的规范相机和 `componentTies` 对应的轨迹点，消除独立规范自由度；后续仍需要真实项目序列化数据验证其与旧实现的阶段级数值一致性。
 - [六相机回放](../tests/data/adaptive_assembled_subset/README.md)使用 `adaptive_assembled_ba_target` 的 98 条原始观测。导入校验后将全部位姿重置为单位姿态。MSVC 和 GCC 均注册 6 台相机，重建 30 个点，覆盖 98 条观测，整体重投影 RMS 约 0.403 像素，最大单条误差 1.336 像素。每个点至少有一对观测视线的夹角达到 2.48°。测试还检查正深度、单机误差、点和轨迹身份、基线长度以及倒序输入。
 - `bundle::refineFrameStructure` 针对已注册的全局快门透视帧相机，交替执行 BA、多视图三角化和轨迹筛选，允许重新接纳候选轨迹。传入 `adaptiveCalibrationMask` 后按前一轮接受的参数设置共享标定的过渡先验，试算焦距、主点、三项径向畸变与两项切向畸变，逐轮保留通过检验的参数。固定点或控制点被剔除时会报告失败。
-- `Options::initializeFromTracks = true` 为单一共享标定、全局快门透视帧相机提供无位姿初始化。输入为 `Problem::images` 和 `Problem::tracks`，每条轨迹在同一图像上最多一个观测。至少一对图像需要 10 条共同轨迹。通过五点 RANSAC、正深度和视差检验、第三视图试注册选择初始像对。增量阶段按 P3P 支持度分批注册，随后做局部 BA、全量重新三角化和最终 BA。返回 `initialImageIds`、`assembledTrackIds` 和带原始观测 ID 的最终点。未打开该选项时，预构建轨迹沿用输入位姿。
+- `Options::initializeFromTracks = true` 为全局快门透视帧相机提供无位姿初始化。同一 `calibrationGroupId` 的影像共享兼容标定，可用 `intrinsicGroupMasks` 分组指定允许调整的参数。输入为 `Problem::images` 和 `Problem::tracks`，每条轨迹在同一图像上最多一个观测。至少一对图像需要 10 条共同轨迹。通过五点 RANSAC、正深度和视差检验、第三视图试注册选择初始像对。增量阶段按 P3P 支持度分批注册，随后做局部 BA、全量重新三角化和最终 BA。返回 `initialImageIds`、`assembledTrackIds` 和带原始观测 ID 的最终点。未打开该选项时，预构建轨迹沿用输入位姿。
 - [Metashape 最终结果对比](../tests/data/metashape_alignment/README.md)仅用六个相机中心拟合正尺度 Sim(3)，再用同一变换评估相机朝向和同名三维点。共线中心会明确报告退化。独立测试从 597 条原始轨迹、1,343 次观测和零畸变初始标定出发，注册 6/6 台，自行选出 442 条轨迹，最终留下 417 个点和 894 次观测。首轮名单及最终 ID 集合均在求解完成后逐项核对。MSVC 上相机中心、旋转、三维点 RMSE 分别为 4.32e-9、9.87e-8°、2.91e-6。距离为 Metashape 局部坐标单位。保留原有 30 条轨迹回放和已知首轮名单的对照测试。
 
 ## 可复现的依赖组合

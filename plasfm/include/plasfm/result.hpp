@@ -5,6 +5,7 @@
 
 #include <array>
 #include <plabundle/options.h>
+#include <placamera/calibration.h>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,6 +46,8 @@ struct CameraResult
     std::optional<placamera::Pose> pose;
     /** True when this camera was registered into its reconstruction component's gauge. */
     bool registered = false;
+    EntityId componentId = 0; ///< Local coordinate system. Zero for a pending view.
+    plabundle::IntrinsicParameterMask effectiveIntrinsicMask{}; ///< This sensor in this component.
 };
 
 /** Published reconstructed point and its stable observation membership. */
@@ -53,6 +56,9 @@ struct PointResult
     EntityId id = 0;
     placamera::GroundCoordinate position;
     std::vector<EntityId> observationIds;
+    /** An unresolved bridge can have an independent point in each local
+     * model. The pair (componentId, id) identifies the published point. */
+    EntityId componentId = 0;
 };
 
 /** Published feature track before/alongside point filtering. */
@@ -126,6 +132,107 @@ struct BundleRejection
 
 enum class AttemptMethod { Original, RobustPair, UnposedTracks, KnownPoses, RobustTracks, Components };
 
+enum class FocalSource { Unavailable, Provided, Geometry, DiagonalPrior };
+enum class FocalConfidence { Unavailable, Low, Conditional, Supported };
+enum class FocalObservability { NotTested, Weak, Supported };
+
+/** Geometry and optimization evidence, not a statistical confidence interval.
+ * One report per calibrated group in each independent coordinate system. */
+struct CalibrationReport
+{
+    EntityId groupId = 0, componentId = 0;
+    std::vector<EntityId> imageIds;
+    FocalSource source = FocalSource::Unavailable;
+    FocalConfidence confidence = FocalConfidence::Unavailable;
+    FocalObservability observability = FocalObservability::NotTested;
+    double initialFocalPixels = 0;
+    double finalFocalPixels = 0;
+    double relativeDrift = 0; ///< Signed change relative to the starting focal.
+    double medianParallaxDegrees = 0;
+    double maxAxisDeviationDegrees = 0; ///< Compared with the first camera in this group.
+    double thicknessRatio = 0; ///< Smallest/largest principal spread of component landmarks.
+    plabundle::IntrinsicParameterMask effectiveIntrinsicMask{};
+    bool distortionReleased = false;
+    std::vector<std::string> reasons;
+    placamera::FrameCalibration initialCalibration, finalCalibration;
+    /** Released distortion coefficients at their PlaBundle bounds, in the
+     * same parameter order and tangential convention as effectiveIntrinsicMask. */
+    plabundle::IntrinsicParameterMask atLimitMask{};
+};
+
+enum class RegistrationStage { Initialization, Correspondences, Triangulation, Resection, BundleAdjustment, Quality };
+
+struct MatchNeighbor
+{
+    EntityId imageId = 0;
+    std::size_t sharedTracks = 0;
+    bool registered = false;
+};
+
+/** Last non-speculative registration pass. Missing PnP evidence is not a zero-inlier fit. */
+struct RegistrationFailure
+{
+    EntityId imageId = 0;
+    RegistrationStage stage = RegistrationStage::Initialization;
+    std::string reason;
+    std::size_t rawCorrespondences = 0;
+    std::size_t independentCorrespondences = 0;
+    std::size_t minimumCorrespondences = 0;
+    bool resectionAttempted = false;
+    std::size_t geometricInliers = 0;
+    std::size_t positiveDepth = 0;
+    std::size_t finalSharedTracks = 0; ///< Recounted separately after filtering and BA.
+    std::vector<MatchNeighbor> neighbors;
+    /** Present for a failed two-view seed. Its inlier and depth counts describe
+     * the seed, while the 2D-3D fields remain zero until a resection pass. */
+    std::optional<EntityId> seedPartnerId;
+    std::size_t seedMatches = 0;
+};
+
+struct ComponentMerge
+{
+    EntityId targetId = 0, sourceId = 0;
+    std::size_t sharedTracks = 0;
+    std::size_t reliablePairs = 0;
+    std::size_t inliers = 0;
+    bool accepted = false;
+    std::string reason;
+    /** Fallback evidence when common 3D landmarks cannot determine a similarity.
+     * Forward uses source points and target pixels. Reverse swaps the roles.
+     * Holdout tracks participate in neither fitting nor joint BA. */
+    std::size_t forwardInliers = 0, reverseInliers = 0;
+    std::size_t holdoutTracks = 0, holdoutInliers = 0;
+    std::optional<EntityId> forwardImageId, reverseImageId;
+    std::size_t forwardCorrespondences = 0, reverseCorrespondences = 0;
+    /** Index 0 checks the forward image against other source views. Index 1
+     * does the reverse. Counts reflect the most recent verification pass. */
+    std::array<std::size_t, 2> holdoutTestedBySide{}, holdoutPassedBySide{};
+};
+
+/** Exclusive wall time on the calling thread, with child operations charged separately. */
+struct StageWork
+{
+    std::size_t calls = 0;
+    std::size_t items = 0; ///< Input tracks, correspondences or pair matches processed.
+    std::size_t iterations = 0; ///< Reported BA iterations.
+    double seconds = 0;
+    double longestSeconds = 0;
+};
+
+struct AttemptWork
+{
+    bool retry = false;
+    double elapsedSeconds = 0;
+    StageWork initialPairs;
+    StageWork resections;
+    StageWork structure;
+    StageWork trialBundle;
+    StageWork growthBundle;
+    StageWork localBundle;
+    StageWork finalBundle;
+    StageWork componentMerges; ///< One call per tested model pair, excluding resection and BA.
+};
+
 struct AttemptReport
 {
     AttemptMethod method = AttemptMethod::Original;
@@ -141,6 +248,9 @@ struct AttemptReport
     std::vector<BundleRejection> bundleRejections;
     /** Present for a solve inside an independently reconstructed component. */
     std::optional<EntityId> componentId;
+    std::vector<RegistrationFailure> registrationFailures;
+    AttemptWork work;
+    std::vector<CalibrationReport> calibrationGroups;
 };
 
 struct Result
@@ -165,6 +275,10 @@ struct Result
     std::optional<StructureStage> rejectedStructureStage;
     std::vector<BundleRejection> bundleRejections;
     plabundle::IntrinsicParameterMask effectiveIntrinsicMask{};
+
+    std::vector<RegistrationFailure> registrationFailures;
+    std::vector<ComponentMerge> componentMerges;
+    std::vector<CalibrationReport> calibrationGroups;
 
     /** True for a complete reconstruction. Check status to accept PartialSuccess. */
     bool succeeded() const noexcept

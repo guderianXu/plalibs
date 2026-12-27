@@ -126,10 +126,12 @@ std::optional<Consensus> robustModel(const std::vector<Match>& matches, double t
 
 std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageInput& second,
                                           const std::vector<TrackInput>& tracks, std::uint64_t seed,
-                                          bool unknownFocal, const Callbacks& callbacks)
+                                          bool unknownFocal, const Callbacks& callbacks,
+                                          RegistrationFailure& failure)
 {
     const auto& a = dynamic_cast<const placamera::FramePinholeModel&>(*first.camera);
     const auto& b = dynamic_cast<const placamera::FramePinholeModel&>(*second.camera);
+    failure.reason = "insufficient_image_spread";
     if (!hasImageSpread(tracks, 0) || !hasImageSpread(tracks, 1))
         return std::nullopt;
     std::vector<Match> matches;
@@ -143,8 +145,12 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
     }
     const double gate = 0.002 * (static_cast<double>(a.imageSize().samples) + a.imageSize().lines);
     const auto model = robustModel(matches, gate / a.pinholeDefinition().intrinsics().focalX, seed, callbacks);
+    failure.reason = "no_epipolar_consensus";
     if (!model)
         return std::nullopt;
+    failure.geometricInliers = std::count_if(matches.begin(), matches.end(), [&](const auto& m) {
+        return error(model->essential, m) < model->tolerance;
+    });
 
     std::optional<placamera::Pose> best;
     std::vector<TrackInput> inliers;
@@ -169,7 +175,13 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
             inliers = std::move(front);
         }
     }
-    if (!best || inliers.size() < 8 || !hasImageSpread(inliers, 0) || !hasImageSpread(inliers, 1))
+    failure.stage = RegistrationStage::Triangulation;
+    failure.positiveDepth = inliers.size();
+    failure.reason = "insufficient_positive_depth";
+    if (!best || inliers.size() < 8)
+        return std::nullopt;
+    failure.reason = "insufficient_image_spread";
+    if (!hasImageSpread(inliers, 0) || !hasImageSpread(inliers, 1))
         return std::nullopt;
 
     std::size_t support = 0;
@@ -214,6 +226,7 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
                 ++support;
         }
     }
+    failure.reason = "insufficient_parallax";
     if (!support)
         return std::nullopt;
     return TrackPair{*best, support};

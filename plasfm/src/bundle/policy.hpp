@@ -26,6 +26,22 @@ inline bool validMask(const Mask& mask)
 bool respectsMask(const placamera::FramePinholeNumericState& before,
                   const placamera::FramePinholeNumericState& after, const Mask& mask);
 
+const placamera::FramePinholeNumericState* calibrationSource(const FrameBundleResult&, EntityId group);
+
+inline void copyCalibration(placamera::FramePinholeNumericState& state,
+                            const placamera::FramePinholeNumericState& shared)
+{
+    if (state.principalPointDecomposition())
+        state.setCalibration(shared.calibration());
+    else
+    {
+        auto intrinsics = shared.intrinsics();
+        intrinsics.pixelPitch = state.intrinsics().pixelPitch;
+        state.setIntrinsics(intrinsics);
+        state.setDistortion(shared.distortion());
+    }
+}
+
 // Registered and pending images must use the same sensor in the next resection.
 bool applyCalibration(std::vector<ImageInput>& images, const FrameBundleResult& solution);
 
@@ -40,6 +56,7 @@ inline void configureCalibration(FrameBundleOptions& settings, const Options& op
         break;
     case IntrinsicPolicy::Mask:
         settings.intrinsicMask = options.intrinsicMask;
+        settings.intrinsicGroupMasks = options.intrinsicGroupMasks;
         break;
     case IntrinsicPolicy::Adaptive:
         settings.adaptiveCalibrationMask = previous.value_or(Mask{});
@@ -53,8 +70,25 @@ inline void configureCalibration(FrameBundleOptions& settings, const Options& op
 
 inline bool focalMayChange(const Options& options)
 {
-    return options.intrinsicPolicy != IntrinsicPolicy::Fixed &&
-           (options.intrinsicPolicy != IntrinsicPolicy::Mask ||
-            options.intrinsicMask[static_cast<std::size_t>(plabundle::IntrinsicParameter::FocalLength)]);
+    if (options.intrinsicPolicy != IntrinsicPolicy::Mask)
+        return options.intrinsicPolicy != IntrinsicPolicy::Fixed;
+    return options.intrinsicMask[0] || std::any_of(options.intrinsicGroupMasks.begin(),
+        options.intrinsicGroupMasks.end(), [](const auto& kv) { return kv.second[0]; });
+}
+inline Mask groupMask(const Options& options, EntityId group)
+{
+    if (options.intrinsicPolicy == IntrinsicPolicy::Fixed)
+        return {};
+    const auto it = options.intrinsicGroupMasks.find(group);
+    return it == options.intrinsicGroupMasks.end() ? options.intrinsicMask : it->second;
+}
+
+inline Options optionsForSubset(Options options, const Problem& subset)
+{
+    std::erase_if(options.intrinsicGroupMasks, [&](const auto& entry) {
+        return std::none_of(subset.images.begin(), subset.images.end(),
+            [&](const auto& image) { return image.calibrationGroupId == entry.first; });
+    });
+    return options;
 }
 } // namespace plasfm::bundle::detail

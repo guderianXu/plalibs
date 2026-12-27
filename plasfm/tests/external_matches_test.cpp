@@ -141,11 +141,27 @@ void checkQualityPolicy()
     options.quality.maximumPointMeanPixels = 0.01;
     rejected = run(input, options);
     assert(rejected.status == Status::QualityRejected && rejected.attempts.size() == 2);
+    assert(!rejected.attempts[0].work.retry && rejected.attempts[1].work.retry);
+    for (const auto& a : rejected.attempts)
+    {
+        assert(a.work.elapsedSeconds > 0 && a.work.initialPairs.calls == 1);
+        assert(a.work.trialBundle.calls && a.work.structure.calls);
+        assert(a.work.elapsedSeconds >= a.work.trialBundle.seconds + a.work.initialPairs.seconds);
+    }
     for (const auto& attempt : rejected.attempts)
     {
         assert(attempt.status == Status::QualityRejected);
         assert(!attempt.quality.accepted && !attempt.quality.rejectionReasons.empty());
     }
+    options = settings();
+    auto shortBaseline = run(input, options);
+    assert(shortBaseline.succeeded() && shortBaseline.calibrationGroups.size() == 1);
+    const auto& group = shortBaseline.calibrationGroups.front();
+    assert(group.confidence == FocalConfidence::Low && group.observability == FocalObservability::Weak);
+    assert(std::find(group.reasons.begin(), group.reasons.end(), "short_baseline") != group.reasons.end());
+    assert(std::find(group.reasons.begin(), group.reasons.end(), "few_views") != group.reasons.end());
+    options.quality.maximumRelativeFocalDrift = -1;
+    assert(run(input, options).status == Status::InvalidInput);
     options = settings();
     options.quality.minimumMedianParallaxDegrees = 4;
     rejected = run(input, options);

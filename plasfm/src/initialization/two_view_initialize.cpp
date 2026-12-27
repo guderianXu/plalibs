@@ -393,7 +393,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
         for (const auto& secondPose : detail::relativePoses(candidateEssential, firstFrame->groundFrame()))
         {
             const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
-            std::size_t count = 0;
+            result.evaluatedPose = true;
+            std::size_t count = 0, positiveDepth = 0;
             bool exact = true;
             double support = 0;
             std::vector<EntityId> accepted;
@@ -405,6 +406,7 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
                                                                       correspondence.second.pixel);
                 if (triangulation.succeeded())
                 {
+                    ++positiveDepth;
                     if (robust)
                     {
                         const double r = triangulation.value->rmsReprojectionPixels / trial.robustThresholdPixels;
@@ -417,6 +419,7 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
                     accepted.push_back(correspondence.matchId);
                 }
             }
+            result.positiveDepth = std::max(result.positiveDepth, positiveDepth);
             const bool better = count > bestCount || (count == bestCount && count > 0 && exact && !bestWasExact);
             if (robust ? count >= 5 && (support > bestSupport || (support == bestSupport && better)) : better)
             {

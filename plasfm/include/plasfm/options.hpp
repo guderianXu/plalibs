@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <plabundle/options.h>
 
 namespace plasfm
@@ -28,6 +29,9 @@ struct QualityPolicy
     bool retryVerifiedPairs = true;
     /** Try pixel-scored pair initialization if a fixed-calibration track solve fails. */
     bool retryFixedTracks = true;
+    /** Absolute fractional focal change allowed at publication, e.g. 0.2 = 20%.
+     * Reject the candidate rather than clamping the solved calibration. */
+    double maximumRelativeFocalDrift = std::numeric_limits<double>::infinity();
 };
 
 enum class PoseMode
@@ -59,9 +63,9 @@ struct Options
      * A failed solve retries the last adaptive model with a diagnostic. */
     bool refineSharedIntrinsics = false;
     bool enableBundlePointFilter = false;
-    /** Estimate poses and one shared perspective calibration from unposed
-     * feature tracks. The input poses are ignored. Requires a connected
-     * set of global-shutter frames and enables staged adaptive BA. */
+    /** Estimate poses from unposed feature tracks. The input poses are
+     * ignored. Use global-shutter perspective frames with compatible
+     * calibration within each sensor group. */
     bool initializeFromTracks = false;
     /** Treat input intrinsics as an approximate initialization on the raw
      * track path. Allow focal adjustment as soon as the seed pair grows. */
@@ -70,6 +74,12 @@ struct Options
     IntrinsicPolicy intrinsicPolicy = IntrinsicPolicy::Automatic;
     plabundle::IntrinsicParameterMask intrinsicMask{};
     PoseMode poseMode = PoseMode::Automatic;
+    /** Build additional local models on stalled unposed inputs. Merge only
+     * after independent depth and bidirectional reprojection checks. */
+    bool recoverComponents = false;
+    /** In Mask mode these entries override intrinsicMask per sensor. IDs
+     * refer to ImageInput::calibrationGroupId and need not be contiguous. */
+    std::map<std::uint64_t, plabundle::IntrinsicParameterMask> intrinsicGroupMasks;
 };
 
 } // namespace plasfm

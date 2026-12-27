@@ -15,6 +15,7 @@ struct SimilarityCorrespondence
     EntityId id = 0;
     std::array<double, 3> source{};
     std::array<double, 3> target{};
+    double weight = 1; ///< Positive inverse-variance weight.
 };
 
 struct SimilarityTransform
@@ -37,9 +38,10 @@ struct SimilarityFitResult
     SimilarityTransform transform;
     double rms = 0.0;
     std::string message;
+    double shapeRatio = 0; ///< Second / first singular value of centered cross-covariance.
 };
 
-/** Least-squares proper similarity from at least three non-collinear correspondences. */
+/** Weighted least-squares proper similarity from at least three non-collinear correspondences. */
 SimilarityFitResult fitSimilarity(const std::vector<SimilarityCorrespondence>& correspondences,
                                    std::size_t minimumCorrespondences = 3);
 

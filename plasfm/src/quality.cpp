@@ -1,4 +1,7 @@
 #include "quality.hpp"
+#include "calibration.hpp"
+#include "registration/evidence.hpp"
+#include "components/reframe.hpp"
 #include "bundle/policy.hpp"
 
 #include <algorithm>
@@ -29,7 +32,7 @@ double rms(const std::vector<double>& errors)
 
 bool validPolicy(const QualityPolicy& policy)
 {
-    return policy.maximumPointMeanPixels >= 0 && policy.maximumRmsPixels >= 0 &&
+    return policy.maximumRelativeFocalDrift >= 0 && policy.maximumPointMeanPixels >= 0 && policy.maximumRmsPixels >= 0 &&
            policy.maximumP95Pixels >= 0 && policy.minimumMedianParallaxDegrees >= 0 &&
            policy.minimumMedianParallaxDegrees <= 90 && policy.inlierThresholdPixels > 0 &&
            std::isfinite(policy.inlierThresholdPixels) && policy.robustPairThresholdPixels > 0 &&
@@ -187,26 +190,60 @@ void assess(const Problem& input, Result& result, const Options& options, Attemp
     auto record = [&] {
         result.attempts.push_back({method, result.status, true, result.initialPairId, result.initialImageIds,
             result.quality, result.diagnostics, result.effectiveIntrinsicMask, result.structureHistory,
-            result.rejectedStructureStage, result.bundleRejections, std::nullopt});
+            result.rejectedStructureStage, result.bundleRejections, std::nullopt,
+            result.registrationFailures, {}, result.calibrationGroups});
     };
     if (result.status == Status::Cancelled)
     {
         record();
         return;
     }
+    std::unordered_map<EntityId, EntityId> imageComponents, pointComponents;
+    for (const auto& component : result.components)
+    {
+        for (const auto id : component.imageIds) imageComponents.emplace(id, component.id);
+        for (const auto id : component.pointIds) pointComponents.emplace(id, component.id);
+    }
+    for (auto& camera : result.cameras)
+        camera.componentId = camera.registered ? imageComponents[camera.imageId] : 0;
+    for (auto& point : result.points)
+        if (!point.componentId)
+            point.componentId = pointComponents[point.id];
+    // An opt-in recovery with several usable models publishes local axes.
+    // PlaCamera can now reject a cross-model projection even if the original
+    // unposed inputs used the same placeholder frame name.
+    if (options.recoverComponents && method == AttemptMethod::Components && result.components.size() > 1)
+    {
+        const auto prefix = input.images.front().camera->groundFrame().value() + "/component_";
+        std::unordered_map<EntityId, placamera::FrameId> frames;
+        for (auto& camera : result.cameras)
+        {
+            if (!camera.registered || !camera.pose)
+                continue;
+            const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(camera.model.get());
+            if (!frame)
+                continue;
+            const auto [it, inserted] = frames.try_emplace(camera.componentId, prefix + std::to_string(camera.componentId));
+            camera.pose->frame = it->second;
+            camera.model = components::detail::reframe(*frame, *camera.pose);
+        }
+        for (auto& point : result.points)
+            if (const auto it = frames.find(point.componentId); it != frames.end())
+                point.position.frame = it->second;
+    }
     result.quality = measureQuality(input, result.cameras, result.points, options.quality);
     if (options.intrinsicPolicy == IntrinsicPolicy::Fixed || options.intrinsicPolicy == IntrinsicPolicy::Mask)
     {
-        const auto mask = options.intrinsicPolicy == IntrinsicPolicy::Fixed
-            ? plabundle::IntrinsicParameterMask{} : options.intrinsicMask;
         using Frame = placamera::FramePinholeModel;
         using Numeric = placamera::FramePinholeNumericState;
-        std::unordered_map<EntityId, const Frame*> originals;
+        std::unordered_map<EntityId, const ImageInput*> originals;
         for (const auto& image : input.images)
-            originals.emplace(image.id, dynamic_cast<const Frame*>(image.camera.get()));
+            originals.emplace(image.id, &image);
         for (const auto& camera : result.cameras)
         {
-            const auto* before = originals.at(camera.imageId);
+            const auto& image = *originals.at(camera.imageId);
+            const auto mask = bundle::detail::groupMask(options, image.calibrationGroupId);
+            const auto* before = dynamic_cast<const Frame*>(image.camera.get());
             const auto* after = dynamic_cast<const Frame*>(camera.model.get());
             if (before && (!after || !bundle::detail::respectsMask(
                     Numeric::fromModel(*before), Numeric::fromModel(*after), mask)))
@@ -217,6 +254,8 @@ void assess(const Problem& input, Result& result, const Options& options, Attemp
             }
         }
     }
+    assessCalibration(input, result, options, method == AttemptMethod::Components);
+    registration::detail::completeFailures(input, result);
     const auto& q = result.quality;
     if (result.succeeded() || result.status == Status::PartialSuccess)
     {
@@ -227,12 +266,12 @@ void assess(const Problem& input, Result& result, const Options& options, Attemp
             for (const auto& reason : q.rejectionReasons)
                 result.diagnostics.push_back({DiagnosticSeverity::Error, "quality_rejected", reason});
         }
-        if (q.registeredCameras < input.images.size())
-            for (const auto& camera : q.cameras)
-                if (!camera.registered)
-                    result.diagnostics.push_back({DiagnosticSeverity::Warning, "unregistered_image",
-                        "image " + std::to_string(camera.imageId) + " has " +
-                        std::to_string(camera.inputObservations) + " input observations and no accepted pose"});
+        for (const auto& f : result.registrationFailures)
+            result.diagnostics.push_back({DiagnosticSeverity::Warning, "unregistered_image",
+                "image_id=" + std::to_string(f.imageId) + " reason=" + f.reason +
+                " independent_2d_3d=" + std::to_string(f.independentCorrespondences) +
+                " inliers=" + (f.resectionAttempted ? std::to_string(f.geometricInliers) : "not_tested") +
+                " final_shared_tracks=" + std::to_string(f.finalSharedTracks)});
         if (q.points && q.medianParallaxDegrees < 1.0)
             result.diagnostics.push_back({DiagnosticSeverity::Warning, "weak_parallax",
                 "median triangulation angle below one degree, depth may be poorly constrained"});

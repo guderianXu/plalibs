@@ -10,6 +10,9 @@ int main()
         return 1;
 #endif
     const plasfm::Result result = plasfm::run(plasfm::Problem{});
+    const auto world = plasfm::alignFreeNetwork({}, result, {}, placamera::FrameId{"survey"});
+    if (world.status != plasfm::Status::InvalidInput || world.aligned)
+        return 1;
     const auto structure = plasfm::bundle::refineFrameStructure({}, {}, {});
     const auto pose = placamera::Pose::create(
         placamera::FrameId{"input"}, {1, 2, 3}, {1, 0, 0, 0, 1, 0, 0, 0, 1});

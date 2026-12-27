@@ -6,6 +6,7 @@
 #include <plamatrix/dense/svd.h>
 
 #include <algorithm>
+#include "../work.hpp"
 #include <cmath>
 #include <limits>
 #include <optional>
@@ -176,6 +177,7 @@ std::vector<PointResult> refresh(const std::vector<TrackInput>& tracks, const Ca
                                  const std::unordered_set<EntityId>& constrained, bool adaptive,
                                  bool useVariance = true, detail::TrialQuality* quality = nullptr)
 {
+    plasfm::detail::WorkTimer timer(&AttemptWork::structure, tracks.size());
     std::unordered_map<EntityId, const PointResult*> existing;
     for (const auto& point : solved.points)
         existing.emplace(point.id, &point);

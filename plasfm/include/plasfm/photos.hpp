@@ -43,14 +43,6 @@ struct PhotoOptions
     std::optional<std::vector<std::array<EntityId, 2>>> candidatePairs;
 };
 
-enum class FocalSource
-{
-    Unavailable,
-    Provided,
-    Geometry,      ///< Consistent essential constraints across informative image pairs.
-    DiagonalPrior, ///< Weak motion. Neutral 50 mm equivalent used only to bootstrap BA.
-};
-
 /** Initialization evidence, separate from the optimized camera models.
  * A focal estimate from a weak configuration is not a metric calibration. */
 struct PhotoCalibration

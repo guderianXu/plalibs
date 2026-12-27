@@ -1,4 +1,5 @@
 #include "photo_tracks.hpp"
+#include "../calibration.hpp"
 #include "self_calibration.hpp"
 
 #include <placamera/frame_camera.h>
@@ -202,6 +203,7 @@ PhotoResult runPhotos(std::span<const Photo> images, const PhotoOptions& options
             if (options.focalLengthPixels == 0)
                 solver.refineFocalDuringRegistration = true;
             result = run(output.input, solver, callbacks);
+            detail::includePhotoEvidence(result, output.calibration.source, output.calibration.consensusPairs);
             if (output.calibration.source == FocalSource::DiagonalPrior)
             {
                 Diagnostic warning{DiagnosticSeverity::Warning, "photos_focal_prior",

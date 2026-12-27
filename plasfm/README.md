@@ -7,16 +7,20 @@ for coordinate types, PlaMatrix for numerics and PlaBundle for bundle adjustment
 
 ## Reproduce the CPU stack
 
-The source revisions in [cpu-stack.lock](cpu-stack.lock) are tested together
-in the [CPU stack workflow](.github/workflows/cpu-stack.yml). The build
+Build this revision with the PlaBundle sources from the same PlaLibs
+checkout. This supplies `Problem::calibrationGroupMasks` and the positional
+gauge checks used by world alignment. The older standalone revision in
+[cpu-stack.lock](cpu-stack.lock) predates these APIs. For installed builds,
+rebuild and install both libraries together before compiling a consumer.
+
+The following commands run from the `plasfm` directory in PlaLibs. The build
 requires CMake 3.25 or newer, a C++20 compiler, OpenMP, Ninja, tinyxml2,
 and Google Test. On Ubuntu 24.04, install `libtinyxml2-dev`, `libgtest-dev`,
 and `ninja-build`.
 
 ```sh
-bash scripts/fetch-cpu-stack.sh pla-sources
 cmake -S . -B build/cpu -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release -DPLASFM_PLA_ROOT="$PWD/pla-sources" \
+  -DCMAKE_BUILD_TYPE=Release -DPLASFM_PLA_ROOT="$PWD/.." \
   -DPLASFM_INSTALL=ON -DPLASFM_BUILD_TESTS=ON \
   -DPLACOORDINATE_BUILD_TESTS=ON -DPLACAMERA_BUILD_TESTS=ON \
   -DPLABUNDLE_BUILD_TESTS=ON \
@@ -43,7 +47,12 @@ The [external match guide](docs/external-matches.md) covers verified pairs,
 unposed tracks, fixed calibration, input poses, constraints and cancellation.
 Check `result.quality` for unweighted reprojection statistics and parallax.
 `Status::QualityRejected` preserves candidate geometry for inspection.
-`result.attempts` records the original solve and any independently evaluated retry.
+Each entry in `result.attempts` reports the result, per-stage times and work
+counts for one solve. Check `registrationFailures` for the last usable 2D–3D
+support, geometric inliers, rejection stage and suggested rematching neighbors.
+Use `alignFreeNetwork` with measured point or camera positions to align a
+complete free solution before weighted refinement with `PoseMode::RefineInput`.
+Rebuild PlaBundle and PlaSFM together when updating the public data structures.
 
 ## Start from photos
 
@@ -85,7 +94,7 @@ for ordinary HCT.
 
 ## Start from unposed tracks
 
-For global-shutter perspective images sharing a calibration, put the original
+For global-shutter perspective images, put the original
 pixel measurements and feature scales in `Problem::tracks`. Give each image,
 track, and observation a unique nonzero ID within its type. Set each observation's
 `trackId` to its owner's ID and use at most one observation per image in a track.
@@ -101,12 +110,20 @@ const auto result = plasfm::run(problem, options);
 
 This mode resets all input poses. It selects an initial pair from common
 tracks by calibrated five-point RANSAC and third-view trials, estimates new
-poses with P3P and refines one shared sensor with adaptive BA. The returned
+poses with P3P and refines shared calibration within each sensor group. Set
+`ImageInput::calibrationGroupId` and use `intrinsicGroupMasks` under `Mask`
+for separate parameter selections. Check the final lens, mask and geometry
+warnings in `result.calibrationGroups`. The returned
 `initialImageIds` identify the seed. The `assembledTrackIds` describe the
 selection before final BA. Rejected tracks may be recovered. Use `points`
 and their observation IDs for the final membership. This mode requires a pair
-with at least ten common tracks. It reconstructs one block and reports
-`PartialSuccess` if some frames remain unregistered.
+with at least ten common tracks. Set `recoverComponents` (CLI
+`--recover-components`) to build independent local models after a stall.
+Merging requires independently triangulated landmarks on both sides and
+joint BA. With too few common 3D points, a bidirectional resection must
+also pass separate two-view checks before and after BA. `PartialSuccess` can
+include all cameras when more than one coordinate system remains. Keep
+`componentId` with each camera and point when consuming these models.
 
 The [independent six-view regression](tests/data/metashape_alignment/README.md)
 starts from 597 tracks and zero distortion. It reconstructs all six frames

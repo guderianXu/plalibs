@@ -86,7 +86,8 @@ int main()
     std::vector<plasfm::registration::ResectionObservation> sparse{
         observations[0], observations[3], observations[5], observations[7], observations[9]};
     sparse[1].pixel.sample += 40.0;
-    if (plasfm::registration::estimateFramePose(image, sparse).succeeded())
+    const auto tooFew = plasfm::registration::estimateFramePose(image, sparse);
+    if (tooFew.succeeded() || tooFew.independentCorrespondences != 5 || tooFew.poseTested)
     {
         return 1;
     }
@@ -94,7 +95,8 @@ int main()
     recovery.minimumCorrespondences = 4;
     recovery.maximumReprojectionErrorPixels = 0.1;
     const auto recovered = plasfm::registration::estimateFramePose(image, sparse, recovery);
-    if (!recovered.succeeded() || !recovered.pose ||
+    if (!recovered.succeeded() || !recovered.pose || !recovered.poseTested ||
+        recovered.geometricInliers != 4 || recovered.positiveDepth < 4 ||
         recovered.acceptedTrackIds != std::vector<plasfm::EntityId>{100, 105, 107, 109} ||
         std::abs(recovered.pose->center[0] - 0.6) > 1.0e-5 ||
         std::abs(recovered.pose->center[1] + 0.2) > 1.0e-5 ||
@@ -111,7 +113,8 @@ int main()
     }
     sparse[1] = sparse[0];
     sparse[1].trackId = 999;
-    if (plasfm::registration::estimateFramePose(image, sparse, recovery).succeeded())
+    const auto duplicate = plasfm::registration::estimateFramePose(image, sparse, recovery);
+    if (duplicate.succeeded() || duplicate.independentCorrespondences != 3 || duplicate.poseTested)
     {
         std::cerr << "a duplicated measurement counted as independent support\n";
         return 1;

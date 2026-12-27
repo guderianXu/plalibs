@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -40,7 +41,7 @@ struct FrameBundleOptions
     /** Supply the previously accepted parameters to enable adaptive shared
      * calibration. This takes precedence over refineSharedIntrinsics. BA
      * tests f, cx, cy, k1-k3 and p1-p2 with transition priors. All images
-     * must share a single perspective calibration. */
+     * in each group must share a perspective calibration. */
     std::optional<plabundle::IntrinsicParameterMask> adaptiveCalibrationMask;
     /** Hard selection. Mutually exclusive with adaptiveCalibrationMask. */
     std::optional<plabundle::IntrinsicParameterMask> intrinsicMask;
@@ -51,6 +52,7 @@ struct FrameBundleOptions
     bool automaticGauge = false;
     std::vector<PosePrior> posePriors;
     std::vector<ScaleBar> scaleBars;
+    std::map<EntityId, plabundle::IntrinsicParameterMask> intrinsicGroupMasks;
 };
 
 struct FrameBundleResult
@@ -64,6 +66,8 @@ struct FrameBundleResult
     /** Parameters accepted by PlaBundle for the next adaptive solve. */
     plabundle::IntrinsicParameterMask committedCalibrationMask{};
     std::optional<BundleRejection> rejection;
+    std::vector<EntityId> calibrationGroupIds; ///< Aligned with cameras.
+    std::map<EntityId, plabundle::IntrinsicParameterMask> committedGroupMasks;
 
     bool succeeded() const noexcept
     {
