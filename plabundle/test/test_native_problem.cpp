@@ -1,4 +1,5 @@
 #include "internal/CameraState.h"
+#include "internal/BundleAdjustValidation.h"
 
 #include <plabundle/problem.h>
 #include <plabundle/rig_topology.h>
@@ -50,6 +51,67 @@ TEST(PlaBundleNativeProblemTest, AcceptsPlaCameraNumericStates)
     const auto stats = plabundle::summarizeProblem(problem);
     EXPECT_EQ(stats.cameraCount, 2);
     EXPECT_EQ(stats.observationCount, 2);
+}
+
+TEST(PlaBundleNativeProblemTest, CalibrationMasksMustReferToActiveSensorGroups)
+{
+    plabundle::Problem problem;
+    problem.cameras = {makeCamera("camera-0", "image-0", 0.0), makeCamera("camera-1", "image-1", 1.0)};
+    problem.tracks.push_back({{0.0, 0.0, 5.0}, {{0, 50.0, 50.0, 1.0, 1.0}, {1, 30.0, 50.0, 1.0, 1.0}}});
+    problem.cameraCalibrationGroupIds = {41, 73};
+    problem.calibrationGroupMasks[41] = {};
+    problem.calibrationGroupMasks[73][0] = true;
+    std::string error;
+    ASSERT_TRUE(plabundle::validateProblem(problem, &error)) << error;
+    problem.calibrationGroupMasks[99][0] = true;
+    EXPECT_FALSE(plabundle::validateProblem(problem, &error));
+}
+
+TEST(PlaBundleNativeProblemTest, ThreeIndependentPositionControlsNeedNoPoseAnchor)
+{
+    using namespace plabundle::internal;
+    auto third = makeCamera("c", "3", 0.0);
+    third.applyPoseDelta({0, 0, 0, 0, 1, 0});
+    const std::vector<CameraState> cameras{CameraState(makeCamera("a", "1", 0.0)),
+                                            CameraState(makeCamera("b", "2", 1.0)), CameraState(third)};
+    const std::vector<BAObservation> obs{{0, 50, 50, 1, 1}, {1, 30, 50, 1, 1}, {2, 50, 30, 1, 1}};
+    std::vector<BATrack> tracks{{{0, 0, 5}, obs}, {{1, 0, 5}, obs}, {{0, 1, 5}, obs}};
+    BAOptions request, normalized;
+    request.refineCameraPose = true;
+    request.cameraPosePriors.resize(cameras.size());
+    for (std::size_t i = 0; i < cameras.size(); ++i)
+    {
+        auto& p = request.cameraPosePriors[i];
+        p.enabled = true;
+        p.components = plabundle::PosePriorComponents::Position;
+        p.cameraCenter = cameras[i].cameraCenter();
+    }
+    const auto check = [&] {
+        return validateAndNormalizeBundleAdjustOptions(cameras, tracks, request, &normalized);
+    };
+    ASSERT_TRUE(check().ok);
+    EXPECT_TRUE(normalized.fixedCameraIndices.empty());
+    request.gaugePolicy = plabundle::GaugePolicy::RequireExplicitGauge;
+    EXPECT_TRUE(check().ok);
+    request.cameraPosePriors.back().cameraCenter = {2, 0, 0};
+    EXPECT_FALSE(check().ok);
+    request.cameraPosePriors.back().cameraCenter = cameras.back().cameraCenter();
+    for (auto& t : tracks) t.observations.pop_back();
+    EXPECT_FALSE(check().ok) << "an unobserved position cannot orient the network";
+    request.cameraPosePriors.back().enabled = false;
+    EXPECT_FALSE(check().ok);
+    request.fixedTrackIndices = {0};
+    EXPECT_TRUE(check().ok) << "two camera positions and one independent point";
+    request.cameraPosePriors.clear();
+    request.fixedTrackIndices = {0, 1, 2};
+    EXPECT_TRUE(check().ok);
+    tracks.back().initialPoint = {2, 0, 5};
+    EXPECT_FALSE(check().ok);
+    request.fixedTrackIndices.clear();
+    request.enableControlPointConstraints = true;
+    for (const auto& p : std::vector<placamera::Vector3>{{0, 0, 5}, {1, 0, 5}, {0, 1, 5}})
+        tracks.front().controlPointConstraints.push_back({p, 0.01, 1.0});
+    EXPECT_FALSE(check().ok) << "three measurements of one point are one positional anchor";
 }
 
 TEST(PlaBundleNativeProblemTest, ReferenceOnlineSchurSolvesUsingPlaMatrixSmallInverse)

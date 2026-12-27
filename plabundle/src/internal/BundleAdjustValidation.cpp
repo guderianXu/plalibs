@@ -178,65 +178,85 @@ namespace plabundle::internal
             return false;
         }
 
-        bool hasCompleteControlPointGauge(const std::vector<BATrack>& tracks, const BAOptions& options)
+        using Position = std::array<double, 3>;
+
+        // A farthest baseline and the largest transverse separation are
+        // enough to test rank two, even for a long, nearly linear flight.
+        bool hasNonCollinearPositions(const std::vector<Position>& points)
         {
-            if (!options.enableControlPointConstraints)
-            {
+            if (points.size() < 3)
                 return false;
-            }
-
-            std::vector<std::array<double, 3>> points;
-            for (const BATrack& track : tracks)
+            const auto& a = points.front();
+            const auto& b = *std::max_element(points.begin(), points.end(), [&](const auto& l, const auto& r) {
+                return squaredDistance(a, l) < squaredDistance(a, r);
+            });
+            const double length2 = squaredDistance(a, b);
+            if (!(length2 > 1.0e-16) || !std::isfinite(length2))
+                return false;
+            const Position ab{b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            for (const auto& c : points)
             {
-                if (!hasUsableTrackObservations(track))
-                {
-                    continue;
-                }
-                for (const BAControlPointConstraint& constraint : track.controlPointConstraints)
-                {
-                    if (validateControlPointConstraint(constraint))
-                    {
-                        points.push_back(constraint.point);
-                    }
-                }
-            }
-
-            for (size_t first = 0; first < points.size(); ++first)
-            {
-                for (size_t second = first + 1; second < points.size(); ++second)
-                {
-                    const std::array<double, 3> ab{{
-                        points[second][0] - points[first][0],
-                        points[second][1] - points[first][1],
-                        points[second][2] - points[first][2],
-                    }};
-                    const double ab_squared = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-                    if (ab_squared <= 1.0e-16)
-                    {
-                        continue;
-                    }
-                    for (size_t third = second + 1; third < points.size(); ++third)
-                    {
-                        const std::array<double, 3> ac{{
-                            points[third][0] - points[first][0],
-                            points[third][1] - points[first][1],
-                            points[third][2] - points[first][2],
-                        }};
-                        const double ac_squared = ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2];
-                        const std::array<double, 3> cross{{
-                            ab[1] * ac[2] - ab[2] * ac[1],
-                            ab[2] * ac[0] - ab[0] * ac[2],
-                            ab[0] * ac[1] - ab[1] * ac[0],
-                        }};
-                        const double cross_squared = cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2];
-                        if (ac_squared > 1.0e-16 && cross_squared > 1.0e-12 * ab_squared * ac_squared)
-                        {
-                            return true;
-                        }
-                    }
-                }
+                const Position ac{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                const Position cross{ab[1] * ac[2] - ab[2] * ac[1],
+                                     ab[2] * ac[0] - ab[0] * ac[2],
+                                     ab[0] * ac[1] - ab[1] * ac[0]};
+                const double area2 = squaredDistance(cross, {});
+                if (std::isfinite(area2) && area2 > 1.0e-12 * length2 * length2)
+                    return true;
             }
             return false;
+        }
+
+        bool hasCompletePositionGauge(const std::vector<CameraState>& cameras,
+                                      const std::vector<BATrack>& tracks,
+                                      const BAOptions& options,
+                                      const std::set<int>& fixedTracks)
+        {
+            const bool hasPriors = !options.cameraPosePriors.empty();
+            if (!hasPriors && !options.enableControlPointConstraints && fixedTracks.empty())
+                return false;
+
+            // One location per variable, not per measurement. Only cameras
+            // connected to multi-view structure constrain the network.
+            std::vector<Position> current, measured;
+            std::vector<bool> observed(cameras.size(), false);
+            for (std::size_t i = 0; i < tracks.size(); ++i)
+            {
+                const auto& track = tracks[i];
+                const bool fixed = fixedTracks.contains(static_cast<int>(i));
+                const bool soft = options.enableControlPointConstraints && !track.controlPointConstraints.empty();
+                if ((!hasPriors && !fixed && !soft) || !hasUsableTrackObservations(track))
+                    continue;
+                if (hasPriors)
+                    for (const auto& o : track.observations)
+                        if (observationIsUsable(o, cameras.size()))
+                            observed[static_cast<std::size_t>(o.cameraIndex)] = true;
+                if (fixed)
+                {
+                    current.push_back(track.initialPoint);
+                    measured.push_back(track.initialPoint);
+                }
+                else if (soft)
+                {
+                    for (const auto& control : track.controlPointConstraints)
+                        if (validateControlPointConstraint(control))
+                        {
+                            current.push_back(track.initialPoint);
+                            measured.push_back(control.point);
+                            break;
+                        }
+                }
+            }
+            for (std::size_t i = 0; i < options.cameraPosePriors.size(); ++i)
+            {
+                const auto& prior = options.cameraPosePriors[i];
+                if (observed[i] && prior.enabled && priorHasPosition(prior))
+                {
+                    current.push_back(cameras[i].cameraCenter());
+                    measured.push_back(prior.cameraCenter);
+                }
+            }
+            return hasNonCollinearPositions(current) && hasNonCollinearPositions(measured);
         }
 
         bool hasUsableScaleBar(const std::vector<BATrack>& tracks, const BAOptions& options)
@@ -818,14 +838,15 @@ namespace plabundle::internal
         }
 
         // 第二阶段判断调用方已经提供了哪些 gauge 信息。一个位姿先验只消除刚体
-        // 自由度，至少两处非重合位姿参考才包含尺度；控制点需至少三个不共线物方点
-        // 才能完整约束 Sim(3)。比例尺只消除尺度自由度。LiDAR 点到面或激光测距
+        // 自由度。至少两处非重合位置参考才包含尺度。相机中心、固定点和软控制点
+        // 可组合提供至少三处不共线的位置，完整约束 Sim(3)。比例尺只消除尺度自由度。
+        // LiDAR 点到面或激光测距
         // 约束不能仅凭“存在”就视为完整 7-DOF gauge：平行/近共面法向可能缺少
         // 平面内自由度，零杆臂测距也不能直接约束相机姿态。
         // 因此 AutoAnchor 对 LiDAR BA 保持与纯影像 BA 相同的两相机锚定。
-        const bool completeControlPointGauge = hasCompleteControlPointGauge(tracks, requestedOptions);
-        const bool absolutePose = hasEnabledPosePrior(requestedOptions) || completeControlPointGauge;
-        bool absoluteScale = hasMetricPosePriorBaseline(requestedOptions) || completeControlPointGauge ||
+        const bool completePositionGauge = hasCompletePositionGauge(cameras, tracks, requestedOptions, fixedTracks);
+        const bool absolutePose = hasEnabledPosePrior(requestedOptions) || completePositionGauge;
+        bool absoluteScale = hasMetricPosePriorBaseline(requestedOptions) || completePositionGauge ||
                              hasUsableScaleBar(tracks, requestedOptions);
         auto refreshScaleFromFixedCameras = [&]()
         {

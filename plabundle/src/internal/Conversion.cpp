@@ -80,6 +80,7 @@ namespace plabundle::internal
         static_cast<Options&>(target) = options;
         target.backend = usedBackend;
         target.cameraCalibrationGroupIds = problem.cameraCalibrationGroupIds;
+        target.calibrationGroupMasks = problem.calibrationGroupMasks;
         if (target.cameraCalibrationGroupIds.empty() && !problem.rig.empty())
         {
             target.cameraCalibrationGroupIds.assign(problem.cameras.size(), 0);

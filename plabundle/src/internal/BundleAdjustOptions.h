@@ -6,6 +6,7 @@
 #include <plabundle/options.h>
 #include <plabundle/rig_topology.h>
 
+#include <map>
 #include <vector>
 
 namespace plabundle::internal
@@ -14,6 +15,7 @@ namespace plabundle::internal
     struct BAOptions : Options
     {
         std::vector<int> cameraCalibrationGroupIds;
+        std::map<int, IntrinsicParameterMask> calibrationGroupMasks;
         std::vector<CameraState> sharedIntrinsicReferenceCameras;
         int referenceGaugeAnchorCameraIndex = -1;
         int referenceGaugeScaleCameraIndex = -1;

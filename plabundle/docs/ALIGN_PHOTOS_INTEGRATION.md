@@ -19,6 +19,14 @@ result publication.
 | `--robust-loss cauchy` | `SolverControlOptions::imageRobustLoss = ImageRobustLoss::Cauchy` | apply one Cauchy loss to each whitened two-dimensional image residual block |
 | `--robust-loss-scale` | `SolverControlOptions::imageRobustLossScalePixels` | copy the finite positive pixel scale exactly; reject zero, negative, NaN, or infinity |
 
+Use `Problem::calibrationGroupMasks` to restrict the enabled shared
+intrinsic parameters independently for each group. The map keys refer to
+`cameraCalibrationGroupIds`. A group mask intersects the globally enabled
+and supported fields. An omitted group uses the global selection, an empty
+mask locks all its fields, and validation rejects an unknown group ID.
+PlaSFM maps external sensor IDs to dense bundle groups and reports the
+accepted mask and calibration for each sensor.
+
 The adapter must use `BrownTangentialConvention::Metashape`, which the
 Metashape calibration helper selects automatically. Result publication uses
 the inverse pose conversion and writes the accepted shared calibration back to

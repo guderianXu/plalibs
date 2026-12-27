@@ -95,9 +95,15 @@ namespace plabundle::internal::plamatrix_ba
         std::vector<GroupSamples> samples(groups.size());
         for (std::size_t camera_index = 0; camera_index < cameras.size(); ++camera_index)
         {
-            appendSamples(cameras[camera_index],
-                          references[camera_index],
-                          &samples[static_cast<std::size_t>(active.calibrationGroupByCamera[camera_index])]);
+            auto& group = samples[static_cast<std::size_t>(active.calibrationGroupByCamera[camera_index])];
+            appendSamples(cameras[camera_index], references[camera_index], &group);
+            if (!options.calibrationGroupMasks.empty())
+            {
+                const auto mask = options.calibrationGroupMasks.find(options.cameraCalibrationGroupIds.at(camera_index));
+                if (mask != options.calibrationGroupMasks.end())
+                    for (std::size_t i = 0; i < group.supported.size(); ++i)
+                        group.supported[i] = group.supported[i] && mask->second[i];
+            }
         }
 
         const double low_order_scale = std::max(1.0, options.sharedLowOrderDistortionScale);

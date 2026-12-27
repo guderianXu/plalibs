@@ -1,10 +1,12 @@
 #pragma once
 
 #include <plabundle/constraints.h>
+#include <plabundle/options.h>
 
 #include <placamera/frame_numeric_state.h>
 #include <plabundle/rig_topology.h>
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -51,6 +53,10 @@ namespace plabundle
         std::optional<CameraPlaneConstraint> cameraPlaneConstraint;
         RigTopology rig;
         Gauge gauge;
+        // Per-group restrictions intersect the global optimization mask.
+        // Omitted groups inherit the global mask. Keys are original IDs,
+        // not the densely numbered indices used by the linear solver.
+        std::map<int, IntrinsicParameterMask> calibrationGroupMasks;
     };
 
     ProblemStats summarizeProblem(const Problem& problem);

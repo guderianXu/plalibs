@@ -2,6 +2,12 @@
 
 ## 0.2.0 - Unreleased
 
+- Added per-group intrinsic parameter masks to the native frame problem via
+  `Problem::calibrationGroupMasks`. Unlisted groups retain the global mask.
+
+- Recognize a positional datum from at least three independent, non-collinear
+  observed camera positions, fixed points or soft controls. AutoAnchor no
+  longer pins the first camera when these already constrain the similarity.
 - Restored compatibility with PlaCamera 0.2 by moving solver rig topology into
   PlaBundle and using the public camera numeric state for observation derivatives.
 - Switched numerical backend integration to PlaMatrix 1.1's versioned headers.

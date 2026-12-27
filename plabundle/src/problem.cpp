@@ -197,6 +197,15 @@ namespace plabundle
             setError(error, "camera calibration group ids must be non-negative");
             return false;
         }
+        for (const auto& entry : problem.calibrationGroupMasks)
+        {
+            const auto& groups = problem.cameraCalibrationGroupIds;
+            if (std::find(groups.begin(), groups.end(), entry.first) == groups.end())
+            {
+                setError(error, "a calibration mask references a missing camera group");
+                return false;
+            }
+        }
         if (!problem.sharedIntrinsicReferenceCameras.empty() &&
             problem.sharedIntrinsicReferenceCameras.size() != problem.cameras.size())
         {
