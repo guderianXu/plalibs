@@ -30,12 +30,14 @@ struct InitialPairTrial
 InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
                                           const std::vector<TrackInput>& tracks,
                                           const InitialPairCandidate& candidate,
-                                          const Options& options = {});
+                                          const Options& options = {},
+                                          const PairTrialOptions& settings = {});
 
 /** Evaluate all verified pairs in input order and select the exact winner. */
 std::optional<InitialPairTrial> selectBestInitialPairTrial(
     const Problem& problem,
     const std::vector<TrackInput>& tracks,
-    const Options& options = {});
+    const Options& options = {},
+    const PairTrialOptions& settings = {});
 
 } // namespace plasfm::initialization

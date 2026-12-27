@@ -18,6 +18,6 @@ std::optional<NextPose> selectNextPose(const std::vector<ImageInput>& images,
                                        const std::vector<TrackInput>& tracks,
                                        const std::vector<PointResult>& points,
                                        const std::unordered_set<EntityId>& registered,
-                                       bool allowSparseRecovery);
+                                       bool allowSparseRecovery, const Callbacks& callbacks = {});
 
 } // namespace plasfm::registration::detail

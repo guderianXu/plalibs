@@ -3,6 +3,8 @@
 #include <charconv>
 #include <cmath>
 #include <iomanip>
+#include <fstream>
+#include <sstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -30,7 +32,7 @@ int process(std::span<const fs::path> args)
     if (args.empty() || args.front() == "--help")
     {
         std::cout << "plasfm_photos --output DIR [--focal-px F|auto] [--require-geometric-focal] "
-                     "[--matcher guided-hct|hct] [--masks DIR] [--adaptive] "
+                     "[--matcher guided-hct|hct] [--masks DIR] [--pairs FILE] [--adaptive] "
                      "[--keypoints-per-mpx N] [--tiepoint-limit N] [--downscale N] IMAGE...\n"
                      "Default: infer a shared focal length from image pairs. Weak motion uses a diagonal prior "
                      "unless --require-geometric-focal is set.\n";
@@ -47,6 +49,25 @@ int process(std::span<const fs::path> args)
         };
         if (arg == "--output")
             output = next();
+        else if (arg == "--pairs")
+        {
+            std::ifstream file(next());
+            if (!file)
+                throw std::invalid_argument("cannot open candidate pair list");
+            auto& edges = options.candidatePairs.emplace();
+            for (std::string line; std::getline(file, line);)
+            {
+                std::istringstream row(line.substr(0, line.find('#')));
+                row >> std::ws;
+                if (row.eof())
+                    continue;
+                EntityId a, b;
+                std::string extra;
+                if (!(row >> a >> b) || row >> extra)
+                    throw std::invalid_argument("expected two one-based image IDs per line");
+                edges.push_back({a, b});
+            }
+        }
         else if (arg == "--masks")
             masks = next();
         else if (arg == "--adaptive")

@@ -17,6 +17,6 @@ struct CalibratedObservation
 std::vector<placamera::Pose> solveP3P(std::array<CalibratedObservation, 3> sample);
 
 ResectionResult resectTracks(const ImageInput& image, const std::vector<ResectionObservation>& observations,
-                             std::uint64_t seed);
+                             std::uint64_t seed, const Callbacks& callbacks = {});
 
 } // namespace plasfm::registration::detail

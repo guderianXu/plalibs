@@ -217,7 +217,8 @@ std::vector<placamera::Pose> detail::relativePoses(const plamatrix::Matrix3d& es
     return poses;
 }
 
-TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandidate& pair)
+TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandidate& pair,
+                                const PairTrialOptions& trial)
 {
     const ImageInput* firstImage = nullptr;
     const ImageInput* secondImage = nullptr;
@@ -328,6 +329,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     std::size_t windows = 0;
     for (std::size_t begin = 0; begin < subsetCount && windows < 16; begin += stride, ++windows)
     {
+        if (trial.callbacks.cancelled())
+            return failure(TwoViewStatus::Degenerate, pair, "cancelled");
         std::array<placamera::Vector3, 5> first{};
         std::array<placamera::Vector3, 5> second{};
         for (std::size_t offset = 0; offset < 5; ++offset)
@@ -340,6 +343,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     }
     if (subsetCount > 1 && (subsetCount - 1) % stride != 0)
     {
+        if (trial.callbacks.cancelled())
+            return failure(TwoViewStatus::Degenerate, pair, "cancelled");
         std::array<placamera::Vector3, 5> first{};
         std::array<placamera::Vector3, 5> second{};
         const std::size_t begin = subsetCount - 1;
@@ -378,6 +383,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     result.firstImageId = pair.firstImageId;
     result.secondImageId = pair.secondImageId;
     std::size_t bestCount = 0;
+    double bestSupport = 0;
+    const bool robust = trial.robustThresholdPixels > 0;
     // Prefer a model consistent at subpixel roundoff when cheirality cannot
     // distinguish it from a model with a non-negligible reprojection error.
     constexpr double exactFitTolerancePixels = 1.0e-6;
@@ -388,6 +395,7 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
             const placamera::FramePinholeModel secondRelative = secondFrame->withPose(secondFrame->instanceId(), secondPose);
             std::size_t count = 0;
             bool exact = true;
+            double support = 0;
             std::vector<EntityId> accepted;
             for (const Correspondence& correspondence : correspondences)
             {
@@ -397,13 +405,22 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
                                                                       correspondence.second.pixel);
                 if (triangulation.succeeded())
                 {
+                    if (robust)
+                    {
+                        const double r = triangulation.value->rmsReprojectionPixels / trial.robustThresholdPixels;
+                        if (!(r < 1))
+                            continue;
+                        support += 1 - r * r;
+                    }
                     ++count;
                     exact = exact && triangulation.value->rmsReprojectionPixels <= exactFitTolerancePixels;
                     accepted.push_back(correspondence.matchId);
                 }
             }
-            if (count > bestCount || (count == bestCount && count > 0 && exact && !bestWasExact))
+            const bool better = count > bestCount || (count == bestCount && count > 0 && exact && !bestWasExact);
+            if (robust ? count >= 5 && (support > bestSupport || (support == bestSupport && better)) : better)
             {
+                bestSupport = support;
                 bestCount = count;
                 bestWasExact = exact;
                 result.status = count >= 5 ? TwoViewStatus::Success : TwoViewStatus::Degenerate;
@@ -418,6 +435,8 @@ TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandida
     {
         for (const Matrix3& candidate : essentialCandidates)
         {
+            if (trial.callbacks.cancelled())
+                return failure(TwoViewStatus::Degenerate, pair, "cancelled");
             evaluateEssential(candidate);
         }
     }

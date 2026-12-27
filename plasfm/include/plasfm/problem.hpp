@@ -1,6 +1,7 @@
 #pragma once
 
 #include <placamera/model.h>
+#include <plabundle/constraints.h>
 
 #include <array>
 #include <cstdint>
@@ -58,6 +59,52 @@ struct ComponentTie
     EntityId secondObservationId = 0;
 };
 
+struct PointSeed
+{
+    EntityId trackId = 0;
+    std::array<double, 3> point{};
+};
+
+struct PointConstraint
+{
+    EntityId trackId = 0;
+    std::array<double, 3> point{};
+    double sigmaMeters = 1.0e-3;
+    double weight = 1.0;
+};
+
+struct ScaleBar
+{
+    EntityId firstTrackId = 0;
+    EntityId secondTrackId = 0;
+    double distanceMeters = 0;
+    double sigmaMeters = 1;
+    double weight = 1;
+};
+
+struct PosePrior
+{
+    EntityId imageId = 0;
+    plabundle::CameraPosePrior prior;
+};
+
+/** World-frame constraints on supplied camera poses. Track IDs refer to
+ * input tracks or the minimum observation ID of a verified-pair track. */
+struct Constraints
+{
+    std::vector<EntityId> fixedCameraIds;
+    std::vector<PointSeed> fixedPoints;
+    std::vector<PointConstraint> pointConstraints;
+    std::vector<PosePrior> posePriors;
+    std::vector<ScaleBar> scaleBars;
+
+    bool empty() const noexcept
+    {
+        return fixedCameraIds.empty() && fixedPoints.empty() && pointConstraints.empty() &&
+               posePriors.empty() && scaleBars.empty();
+    }
+};
+
 struct Problem
 {
     std::vector<ImageInput> images;
@@ -65,6 +112,7 @@ struct Problem
     std::vector<VerifiedPair> verifiedPairs;
     std::vector<TrackInput> tracks;
     std::vector<ComponentTie> componentTies;
+    Constraints constraints;
 };
 
 bool validate(const Problem& problem, std::vector<struct Diagnostic>* diagnostics = nullptr);

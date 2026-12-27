@@ -1,5 +1,6 @@
 #include "plasfm/initialization/initial_pair_trial.hpp"
 #include "../registration/next_pose.hpp"
+#include "../bundle/policy.hpp"
 #include "plasfm/geometry/camera_geometry.hpp"
 
 #include <plamatrix/plamatrix.h>
@@ -261,7 +262,8 @@ double scorePointAccuracy(const std::vector<ImageInput>& images,
 InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
                                           const std::vector<TrackInput>& tracks,
                                           const InitialPairCandidate& candidate,
-                                          const Options& options)
+                                          const Options& options,
+                                          const PairTrialOptions& settings)
 {
     InitialPairTrial trial;
     trial.candidate = candidate;
@@ -270,7 +272,7 @@ InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
     trial.score.alignedCameraCount = 0;
     const auto images = pairImages(problem, candidate);
     const auto filteredTracks = pairTracks(tracks, candidate);
-    trial.initialization = initializeTwoView(problem, candidate);
+    trial.initialization = initializeTwoView(problem, candidate, settings);
     if (!trial.initialization.succeeded() || images.size() != 2)
     {
         return trial;
@@ -283,18 +285,36 @@ InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
     bundleOptions.threadCount = static_cast<int>(std::max<std::size_t>(1, options.threadCount));
     bundleOptions.maxIterations = std::max(1, options.bundleMaxIterations);
     bundleOptions.refineCameraPose = options.refineCameraPose;
-    bundleOptions.refineSharedIntrinsics = options.refineSharedIntrinsics;
+    bundle::detail::configureCalibration(bundleOptions, options);
     bundleOptions.enablePointFilter = options.enableBundlePointFilter;
+    bundleOptions.refineScaleCameraPose = settings.robustThresholdPixels > 0;
+    bundleOptions.callbacks = settings.callbacks;
     trial.bundle = bundle::solveFrameBundle(initializedImages, filteredTracks, bundleOptions);
     if (!trial.bundle.succeeded())
     {
         return trial;
     }
 
+    if (bundleOptions.refineScaleCameraPose && trial.bundle.cameras.size() == 2)
+    {
+        trial.initialization.firstPose = trial.bundle.cameras[0].pose();
+        trial.initialization.secondPose = trial.bundle.cameras[1].pose();
+    }
+    std::vector<ImageInput> calibrated;
+    if (problem.images.size() > 2 && bundle::detail::hasParameters(trial.bundle.committedCalibrationMask))
+    {
+        calibrated = problem.images;
+        if (!bundle::detail::applyCalibration(calibrated, trial.bundle))
+        {
+            trial.bundle.status = Status::Failed;
+            return trial;
+        }
+    }
     trial.score.alignedCameraCount = 2;
     if (problem.images.size() > 2 &&
-        registration::detail::selectNextPose(problem.images, tracks, trial.bundle.points,
-                                             {candidate.firstImageId, candidate.secondImageId}, false))
+        registration::detail::selectNextPose(calibrated.empty() ? problem.images : calibrated,
+                                             tracks, trial.bundle.points,
+                                             {candidate.firstImageId, candidate.secondImageId}, false, settings.callbacks))
     {
         // Reserve the top score tier for a geometrically verified extension.
         // The speculative pose is not published before incremental BA.
@@ -310,14 +330,19 @@ InitialPairTrial evaluateInitialPairTrial(const Problem& problem,
 
 std::optional<InitialPairTrial> selectBestInitialPairTrial(const Problem& problem,
                                                            const std::vector<TrackInput>& tracks,
-                                                           const Options& options)
+                                                           const Options& options,
+                                                           const PairTrialOptions& settings)
 {
     std::optional<InitialPairTrial> best;
+    std::size_t completed = 0;
     for (const VerifiedPair& pair : problem.verifiedPairs)
     {
+        if (!settings.callbacks.report(Stage::Initialization, WorkUnit::CandidatePairs,
+                                       completed++, problem.verifiedPairs.size()))
+            return std::nullopt;
         const InitialPairCandidate candidate{
             pair.id, pair.firstImageId, pair.secondImageId, pair.inliers.size()};
-        InitialPairTrial trial = evaluateInitialPairTrial(problem, tracks, candidate, options);
+        InitialPairTrial trial = evaluateInitialPairTrial(problem, tracks, candidate, options, settings);
         if (!trial.succeeded())
         {
             continue;
@@ -327,6 +352,7 @@ std::optional<InitialPairTrial> selectBestInitialPairTrial(const Problem& proble
             best = std::move(trial);
         }
     }
+    settings.callbacks.report(Stage::Initialization, WorkUnit::CandidatePairs, completed, completed);
     return best;
 }
 

@@ -1,5 +1,22 @@
 # 从照片重建并与 Metashape 比较
 
+## 限制照片匹配的连接图
+
+默认遍历全部无序像对。大数据可传入 `PhotoOptions::candidatePairs` 或 CLI 的 `--pairs FILE`。文件每行两个由空白分隔的影像 ID，按命令行照片顺序从 1 开始。允许空行和 `#` 注释。重复边和反向边合并，每个无序像对只匹配一次。显式空图、自环和越界 ID 会在提取前返回 `InvalidInput`。
+
+```cpp
+plasfm::PhotoOptions options;
+auto& edges = options.candidatePairs.emplace();
+for (plasfm::EntityId i = 1; i <= photos.size(); ++i)
+    for (auto j = i + 1; j <= photos.size() && j <= i + 3; ++j)
+        edges.push_back({i, j});
+auto out = plasfm::runPhotos(photos, options);
+```
+
+60 张顺序拍摄的照片按上述窗口产生 174 条候选边，全配对为 1,770 条。窗口大小应根据实际重叠选择。连接图只限制特征匹配，成轨后仍可从多视图轨迹中选择共视影像做几何检验。检查 `out.pairs` 和 `out.reconstruction.quality.cameras` 以定位支持不足的影像。照片接口的 ID 从 1 开始，CLI 导出 TSV 中的影像索引沿用从 0 开始的格式。复用外部匹配时可直接调用[核心求解入口](external-matches.md)。
+
+## 六张照片示例
+
 默认实验只把六张 800 × 600 PNG 交给 PlaSFM。程序从像素提取特征、匹配并成轨，估计共享内参、畸变、六台相机的位姿和三维点。求解过程不读掩膜、标定表、外参、特征、轨迹、点云或 BA 成员名单。求解退出后，评测脚本才载入参考结果。
 
 按原工程清单，这是一组视轴平行、纹理重复的合成影像，没有 EXIF 焦距或测量控制点。**同样不填标定时，双方都注册 6 台相机，847 个最终点全部对应。** 换用样例提供 700 px 初值的参考解，820 个共同点的三维 RMSE 达到 24.06。两种初始化会得到明显不同的深度。样例和各独立参考解的来源见[数据说明](../tests/data/six_photos/README.md)。

@@ -22,6 +22,7 @@ struct ResectionOptions
     /** Four is the minimum for P3P plus an independent observation. */
     std::size_t minimumCorrespondences = 6;
     double maximumReprojectionErrorPixels = 2.0;
+    Callbacks callbacks;
 };
 
 struct ResectionResult

@@ -167,7 +167,8 @@ double linearize(std::span<const Point> points, const Rotation& rot, const V3& c
 std::optional<placamera::Pose> refineRelativePose(const placamera::Pose& initial,
                                                   std::span<const BearingPair> bearings,
                                                   const placamera::FramePinholeModel& first,
-                                                  const placamera::FramePinholeModel& second)
+                                                  const placamera::FramePinholeModel& second,
+                                                  const Callbacks& callbacks)
 {
     const auto& a = first.pinholeDefinition().intrinsics();
     const auto& b = second.pinholeDefinition().intrinsics();
@@ -184,6 +185,8 @@ std::optional<placamera::Pose> refineRelativePose(const placamera::Pose& initial
     double damping = 1e-3;
     for (int attempt = 0; attempt < 100 && damping <= 1e12; ++attempt)
     {
+        if (callbacks.cancelled())
+            return {};
         System system;
         const double cost = linearize(points, Rotation(omega), center, a, b, damping, &system);
         if (!std::isfinite(cost))

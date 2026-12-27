@@ -201,11 +201,13 @@ PoseScore classify(const placamera::FramePinholeNumericState& camera,
 // accepted step. Keep the last pose if damping cannot improve its support.
 void refinePose(placamera::FramePinholeNumericState& camera,
                 const std::vector<CalibratedObservation>& observations,
-                double thresholdSquared, PoseScore& score)
+                double thresholdSquared, PoseScore& score, const Callbacks& callbacks)
 {
     double damping = 1.0e-3;
     for (int iteration = 0; iteration < 15 && score.squaredError > 1.0e-18; ++iteration)
     {
+        if (callbacks.cancelled())
+            return;
         plamatrix::Matrix<double, 6, 6> normal = plamatrix::Matrix<double, 6, 6>::Zero();
         plamatrix::Matrix<double, 6, 1> rhs = plamatrix::Matrix<double, 6, 1>::Zero();
         for (const auto* obs : score.inliers)
@@ -271,7 +273,7 @@ void refinePose(placamera::FramePinholeNumericState& camera,
 }
 
 template <typename Evaluate>
-void visitTriples(std::size_t n, Evaluate evaluate)
+void visitTriples(std::size_t n, const Callbacks& callbacks, Evaluate evaluate)
 {
     // Exhaust small sets, including every independent fourth-point check.
     // For larger sets use the reference's bounded, reproducible pose search.
@@ -279,13 +281,15 @@ void visitTriples(std::size_t n, Evaluate evaluate)
     {
         for (std::size_t i = 0; i + 2 < n; ++i)
             for (std::size_t j = i + 1; j + 1 < n; ++j)
-                for (std::size_t k = j + 1; k < n; ++k)
+                for (std::size_t k = j + 1; k < n && !callbacks.cancelled(); ++k)
                     evaluate(i, j, k);
         return;
     }
     std::minstd_rand0 generator(1);
     for (int sample = 0; sample < 500; ++sample)
     {
+        if (callbacks.cancelled())
+            return;
         const auto i = generator() % n;
         auto j = generator() % (n - 1);
         j += j >= i;
@@ -355,6 +359,15 @@ ResectionResult estimateFramePose(const ImageInput& image,
             best = std::move(score);
         }
     };
+    const auto cancelled = [&] {
+        if (!options.callbacks.cancelled())
+            return false;
+        output.status = Status::Cancelled;
+        output.pose.reset();
+        return true;
+    };
+    if (cancelled())
+        return output;
     if (valid.size() >= 6)
     {
         if (const auto linear = linearPose(valid))
@@ -362,15 +375,19 @@ ResectionResult estimateFramePose(const ImageInput& image,
     }
     if (best.inliers.size() < valid.size())
     {
-        visitTriples(valid.size(), [&](std::size_t i, std::size_t j, std::size_t k) {
+        visitTriples(valid.size(), options.callbacks, [&](std::size_t i, std::size_t j, std::size_t k) {
             for (const auto& pose : detail::solveP3P({valid[i], valid[j], valid[k]}))
                 consider(pose);
         });
     }
+    if (cancelled())
+        return output;
     if (output.pose && best.inliers.size() >= 4)
     {
         camera.setPose(*output.pose);
-        refinePose(camera, valid, thresholdSquared, best);
+        refinePose(camera, valid, thresholdSquared, best, options.callbacks);
+        if (cancelled())
+            return output;
         if (best.inliers.size() >= options.minimumCorrespondences)
         {
             output.status = Status::Success;
@@ -387,7 +404,7 @@ ResectionResult estimateFramePose(const ImageInput& image,
 }
 
 ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<ResectionObservation>& observations,
-                                     std::uint64_t seed)
+                                     std::uint64_t seed, const Callbacks& callbacks)
 {
     // Different raw track hypotheses can share a pixel. Retain them until
     // the pose disambiguates them. P3P itself rejects coincident rays.
@@ -410,6 +427,8 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
     std::set<std::array<std::size_t, 3>> tested;
     for (int sample = 0; sample < 500; ++sample)
     {
+        if (callbacks.cancelled())
+            return {};
         const auto indices = samples.draw<3>(valid.size());
         if (!tested.insert(indices).second)
             continue;
@@ -461,7 +480,9 @@ ResectionResult detail::resectTracks(const ImageInput& image, const std::vector<
                 fixed.push_back(entry);
                 ++next;
             }
-        refinePose(camera, fixed, std::numeric_limits<double>::max(), score);
+        refinePose(camera, fixed, std::numeric_limits<double>::max(), score, callbacks);
+        if (callbacks.cancelled())
+            return {};
         auto fresh = classify(camera, valid, gate * gate);
         const bool unchanged = fresh.inliers == score.inliers;
         score = std::move(fresh);

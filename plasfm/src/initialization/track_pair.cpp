@@ -74,7 +74,8 @@ struct Consensus
     double tolerance = 0;
 };
 
-std::optional<Consensus> robustModel(const std::vector<Match>& matches, double tolerance, std::uint64_t seed)
+std::optional<Consensus> robustModel(const std::vector<Match>& matches, double tolerance, std::uint64_t seed,
+                                     const Callbacks& callbacks)
 {
     if (matches.size() < 10)
         return std::nullopt;
@@ -86,6 +87,8 @@ std::optional<Consensus> robustModel(const std::vector<Match>& matches, double t
     std::size_t iterations = 500;
     for (std::size_t iteration = 0; iteration < iterations; ++iteration)
     {
+        if (callbacks.cancelled())
+            return std::nullopt;
         const auto indices = samples.draw<5>(matches.size());
         std::array<Vector, 5> first{}, second{};
         for (std::size_t i = 0; i < indices.size(); ++i)
@@ -123,7 +126,7 @@ std::optional<Consensus> robustModel(const std::vector<Match>& matches, double t
 
 std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageInput& second,
                                           const std::vector<TrackInput>& tracks, std::uint64_t seed,
-                                          bool unknownFocal)
+                                          bool unknownFocal, const Callbacks& callbacks)
 {
     const auto& a = dynamic_cast<const placamera::FramePinholeModel&>(*first.camera);
     const auto& b = dynamic_cast<const placamera::FramePinholeModel&>(*second.camera);
@@ -139,7 +142,7 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
             matches.push_back({left.value().direction, right.value().direction, &track});
     }
     const double gate = 0.002 * (static_cast<double>(a.imageSize().samples) + a.imageSize().lines);
-    const auto model = robustModel(matches, gate / a.pinholeDefinition().intrinsics().focalX, seed);
+    const auto model = robustModel(matches, gate / a.pinholeDefinition().intrinsics().focalX, seed, callbacks);
     if (!model)
         return std::nullopt;
 
@@ -181,8 +184,10 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
             if (error(model->essential, m) < model->tolerance)
                 mask.push_back(all.back());
         }
-        if (auto refined = refineRelativePose(*best, mask, a, b))
+        if (auto refined = refineRelativePose(*best, mask, a, b, callbacks))
             best = *refined;
+        if (callbacks.cancelled())
+            return std::nullopt;
         support = parallaxSupport(*best, all, a, b);
     }
     else
@@ -193,7 +198,10 @@ std::optional<TrackPair> estimateTrackPair(const ImageInput& first, const ImageI
         posed.camera = std::make_shared<const placamera::FramePinholeModel>(b.withPose(b.instanceId(), *best));
         bundle::FrameBundleOptions settings;
         settings.refineScaleCameraPose = true;
+        settings.callbacks = callbacks;
         auto refined = bundle::solveFrameBundle({first, posed}, inliers, settings);
+        if (callbacks.cancelled())
+            return std::nullopt;
         if (refined.succeeded())
             best = refined.cameras.at(1).pose();
         const auto trial = b.withPose(b.instanceId(), *best);

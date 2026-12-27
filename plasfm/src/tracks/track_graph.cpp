@@ -15,7 +15,7 @@ namespace
 struct DisjointSet
 {
     explicit DisjointSet(std::size_t count)
-        : parent(count), rank(count, 0), minimumObservationId(count), imageIds(count)
+        : parent(count), minimumObservationId(count), imageIds(count)
     {
         std::iota(parent.begin(), parent.end(), 0);
     }
@@ -30,7 +30,6 @@ struct DisjointSet
     }
 
     std::vector<std::size_t> parent;
-    std::vector<unsigned char> rank;
     std::vector<EntityId> minimumObservationId;
     std::vector<std::unordered_set<EntityId>> imageIds;
 };
@@ -45,13 +44,31 @@ void addError(TrackGraphResult& result, const char* code, const char* message)
 TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
                                  const std::vector<VerifiedPair>& verifiedPairs)
 {
+    return buildTrackGraph(observations, verifiedPairs, {});
+}
+
+TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
+                                 const std::vector<VerifiedPair>& verifiedPairs,
+                                 const Callbacks& callbacks)
+{
     TrackGraphResult result;
+    const auto cancelled = [&]() {
+        if (!callbacks.cancelled())
+            return false;
+        result.cancelled = true;
+        result.tracks.clear();
+        return true;
+    };
+    if (cancelled())
+        return result;
     std::unordered_map<EntityId, std::size_t> observationIndices;
     observationIndices.reserve(observations.size());
 
     DisjointSet sets(observations.size());
     for (std::size_t index = 0; index < observations.size(); ++index)
     {
+        if (index % 1024 == 0 && cancelled())
+            return result;
         const Observation& observation = observations[index];
         if (observation.id == 0 || !observationIndices.emplace(observation.id, index).second)
         {
@@ -64,8 +81,11 @@ TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
 
     for (const VerifiedPair& pair : verifiedPairs)
     {
+        std::size_t visited = 0;
         for (const VerifiedMatch& match : pair.inliers)
         {
+            if (visited++ % 1024 == 0 && cancelled())
+                return result;
             const auto first = observationIndices.find(match.firstObservationId);
             const auto second = observationIndices.find(match.secondObservationId);
             if (first == observationIndices.end() || second == observationIndices.end())
@@ -116,10 +136,9 @@ TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
 
             std::size_t root = firstRoot;
             std::size_t child = secondRoot;
-            if (sets.minimumObservationId[child] < sets.minimumObservationId[root])
-            {
+            // Root choice is independent of the stable minimum-observation track ID.
+            if (sets.imageIds[root].size() < sets.imageIds[child].size())
                 std::swap(root, child);
-            }
             sets.parent[child] = root;
             sets.minimumObservationId[root] =
                 std::min(sets.minimumObservationId[root], sets.minimumObservationId[child]);
@@ -131,6 +150,8 @@ TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
     roots.reserve(observations.size());
     for (std::size_t index = 0; index < observations.size(); ++index)
     {
+        if (index % 1024 == 0 && cancelled())
+            return result;
         if (sets.find(index) == index)
         {
             roots.push_back(index);
@@ -140,21 +161,21 @@ TrackGraphResult buildTrackGraph(const std::vector<Observation>& observations,
         return sets.minimumObservationId[first] < sets.minimumObservationId[second];
     });
 
+    // Preserve observation order without scanning all measurements once per track.
+    std::vector<std::size_t> slot(observations.size());
     result.tracks.reserve(roots.size());
     for (const std::size_t root : roots)
     {
-        TrackInput track;
-        track.id = sets.minimumObservationId[root];
-        for (std::size_t index = 0; index < observations.size(); ++index)
-        {
-            if (sets.find(index) == root)
-            {
-                Observation observation = observations[index];
-                observation.trackId = track.id;
-                track.observations.push_back(std::move(observation));
-            }
-        }
-        result.tracks.push_back(std::move(track));
+        slot[root] = result.tracks.size();
+        result.tracks.push_back({sets.minimumObservationId[root], {}});
+    }
+    for (std::size_t index = 0; index < observations.size(); ++index)
+    {
+        if (index % 1024 == 0 && cancelled())
+            return result;
+        auto& track = result.tracks[slot[sets.find(index)]];
+        auto& observation = track.observations.emplace_back(observations[index]);
+        observation.trackId = track.id;
     }
 
     return result;

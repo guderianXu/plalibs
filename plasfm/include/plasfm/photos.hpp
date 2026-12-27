@@ -38,6 +38,9 @@ struct PhotoOptions
     /** Fail before registration if the matches do not constrain a focal
      * length. Only applies when focalLengthPixels is zero. */
     bool requireGeometricFocal = false;
+    /** Optional undirected matching graph. One-based IDs in photo order.
+     * Duplicate edges are coalesced. An explicitly empty graph is invalid. */
+    std::optional<std::vector<std::array<EntityId, 2>>> candidatePairs;
 };
 
 enum class FocalSource
@@ -86,7 +89,7 @@ struct PhotoResult
 };
 
 /** Reconstruct same-size global-shutter frames with one shared calibration.
- * Uses all image pairs in input order. Link the optional plasfm::photos target.
+ * Uses all image pairs in input order unless candidatePairs is supplied. Link the optional plasfm::photos target.
  * Check reconstruction.status before consuming geometry. */
 PhotoResult runPhotos(std::span<const Photo> photos, const PhotoOptions& options = {},
                       const Callbacks& callbacks = {});

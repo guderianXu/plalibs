@@ -37,6 +37,14 @@ A reconstruction that publishes usable geometry before completion returns
 alongside the points and components. `Result::succeeded()` indicates a complete
 reconstruction.
 
+## Reuse matches and control reconstruction quality
+
+The [external match guide](docs/external-matches.md) covers verified pairs,
+unposed tracks, fixed calibration, input poses, constraints and cancellation.
+Check `result.quality` for unweighted reprojection statistics and parallax.
+`Status::QualityRejected` preserves candidate geometry for inspection.
+`result.attempts` records the original solve and any independently evaluated retry.
+
 ## Start from photos
 
 Enable `PLASFM_WITH_PHOTOS=ON` and set `PLASFM_PLAMATCH_SOURCE_DIR` to the
@@ -53,6 +61,8 @@ const auto output = plasfm::runPhotos(photos);
 // The optimized camera models are in output.reconstruction.cameras.
 ```
 
+Supply `PhotoOptions::candidatePairs` or `--pairs FILE` for a sparse
+matching graph. Each edge uses two one-based image IDs in input order.
 The [six-photo example](docs/photo-reconstruction.md) runs the CLI, exports
 poses, points and measurements, and evaluates them in a separate process.
 Use same-size global-shutter perspective frames sharing one sensor. Omit

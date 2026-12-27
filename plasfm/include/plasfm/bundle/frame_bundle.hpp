@@ -14,19 +14,8 @@
 namespace plasfm::bundle
 {
 
-struct FrameBundlePointSeed
-{
-    EntityId trackId = 0;
-    std::array<double, 3> point{};
-};
-
-struct FrameBundlePointConstraint
-{
-    EntityId trackId = 0;
-    std::array<double, 3> point{};
-    double sigmaMeters = 1.0e-3;
-    double weight = 1.0;
-};
+using FrameBundlePointSeed = PointSeed;
+using FrameBundlePointConstraint = PointConstraint;
 
 struct FrameBundleOptions
 {
@@ -53,6 +42,15 @@ struct FrameBundleOptions
      * tests f, cx, cy, k1-k3 and p1-p2 with transition priors. All images
      * must share a single perspective calibration. */
     std::optional<plabundle::IntrinsicParameterMask> adaptiveCalibrationMask;
+    /** Hard selection. Mutually exclusive with adaptiveCalibrationMask. */
+    std::optional<plabundle::IntrinsicParameterMask> intrinsicMask;
+    Callbacks callbacks;
+    /** Positive selects Huber loss on the observation residuals. */
+    double huberScalePixels = 0;
+    /** Let PlaBundle complete the gauge around the supplied metric constraints. */
+    bool automaticGauge = false;
+    std::vector<PosePrior> posePriors;
+    std::vector<ScaleBar> scaleBars;
 };
 
 struct FrameBundleResult
@@ -65,6 +63,7 @@ struct FrameBundleResult
     double finalCost = 0.0;
     /** Parameters accepted by PlaBundle for the next adaptive solve. */
     plabundle::IntrinsicParameterMask committedCalibrationMask{};
+    std::optional<BundleRejection> rejection;
 
     bool succeeded() const noexcept
     {

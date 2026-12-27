@@ -85,7 +85,9 @@ configure_file(
 
 add_library(plasfm STATIC
     src/api.cpp
+    src/quality.cpp
     src/bundle/frame_bundle.cpp
+    src/bundle/input_poses.cpp
     src/bundle/frame_structure.cpp
     src/components/component_graph.cpp
     src/components/sim3_fit.cpp
@@ -231,6 +233,11 @@ if(PLASFM_BUILD_TESTS)
     target_link_libraries(plasfm_frame_structure_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_frame_structure_test COMMAND plasfm_frame_structure_test)
 
+    add_executable(plasfm_external_matches_test tests/external_matches_test.cpp)
+    target_link_libraries(plasfm_external_matches_test PRIVATE plasfm::plasfm)
+    add_test(NAME plasfm_external_matches_test COMMAND plasfm_external_matches_test)
+    set_tests_properties(plasfm_external_matches_test PROPERTIES TIMEOUT 30)
+
     add_executable(plasfm_raw_pipeline_test tests/raw_pipeline_test.cpp)
     target_link_libraries(plasfm_raw_pipeline_test PRIVATE plasfm::plasfm)
     add_test(NAME plasfm_raw_pipeline_test COMMAND plasfm_raw_pipeline_test)
@@ -270,7 +277,7 @@ if(PLASFM_BUILD_TESTS)
             "${CMAKE_CURRENT_BINARY_DIR}/photo-cases")
         add_executable(plasfm_photos_test tests/photos_test.cpp tools/photo_export.cpp)
         target_link_libraries(plasfm_photos_test PRIVATE plasfm::photos)
-        foreach(mode IN ITEMS hct perturbed strict)
+        foreach(mode IN ITEMS hct perturbed strict graph)
             add_test(NAME plasfm_photos_${mode} COMMAND plasfm_photos_test
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" ${mode} "${CMAKE_CURRENT_BINARY_DIR}/photos-${mode}")
         endforeach()

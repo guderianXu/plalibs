@@ -85,7 +85,7 @@ std::optional<detail::NextPose> detail::selectNextPose(
     const std::vector<TrackInput>& tracks,
     const std::vector<PointResult>& points,
     const std::unordered_set<EntityId>& registered,
-    bool allowSparseRecovery)
+    bool allowSparseRecovery, const Callbacks& callbacks)
 {
     std::unordered_map<EntityId, std::vector<ResectionObservation>> byImage;
     visitCorrespondences(tracks, points, [&](const Observation& obs, const PointResult& point) {
@@ -104,6 +104,7 @@ std::optional<detail::NextPose> detail::selectNextPose(
                                           {b->id, byImage.at(b->id).size()});
     });
     std::optional<NextPose> best;
+    std::size_t completed = 0;
     for (const auto* image : candidates)
     {
         const auto& observations = byImage.at(image->id);
@@ -119,12 +120,19 @@ std::optional<detail::NextPose> detail::selectNextPose(
                 break;
             options.minimumCorrespondences = 5;
         }
+        if (!callbacks.report(Stage::Registration, WorkUnit::Resections, completed, candidates.size()))
+            return std::nullopt;
+        options.callbacks = callbacks;
         const auto estimate = estimateFramePose(*image, observations, options);
+        ++completed;
+        if (callbacks.cancelled())
+            return std::nullopt;
         const auto support = estimate.acceptedTrackIds.size();
         if (estimate.succeeded() && estimate.pose &&
             (!best || incrementalCandidateBetter({image->id, support}, {best->imageId, best->support})))
             best = NextPose{image->id, *estimate.pose, support};
     }
+    callbacks.report(Stage::Registration, WorkUnit::Resections, completed, candidates.size());
     return best;
 }
 

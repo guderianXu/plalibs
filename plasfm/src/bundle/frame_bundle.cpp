@@ -1,5 +1,6 @@
 #include "plasfm/bundle/frame_bundle.hpp"
 #include "frame_refinement.hpp"
+#include "policy.hpp"
 
 #include <plabundle/solver.h>
 
@@ -45,6 +46,84 @@ bool detail::compatibleSensors(const placamera::FramePinholeNumericState& a,
            b.imageSize().samples == a.imageSize().samples && b.imageSize().lines == a.imageSize().lines;
 }
 
+bool detail::respectsMask(const placamera::FramePinholeNumericState& before,
+                          const placamera::FramePinholeNumericState& after, const Mask& mask)
+{
+    using Parameter = plabundle::IntrinsicParameter;
+    const auto active = [&](Parameter p) { return mask[static_cast<std::size_t>(p)]; };
+    const auto& a = before.intrinsics();
+    const auto& b = after.intrinsics();
+    if (before.projectionModel() != after.projectionModel() || before.pixelConvention() != after.pixelConvention() ||
+        a.uAxisSign != b.uAxisSign || a.vAxisSign != b.vAxisSign ||
+        a.pixelPitch != b.pixelPitch || a.projection != b.projection || a.axes != b.axes ||
+        before.distortion().tangentialConvention != after.distortion().tangentialConvention)
+        return false;
+
+    // PlaCamera stores fx = f + b1 and fy = f. Either focal or aspect
+    // refinement can therefore change the coefficients of this decomposition.
+    const auto original = before.calibration();
+    auto candidate = after.calibration();
+    if (active(Parameter::FocalLength) || active(Parameter::FocalAspectRatio))
+    {
+        candidate.f = original.f;
+        candidate.b1 = original.b1;
+    }
+    else if (a.focalX != b.focalX || a.focalY != b.focalY)
+        return false;
+    if (active(Parameter::PrincipalPointX))
+    {
+        candidate.cx = original.cx;
+        if (candidate.principalPointDecomposition && original.principalPointDecomposition)
+            candidate.principalPointDecomposition->cxOffset = original.principalPointDecomposition->cxOffset;
+    }
+    if (active(Parameter::PrincipalPointY))
+    {
+        candidate.cy = original.cy;
+        if (candidate.principalPointDecomposition && original.principalPointDecomposition)
+            candidate.principalPointDecomposition->cyOffset = original.principalPointDecomposition->cyOffset;
+    }
+    if (active(Parameter::RadialK1)) candidate.k1 = original.k1;
+    if (active(Parameter::RadialK2)) candidate.k2 = original.k2;
+    if (active(Parameter::RadialK3)) candidate.k3 = original.k3;
+    if (active(Parameter::RadialK4)) candidate.k4 = original.k4;
+    if (active(Parameter::TangentialP1)) candidate.p1 = original.p1;
+    if (active(Parameter::TangentialP2)) candidate.p2 = original.p2;
+    if (active(Parameter::TangentialP3)) candidate.p3 = original.p3;
+    if (active(Parameter::TangentialP4)) candidate.p4 = original.p4;
+    if (active(Parameter::SkewB2)) candidate.b2 = original.b2;
+    return candidate == original;
+}
+
+bool detail::applyCalibration(std::vector<ImageInput>& images, const FrameBundleResult& solution)
+{
+    if (!hasParameters(solution.committedCalibrationMask))
+        return true;
+    if (solution.cameras.empty())
+        return false;
+    const auto& shared = solution.cameras.front();
+    for (auto& image : images)
+    {
+        const auto* frame = dynamic_cast<const placamera::FramePinholeModel*>(image.camera.get());
+        if (!frame)
+            return false;
+        auto state = placamera::FramePinholeNumericState::fromModel(*frame);
+        if (state.principalPointDecomposition())
+            state.setCalibration(shared.calibration());
+        else
+        {
+            auto intrinsics = shared.intrinsics();
+            intrinsics.pixelPitch = state.intrinsics().pixelPitch;
+            state.setIntrinsics(intrinsics);
+            state.setDistortion(shared.distortion());
+        }
+        auto model = state.toModel(state.instanceId(), state.definitionId());
+        if (!model)
+            return false;
+        image.camera = model.value();
+    }
+    return true;
+}
+
 FrameBundleResult solveFrameBundle(const std::vector<ImageInput>& images,
                                    const std::vector<TrackInput>& tracks,
                                    const FrameBundleOptions& options)
@@ -57,6 +136,11 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
                                        const FrameBundleOptions& options, CalibrationStage stage)
 {
     FrameBundleResult output;
+    if (options.callbacks.cancelled())
+    {
+        output.status = Status::Cancelled;
+        return output;
+    }
     if (images.size() < 2 || tracks.empty() ||
         options.anchorCameraIndex >= images.size() ||
         options.scaleCameraIndex >= images.size() ||
@@ -90,20 +174,38 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
 
     plabundle::Problem problem;
     problem.cameras = cameras;
-    problem.fixedCameraIndices.push_back(static_cast<int>(options.anchorCameraIndex));
-    const bool refineScalePose = options.refineScaleCameraPose && options.refineCameraPose &&
-                                 options.pointConstraints.empty() && options.fixedTrackIds.empty();
-    if (!refineScalePose)
+    auto invalid = [&](const std::string& message) {
+        output.status = Status::InvalidInput;
+        output.diagnostics.push_back({DiagnosticSeverity::Error, "invalid_bundle_constraints", message});
+        return output;
+    };
+    if (!options.posePriors.empty())
+    {
+        problem.cameraPosePriors.resize(images.size());
+        for (const auto& entry : options.posePriors)
+        {
+            const auto it = cameraIndices.find(entry.imageId);
+            if (it == cameraIndices.end() || problem.cameraPosePriors[it->second] ||
+                !plabundle::validateCameraPosePrior(entry.prior))
+                return invalid("unknown image, duplicate or invalid camera pose prior");
+            problem.cameraPosePriors[it->second] = entry.prior;
+        }
+    }
+    if (!options.automaticGauge)
+        problem.fixedCameraIndices.push_back(static_cast<int>(options.anchorCameraIndex));
+    const bool refineScalePose = !options.automaticGauge && options.refineScaleCameraPose && options.refineCameraPose &&
+                                 options.pointConstraints.empty() && options.fixedTrackIds.empty() &&
+                                 options.scaleBars.empty() && options.posePriors.empty();
+    if (!options.automaticGauge && !refineScalePose)
     {
         problem.fixedCameraIndices.push_back(static_cast<int>(options.scaleCameraIndex));
     }
     for (const EntityId imageId : options.fixedCameraIds)
     {
         const auto camera = cameraIndices.find(imageId);
-        if (camera != cameraIndices.end())
-        {
-            problem.fixedCameraIndices.push_back(camera->second);
-        }
+        if (camera == cameraIndices.end())
+            return invalid("fixed camera ID is not present in this adjustment");
+        problem.fixedCameraIndices.push_back(camera->second);
     }
     std::sort(problem.fixedCameraIndices.begin(), problem.fixedCameraIndices.end());
     problem.fixedCameraIndices.erase(
@@ -112,20 +214,23 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     // PlaBundle's online Schur path updates the scale camera on the
     // fixed-radius sphere about the anchor, leaving exactly seven gauge
     // constraints while permitting the relative pose to improve.
-    problem.gauge.policy = refineScalePose ? plabundle::GaugePolicy::CallerManaged
-                                           : plabundle::GaugePolicy::RequireExplicitGauge;
-    problem.gauge.referenceAnchorCameraIndex = static_cast<int>(options.anchorCameraIndex);
-    problem.gauge.referenceScaleCameraIndex = static_cast<int>(options.scaleCameraIndex);
-    problem.gauge.referenceBaseline = distance(
-        cameras[options.anchorCameraIndex].pose().center,
-        cameras[options.scaleCameraIndex].pose().center);
-    if (!(problem.gauge.referenceBaseline > 0.0) || !std::isfinite(problem.gauge.referenceBaseline))
+    if (!options.automaticGauge)
     {
-        output.status = Status::InvalidInput;
-        output.diagnostics.push_back({DiagnosticSeverity::Error,
-                                      "degenerate_frame_bundle_gauge",
-                                      "the anchor and scale cameras must have a finite non-zero baseline"});
-        return output;
+        problem.gauge.policy = refineScalePose ? plabundle::GaugePolicy::CallerManaged
+                                               : plabundle::GaugePolicy::RequireExplicitGauge;
+        problem.gauge.referenceAnchorCameraIndex = static_cast<int>(options.anchorCameraIndex);
+        problem.gauge.referenceScaleCameraIndex = static_cast<int>(options.scaleCameraIndex);
+        problem.gauge.referenceBaseline = distance(
+            cameras[options.anchorCameraIndex].pose().center,
+            cameras[options.scaleCameraIndex].pose().center);
+        if (!(problem.gauge.referenceBaseline > 0.0) || !std::isfinite(problem.gauge.referenceBaseline))
+        {
+            output.status = Status::InvalidInput;
+            output.diagnostics.push_back({DiagnosticSeverity::Error,
+                                          "degenerate_frame_bundle_gauge",
+                                          "the anchor and scale cameras must have a finite non-zero baseline"});
+            return output;
+        }
     }
 
     std::vector<EntityId> trackIds;
@@ -155,8 +260,14 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     const std::unordered_set<EntityId> fixedTrackIds(options.fixedTrackIds.begin(), options.fixedTrackIds.end());
     trackIds.reserve(tracks.size());
     trackObservationIds.reserve(tracks.size());
+    std::size_t processed = 0;
     for (const TrackInput& track : tracks)
     {
+        if (processed++ % 256 == 0 && options.callbacks.cancelled())
+        {
+            output.status = Status::Cancelled;
+            return output;
+        }
         if (track.observations.size() < 2)
         {
             continue;
@@ -241,6 +352,29 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
         trackObservationIds.push_back(std::move(observationIds));
     }
 
+    std::unordered_map<EntityId, int> trackIndices;
+    if (!options.scaleBars.empty() || !fixedTrackIds.empty() || !pointConstraints.empty())
+    {
+        for (std::size_t i = 0; i < trackIds.size(); ++i)
+            trackIndices.emplace(trackIds[i], static_cast<int>(i));
+        for (const auto id : fixedTrackIds)
+            if (!trackIndices.contains(id) || pointConstraints.contains(id))
+                return invalid("fixed point missing or also specified as a soft control");
+        for (const auto& entry : pointConstraints)
+            if (!trackIndices.contains(entry.first))
+                return invalid("control point missing from this adjustment");
+        for (const auto& bar : options.scaleBars)
+        {
+            if (!trackIndices.contains(bar.firstTrackId) || !trackIndices.contains(bar.secondTrackId) ||
+                bar.firstTrackId == bar.secondTrackId || !(bar.distanceMeters > 0) || !(bar.sigmaMeters > 0) ||
+                !(bar.weight > 0) || !std::isfinite(bar.distanceMeters) || !std::isfinite(bar.sigmaMeters) ||
+                !std::isfinite(bar.weight))
+                return invalid("scale bar needs two distinct active tracks, positive distance, sigma and weight");
+            problem.scaleBarConstraints.push_back({trackIndices.at(bar.firstTrackId),
+                trackIndices.at(bar.secondTrackId), bar.distanceMeters, bar.sigmaMeters, bar.weight});
+        }
+    }
+
     if (problem.tracks.empty())
     {
         output.status = Status::Failed;
@@ -262,6 +396,38 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     }
     solverOptions.calibration.refineCameraPose = options.refineCameraPose;
     solverOptions.calibration.refineSharedFocalLength = options.refineSharedIntrinsics;
+    if (options.intrinsicMask)
+    {
+        if (options.adaptiveCalibrationMask)
+        {
+            output.status = Status::InvalidInput;
+            output.diagnostics.push_back({DiagnosticSeverity::Error, "conflicting_calibration_masks",
+                "explicit intrinsic selection cannot be combined with adaptive calibration"});
+            return output;
+        }
+        auto& calibration = solverOptions.calibration;
+        const auto& mask = *options.intrinsicMask;
+        if (!validMask(mask))
+            return invalid("intrinsic mask must enable focal length, select only K1, or be empty");
+        calibration.hasTrustedSharedFocalPrior = !mask[0] && mask[4];
+        calibration.useSharedIntrinsicParameterMask = true;
+        calibration.sharedIntrinsicParameterMask = mask;
+        calibration.refineSharedFocalLength = mask[0];
+        calibration.refineSharedFocalAspectRatio = mask[1];
+        calibration.refineSharedPrincipalPoint = mask[2] || mask[3];
+        calibration.refineSharedRadialDistortion = mask[4] || mask[5] || mask[6] || mask[7] || mask[8];
+        calibration.refineSharedHighOrderDistortion = mask[5] || mask[6] || mask[7] || mask[8];
+        calibration.refineSharedMetashapeParameters = mask[9] || mask[10] || mask[11] || mask[12];
+        if (std::any_of(mask.begin(), mask.end(), [](bool flag) { return flag; }))
+            for (const auto& camera : cameras)
+                if (!compatibleSensors(cameras.front(), camera))
+                {
+                    output.status = Status::InvalidInput;
+                    output.diagnostics.push_back({DiagnosticSeverity::Error, "inconsistent_shared_calibration",
+                        "masked calibration requires a single shared perspective sensor"});
+                    return output;
+                }
+    }
     if (options.adaptiveCalibrationMask)
     {
         using Parameter = plabundle::IntrinsicParameter;
@@ -308,10 +474,31 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     solverOptions.solver.maxIterations = std::max(1, options.maxIterations);
     solverOptions.solver.numThreads = std::max(1, options.threadCount);
     solverOptions.solver.enablePointFilter = options.enablePointFilter;
+    if (options.huberScalePixels > 0)
+    {
+        solverOptions.solver.imageRobustLoss = plabundle::ImageRobustLoss::Huber;
+        solverOptions.solver.imageRobustLossScalePixels = options.huberScalePixels;
+    }
     solverOptions.solver.useReferenceOnlineSchur = refineScalePose;
     solverOptions.solver.logIterationProgress = false;
 
+    const auto& callbacks = options.callbacks;
+    if (!callbacks.report(Stage::BundleAdjustment, WorkUnit::BundleIterations, 0, solverOptions.solver.maxIterations))
+    {
+        output.status = Status::Cancelled;
+        return output;
+    }
+    if (callbacks.shouldCancel || callbacks.onWork)
+        solverOptions.solver.progressCallback = [&](const plabundle::IterationSummary& step) {
+            return callbacks.report(Stage::BundleAdjustment, WorkUnit::BundleIterations,
+                                    step.currentIteration, step.maxIterations);
+        };
     const plabundle::Result solved = plabundle::Solver().solve(problem, solverOptions);
+    if (callbacks.cancelled() || solved.status == plabundle::SolveStatus::Cancelled)
+    {
+        output.status = Status::Cancelled;
+        return output;
+    }
     output.initialCost = solved.plaMatrix.initialCost;
     output.finalCost = solved.plaMatrix.finalCost;
     if (stage == CalibrationStage::Growth && solved.usable() &&
@@ -324,9 +511,22 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     }
     if (!solved.usable())
     {
-        output.status = solved.status == plabundle::SolveStatus::UnsupportedConfiguration
+        output.status = solved.status == plabundle::SolveStatus::InvalidInput ? Status::InvalidInput :
+                        solved.status == plabundle::SolveStatus::UnsupportedConfiguration
                             ? Status::UnsupportedCameraModel
                             : solved.status == plabundle::SolveStatus::Cancelled ? Status::Cancelled : Status::Failed;
+        if (solved.qualityGateRejected)
+        {
+            output.rejection = BundleRejection{
+                solved.quality.meanRmsBefore, solved.quality.meanRmsAfter,
+                solved.quality.optimizedTracks, solved.quality.totalTracks,
+                0, std::nullopt, solved.qualityGateMessage};
+            output.diagnostics.push_back({DiagnosticSeverity::Error, "bundle_quality_rejected",
+                solved.qualityGateMessage + " mean_track_rms_before=" + std::to_string(solved.quality.meanRmsBefore) +
+                " mean_track_rms_after=" + std::to_string(solved.quality.meanRmsAfter) +
+                " active=" + std::to_string(solved.quality.optimizedTracks) + "/" +
+                std::to_string(solved.quality.totalTracks)});
+        }
         output.diagnostics.push_back({DiagnosticSeverity::Error,
                                       "frame_bundle_failed",
                                       (solved.backendMessage.empty() ? "PlaBundle did not produce a usable solution"
@@ -335,8 +535,39 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
     }
 
     output.status = Status::Success;
-    output.committedCalibrationMask = solved.quality.referenceCommittedIntrinsicParameterMask;
+    if (options.adaptiveCalibrationMask)
+        output.committedCalibrationMask = solved.quality.referenceCommittedIntrinsicParameterMask;
+    else
+        for (std::size_t i = 0; i < output.committedCalibrationMask.size(); ++i)
+            output.committedCalibrationMask[i] = plabundle::sharedIntrinsicParameterEnabled(
+                solverOptions, static_cast<plabundle::IntrinsicParameter>(i));
     output.cameras = solved.refinedCameras.empty() ? std::move(cameras) : solved.refinedCameras;
+    if (options.intrinsicMask)
+    {
+        const auto& mask = *options.intrinsicMask;
+        for (std::size_t i = 0; i < output.cameras.size(); ++i)
+        {
+            const auto original = placamera::FramePinholeNumericState::fromModel(
+                dynamic_cast<const placamera::FramePinholeModel&>(*images[i].camera));
+            auto& state = output.cameras[i];
+            const auto& previous = original.intrinsics();
+            auto updated = state.intrinsics();
+            if (!mask[0] && !mask[1] && updated.focalY != previous.focalY)
+            {
+                // The backend represents aspect by log(fy/fx). Preserve the original
+                // pixel value exactly when a masked solve round-trips this ratio.
+                updated.focalY = previous.focalY;
+                state.setIntrinsics(updated);
+            }
+            if (!respectsMask(original, state, mask))
+            {
+                output.status = Status::Failed;
+                output.diagnostics.push_back({DiagnosticSeverity::Error, "fixed_intrinsics_changed",
+                    "fixed camera calibration changed during BA"});
+                return output;
+            }
+        }
+    }
     output.points.reserve(solved.points.size());
     for (std::size_t index = 0; index < solved.points.size() && index < trackIds.size(); ++index)
     {
@@ -349,6 +580,24 @@ FrameBundleResult detail::adjustFrames(const std::vector<ImageInput>& images,
             trackIds[index],
             placamera::GroundCoordinate{output.cameras.front().groundFrame(), point.point},
             index < trackObservationIds.size() ? trackObservationIds[index] : std::vector<EntityId>{}});
+    }
+    if (!trackIndices.empty())
+    {
+        std::unordered_set<EntityId> kept;
+        for (const auto& p : output.points)
+            kept.insert(p.id);
+        const auto missing = [&](const auto id) { return !kept.contains(id); };
+        if (std::any_of(fixedTrackIds.begin(), fixedTrackIds.end(), missing) ||
+            std::any_of(options.pointConstraints.begin(), options.pointConstraints.end(),
+                        [&](const auto& c) { return missing(c.trackId); }) ||
+            std::any_of(options.scaleBars.begin(), options.scaleBars.end(),
+                        [&](const auto& b) { return missing(b.firstTrackId) || missing(b.secondTrackId); }))
+        {
+            output.status = Status::Failed;
+            output.diagnostics.push_back({DiagnosticSeverity::Error, "constrained_track_lost",
+                                          "a constrained point failed bundle validation"});
+            return output;
+        }
     }
     output.diagnostics.push_back({DiagnosticSeverity::Info,
                                   "frame_bundle_solved",

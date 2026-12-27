@@ -52,6 +52,18 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
     if (images.size() < 2 || !std::isfinite(options.focalLengthPixels) || options.focalLengthPixels < 0 ||
         !options.keypointsPerMegapixel || !options.solver.refineCameraPose || options.solver.bundleMaxIterations < 1)
         throw std::invalid_argument("expected at least two frames, a nonnegative focal length and valid solver settings");
+    std::set<std::array<EntityId, 2>> edges;
+    if (options.candidatePairs)
+    {
+        for (auto [a, b] : *options.candidatePairs)
+        {
+            if (a == b || a == 0 || b == 0 || a > images.size() || b > images.size())
+                throw std::invalid_argument("candidate pair must reference two distinct one-based image IDs");
+            edges.insert({std::min(a, b), std::max(a, b)});
+        }
+        if (edges.empty())
+            throw std::invalid_argument("empty photo matching graph");
+    }
     std::set<std::filesystem::path> paths;
     for (const auto& p : images)
         if (p.path.empty() || !paths.insert(std::filesystem::weakly_canonical(p.path)).second)
@@ -109,29 +121,42 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
     }
 
     photos::TrackBuilder tracks(features);
-    const auto pairCount = 0.5 * images.size() * (images.size() - 1);
-    for (std::size_t a = 0; a < images.size(); ++a)
-        for (std::size_t b = a + 1; b < images.size(); ++b)
+    const auto pairCount = options.candidatePairs ? edges.size() : images.size() * (images.size() - 1) / 2;
+    const auto match = [&](std::size_t a, std::size_t b) {
+        if (!callbacks.report(Stage::TrackConstruction, WorkUnit::PhotoPairs, output.pairs.size(), pairCount) ||
+            !continueAt(0.4 + 0.55 * output.pairs.size() / pairCount))
+            return false;
+        std::size_t seeds = 0;
+        MatchResult pair;
+        if (guided)
         {
-            if (!continueAt(0.4 + 0.55 * output.pairs.size() / pairCount))
-                return false;
-            std::size_t seeds = 0;
-            MatchResult pair;
-            if (guided)
-            {
-                auto result = matchGuidedHct(levels[a], levels[b]);
-                seeds = result.seeds.matches.size();
-                pair = std::move(result.expanded);
-            }
-            else
-                pair = matchHct(direct[a], direct[b]);
-            const auto& matches = pair.matches;
-            const bool accepted = matches.size() >= 10;
-            output.pairs.push_back({a + 1, b + 1, seeds, pair.beforeLocalFilter, accepted ? matches.size() : 0});
-            if (accepted)
-                tracks.connect(a, b, matches);
+            auto result = matchGuidedHct(levels[a], levels[b]);
+            seeds = result.seeds.matches.size();
+            pair = std::move(result.expanded);
         }
-    if (!continueAt(0.95))
+        else
+            pair = matchHct(direct[a], direct[b]);
+        const auto& matches = pair.matches;
+        const bool accepted = matches.size() >= 10;
+        output.pairs.push_back({a + 1, b + 1, seeds, pair.beforeLocalFilter, accepted ? matches.size() : 0});
+        if (accepted)
+            tracks.connect(a, b, matches);
+        return true;
+    };
+    if (options.candidatePairs)
+    {
+        for (const auto& [a, b] : edges)
+            if (!match(a - 1, b - 1))
+                return false;
+    }
+    else
+    {
+        for (std::size_t a = 0; a < images.size(); ++a)
+            for (std::size_t b = a + 1; b < images.size(); ++b)
+                if (!match(a, b))
+                    return false;
+    }
+    if (!callbacks.report(Stage::TrackConstruction, WorkUnit::PhotoPairs, pairCount, pairCount) || !continueAt(0.95))
         return false;
     tracks.finish(images, options, output);
     const auto& size = features.front().get();

@@ -348,6 +348,11 @@ FrameBundleResult refineFrameStructure(const std::vector<ImageInput>& images,
     std::unordered_set<EntityId> constrained(options.fixedTrackIds.begin(), options.fixedTrackIds.end());
     for (const auto& control : options.pointConstraints)
         constrained.insert(control.trackId);
+    for (const auto& bar : options.scaleBars)
+    {
+        constrained.insert(bar.firstTrackId);
+        constrained.insert(bar.secondTrackId);
+    }
     for (const auto id : constrained)
         if (!activeIds.contains(id))
             return failure(Status::InvalidInput, "fixed and constrained tracks must be active in the first pass");
@@ -374,7 +379,12 @@ FrameBundleResult refineFrameStructure(const std::vector<ImageInput>& images,
                 active.push_back(track);
         auto solved = solveFrameBundle(all.images, active, settings);
         if (!solved.succeeded())
+        {
+            if (solved.rejection)
+                solved.rejection->refinementPass = pass + 1;
+            solved.diagnostics.insert(solved.diagnostics.begin(), history.begin(), history.end());
             return solved;
+        }
         if (solved.cameras.size() != images.size() || solved.points.empty())
             return failure(Status::Failed, "structure refinement did not produce usable geometry");
 

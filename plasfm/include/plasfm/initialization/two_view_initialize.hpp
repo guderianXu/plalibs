@@ -2,6 +2,7 @@
 
 #include "plasfm/initialization/initial_pair.hpp"
 #include "plasfm/problem.hpp"
+#include "plasfm/callbacks.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -10,6 +11,13 @@
 
 namespace plasfm::initialization
 {
+
+struct PairTrialOptions
+{
+    /** Positive enables truncated quadratic support and a direction-only scale gauge in BA. */
+    double robustThresholdPixels = 0;
+    Callbacks callbacks;
+};
 
 enum class TwoViewStatus
 {
@@ -47,6 +55,7 @@ struct TwoViewResult
  * and outlier rejection to the upstream matching stage. An eight-point path
  * remains as a guarded fallback for numerical degeneracy with larger inputs.
  */
-TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandidate& pair);
+TwoViewResult initializeTwoView(const Problem& problem, const InitialPairCandidate& pair,
+                                const PairTrialOptions& trial = {});
 
 } // namespace plasfm::initialization

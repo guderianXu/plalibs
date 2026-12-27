@@ -83,6 +83,38 @@ int main(int argc, char** argv)
     Callbacks stop;
     stop.shouldCancel = [] { return true; };
     assert(runPhotos(photos, options, stop).reconstruction.status == Status::Cancelled);
+    if (std::string(argv[2]) == "graph")
+    {
+        using Edges = std::vector<std::array<EntityId, 2>>;
+        for (auto bad : {Edges{}, Edges{{1, 1}}, Edges{{0, 1}}, Edges{{1, 7}}})
+        {
+            options.candidatePairs = std::move(bad);
+            const auto rejected = runPhotos(photos, options);
+            assert(rejected.reconstruction.status == Status::InvalidInput && rejected.features.empty());
+        }
+        Edges edges;
+        for (EntityId i = 1; i <= photos.size(); ++i)
+            for (EntityId j = i + 1; j <= photos.size() && j <= i + 2; ++j)
+                edges.push_back({i, j});
+        options.candidatePairs = edges;
+        options.candidatePairs->push_back({2, 1});
+        std::reverse(options.candidatePairs->begin(), options.candidatePairs->end());
+        Callbacks monitor;
+        std::size_t completed = 0;
+        monitor.onWork = [&](const Progress& p) {
+            if (p.unit == WorkUnit::PhotoPairs)
+            {
+                assert(p.stage == Stage::TrackConstruction && p.total == edges.size());
+                assert(p.completed == completed++);
+            }
+        };
+        const auto sparse = runPhotos(photos, options, monitor);
+        assert(completed == edges.size() + 1 && sparse.pairs.size() == edges.size());
+        for (std::size_t i = 0; i < sparse.pairs.size(); ++i)
+            assert(sparse.pairs[i].first == edges[i][0] && sparse.pairs[i].second == edges[i][1]);
+        assert(sparse.reconstruction.succeeded() && sparse.reconstruction.quality.registeredCameras == 6);
+        return 0;
+    }
     const auto out = runPhotos(photos, options);
     if (automatic || strict)
     {
