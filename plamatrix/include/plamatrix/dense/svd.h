@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <numeric>
 #include <tuple>
 #include <vector>
@@ -45,6 +46,7 @@ namespace plamatrix::v1
                 {
                     throw std::invalid_argument("SVD cannot request full and thin factors for the same side");
                 }
+                _deferredInput.reset();
                 if (input.rows() == 0 || input.cols() == 0 || !input.allFinite())
                 {
                     _info = InvalidInput;
@@ -121,13 +123,22 @@ namespace plamatrix::v1
                         else
 #endif
                         {
-                            std::tie(u, singular, vt) = internal::svd(host);
+                            using Left = internal::SvdLeft;
+                            const bool rightOnly = (options & (ComputeFullV | ComputeThinV)) != 0 &&
+                                                   (options & (ComputeFullU | ComputeThinU)) == 0;
+                            const auto left = rightOnly ? Left::None
+                                : (options & ComputeFullU) != 0 ? Left::Full : Left::Thin;
+                            std::tie(u, singular, vt) = internal::svd(host, left);
+                            // Keep the original input for an optional later solve(), without
+                            // allocating a second copy or forming any left singular vectors.
+                            if (rightOnly)
+                                _deferredInput = std::make_shared<HostMatrix>(std::move(host));
                             _backend = internal::Backend::Cpu;
                         }
                         const Index minor = singular.rows();
                         const bool full_u = (options & ComputeFullU) != 0;
                         const bool full_v = (options & ComputeFullV) != 0;
-                        _u.resize(input.rows(), full_u ? input.rows() : minor);
+                        _u.resize(input.rows(), _deferredInput ? 0 : (full_u ? input.rows() : minor));
                         _v.resize(input.cols(), full_v ? input.cols() : minor);
                         _singular.resize(minor, 1);
                         for (Index column = 0; column < _u.cols(); ++column)
@@ -172,6 +183,12 @@ namespace plamatrix::v1
                 {
                     throw std::runtime_error("SVD solve requires a successful factorization and matching rows");
                 }
+                HostMatrix deferredLeft;
+                if constexpr (!NumTraits<Scalar>::IsComplex)
+                {
+                    if (_deferredInput)
+                        deferredLeft = std::get<0>(internal::svd(*_deferredInput, internal::SvdLeft::Thin));
+                }
                 Matrix<Scalar, Cols, Rhs::ColsAtCompileTime> result(_cols, right.cols());
                 result.setZero();
                 const RealScalar limit = thresholdValue();
@@ -189,7 +206,8 @@ namespace plamatrix::v1
                             if constexpr (NumTraits<Scalar>::IsComplex)
                                 projection += std::conj(_u(row, component)) * right(row, column);
                             else
-                                projection += _u(row, component) * right(row, column);
+                                projection += (_deferredInput ? deferredLeft(row, component) : _u(row, component)) *
+                                              right(row, column);
                         }
                         projection /= _singular(component);
                         for (Index row = 0; row < _cols; ++row)
@@ -213,6 +231,9 @@ namespace plamatrix::v1
             }
 
         private:
+            using HostMatrix = internal::DenseStorage<Scalar, internal::Device::CPU>;
+            std::shared_ptr<const HostMatrix> _deferredInput;
+
             static Scalar conjugateValue(const Scalar& value)
             {
                 if constexpr (NumTraits<Scalar>::IsComplex)

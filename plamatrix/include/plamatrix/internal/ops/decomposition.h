@@ -16,6 +16,13 @@ template <typename Scalar>
 std::tuple<DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>>
 svd(const DenseStorage<Scalar, Device::CPU>& A);
 
+/// Output required from the one-sided CPU Jacobi workspace. None returns an empty U.
+enum class SvdLeft { None, Thin, Full };
+
+template <typename Scalar>
+std::tuple<DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>>
+svd(const DenseStorage<Scalar, Device::CPU>& A, SvdLeft left);
+
 /// GPU accelerated SVD via cuSOLVER gesvd.
 /// @tparam Scalar  Element type (float or double)
 /// @param A  Input matrix (GPU, m rows x n cols)

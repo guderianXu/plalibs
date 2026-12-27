@@ -383,6 +383,13 @@ template <typename Scalar>
 std::tuple<DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>>
 svd(const DenseStorage<Scalar, Device::CPU>& A)
 {
+    return svd(A, SvdLeft::Full);
+}
+
+template <typename Scalar>
+std::tuple<DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>, DenseStorage<Scalar, Device::CPU>>
+svd(const DenseStorage<Scalar, Device::CPU>& A, SvdLeft left)
+{
     Index m = A.rows();
     Index n = A.cols();
 
@@ -450,28 +457,6 @@ svd(const DenseStorage<Scalar, Device::CPU>& A)
         S(j, 0) = std::sqrt(norm);
     }
 
-    // Normalize columns of U (divide by singular values)
-    for (Index j = 0; j < n; ++j)
-    {
-        Scalar sj = S(j, 0);
-        if (sj > epsilon)
-        {
-            Scalar inv_sj = Scalar(1) / sj;
-            for (Index i = 0; i < m; ++i)
-            {
-                U(i, j) *= inv_sj;
-            }
-        }
-        else
-        {
-            // Zero singular value: set column to zero (already normalized)
-            for (Index i = 0; i < m; ++i)
-            {
-                U(i, j) = Scalar(0);
-            }
-        }
-    }
-
     // Sort singular values in descending order, permute U and Vt accordingly
     // Create index array and sort by singular value
     std::vector<Index> perm(n);
@@ -483,59 +468,53 @@ svd(const DenseStorage<Scalar, Device::CPU>& A)
         return S(a, 0) > S(b, 0);
     });
 
-    // Apply permutation to S, U, Vt
-    // We need to create temporary copies since the permutation may have cycles
-    DenseStorage<Scalar, Device::CPU> S_sorted(n, 1);
-    DenseStorage<Scalar, Device::CPU> U_sorted(m, n);
-    DenseStorage<Scalar, Device::CPU> Vt_sorted(n, n);
-
-    for (Index j = 0; j < n; ++j)
+    const Index minor = std::min(m, n);
+    DenseStorage<Scalar, Device::CPU> values(minor, 1);
+    DenseStorage<Scalar, Device::CPU> right(n, n);
+    for (Index col = 0; col < n; ++col)
     {
-        Index src = perm[j];
-        S_sorted(j, 0) = S(src, 0);
-        for (Index i = 0; i < m; ++i)
-        {
-            U_sorted(i, j) = U(i, src);
-        }
+        const Index src = perm[col];
+        if (col < minor)
+            values(col, 0) = S(src, 0);
         for (Index k = 0; k < n; ++k)
-        {
-            Vt_sorted(j, k) = Vt(src, k);
-        }
+            right(col, k) = Vt(src, k);
     }
 
-    Index compact_singular_count = (m < n) ? m : n;
-    DenseStorage<Scalar, Device::CPU> S_compact(compact_singular_count, 1);
-    for (Index i = 0; i < compact_singular_count; ++i)
+    // Jacobi needs the m-by-n work array even when only V is requested.
+    // Do not normalize or complete a left basis unless the caller needs it.
+    DenseStorage<Scalar, Device::CPU> basis;
+    if (left != SvdLeft::None)
     {
-        S_compact(i, 0) = S_sorted(i, 0);
-    }
-
-    DenseStorage<Scalar, Device::CPU> U_full(m, m);
-    for (Index col = 0; col < m; ++col)
-    {
-        std::vector<Scalar> candidate(static_cast<std::size_t>(m), Scalar(0));
-        if (col < n)
+        const Index count = left == SvdLeft::Full ? m : minor;
+        basis = DenseStorage<Scalar, Device::CPU>(m, count);
+        for (Index col = 0; col < count; ++col)
         {
-            for (Index row = 0; row < m; ++row)
+            std::vector<Scalar> candidate(static_cast<std::size_t>(m), Scalar(0));
+            if (col < minor && values(col, 0) > epsilon)
             {
-                candidate[static_cast<std::size_t>(row)] = U_sorted(row, col);
+                const Scalar inverse = Scalar(1) / values(col, 0);
+                for (Index row = 0; row < m; ++row)
+                    candidate[static_cast<std::size_t>(row)] = U(row, perm[col]) * inverse;
             }
+            setOrthonormalColumn(basis, col, std::move(candidate), epsilon);
         }
-        setOrthonormalColumn(U_full, col, std::move(candidate), epsilon);
     }
-
-    return {std::move(U_full), std::move(S_compact), std::move(Vt_sorted)};
+    return {std::move(basis), std::move(values), std::move(right)};
 }
 
 // Explicit template instantiations
 #ifdef PLAMATRIX_USE_FLOAT
 template std::tuple<DenseStorage<float, Device::CPU>, DenseStorage<float, Device::CPU>, DenseStorage<float, Device::CPU>>
 svd(const DenseStorage<float, Device::CPU>&);
+template std::tuple<DenseStorage<float, Device::CPU>, DenseStorage<float, Device::CPU>, DenseStorage<float, Device::CPU>>
+svd(const DenseStorage<float, Device::CPU>&, SvdLeft);
 #endif
 
 #ifdef PLAMATRIX_USE_DOUBLE
 template std::tuple<DenseStorage<double, Device::CPU>, DenseStorage<double, Device::CPU>, DenseStorage<double, Device::CPU>>
 svd(const DenseStorage<double, Device::CPU>&);
+template std::tuple<DenseStorage<double, Device::CPU>, DenseStorage<double, Device::CPU>, DenseStorage<double, Device::CPU>>
+svd(const DenseStorage<double, Device::CPU>&, SvdLeft);
 #endif
 
 template <typename Scalar>

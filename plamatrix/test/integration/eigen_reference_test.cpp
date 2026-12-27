@@ -207,6 +207,31 @@ namespace plamatrix::internal
             }
         }
 
+        TYPED_TEST(EigenReferenceTest, TallRightOnlySvdMatchesEigenNullDirection)
+        {
+            using Scalar = TypeParam;
+            auto input = deterministicMatrix<Scalar>(240, 12, Scalar(2));
+            for (Index row = 0; row < input.rows(); ++row)
+                input(row, 11) = Scalar(2) * input(row, 0) - input(row, 3);
+
+            auto [u, values, vt] = svd(input, SvdLeft::None);
+            Eigen::JacobiSVD<EigenMatrix<Scalar>> reference(mapEigen(input), Eigen::ComputeFullV);
+            ASSERT_EQ(reference.info(), Eigen::Success);
+            ASSERT_EQ(reference.rank(), 11);
+            EXPECT_EQ(u.cols(), 0);
+            ASSERT_EQ(values.rows(), 12);
+            ASSERT_EQ(vt.rows(), 12);
+            ASSERT_EQ(vt.cols(), 12);
+            Scalar agreement = Scalar(0);
+            for (Index i = 0; i < values.rows(); ++i)
+            {
+                EXPECT_NEAR(values(i, 0), reference.singularValues()(i), tolerance<Scalar>() * Scalar(20));
+                agreement += vt(11, i) * reference.matrixV()(i, 11);
+            }
+            // The last right singular vector is unique only up to a sign.
+            EXPECT_NEAR(std::abs(agreement), Scalar(1), tolerance<Scalar>());
+        }
+
         TYPED_TEST(EigenReferenceTest, SparseSpmvMatchesEigenWithDuplicateTriplets)
         {
             using Scalar = TypeParam;

@@ -39,6 +39,17 @@ coefficients.computeInverseAndDetWithCheck(inverse, determinant, invertible, 1.0
 
 公开类名和矩阵成员入口与 Eigen 5.0.1 对齐，包括 `LLT`、`FullPivLU`、`HouseholderQR`、`ColPivHouseholderQR`、`JacobiSVD`、`BDCSVD` 和 `CompleteOrthogonalDecomposition`。`lu()` 是 `partialPivLu()` 的项目便利入口；需要与 Eigen 源码逐字迁移时应使用 `partialPivLu()`。SVD 提供 `rank()`、`threshold()`、`setThreshold()`、`singularValues()`、`matrixU()` 和 `matrixV()`；COD 提供 `rank()`、`matrixQTZ()`、`colsPermutation()`、`householderQ()`、`matrixZ()`、`solve()` 和 `pseudoInverse()`。当前 COD 使用 SVD 形成等价的正交分解和最小范数解，因此紧凑内部因子不保证与 Eigen 的 QR 实现逐元素相同。
 
+动态实数矩阵的 CPU SVD 支持按需生成左奇异向量。只指定 `ComputeFullV` 或 `ComputeThinV` 时，`computeU()` 为假，`matrixU()` 为空。
+`ComputeThinU` 生成 `min(m,n)` 列，`ComputeFullU` 保持完整的 `m × m` 正交基，包括秩亏时的补空间。
+例如求高瘦 DLT 设计矩阵的最小右奇异向量时，可以只请求 V。
+
+```cpp
+auto svd = design.jacobiSvd<plamatrix::ComputeFullV>();
+auto null_direction = svd.matrixV().col(design.cols() - 1);
+```
+
+只请求 V 的动态实数 CPU 分解保留输入快照，以便随后调用 `solve()` 时补算薄 U。若要反复求解多个右端，请显式请求 `ComputeThinU | ComputeThinV`，以复用已有因子。
+
 动态 `PartialPivLU` 的列优先路径使用连续 rank-1 更新和连续三角求解；固定尺寸路径继续使用编译期工作区。
 分解对象可复用同一份因子求解多个右端，避免重复分解。
 

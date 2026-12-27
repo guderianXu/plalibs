@@ -6,6 +6,12 @@
 
 自动求值由 `Matrix` 内部选择 CPU/CUDA/OpenCL/Vulkan。`MatrixAccess`、`SparseAccess` 仅供后端求值及验证读取私有存储/诊断；业务层不要使用它们。
 
+## 动态实数 CPU SVD 的左因子
+
+`svd(A, SvdLeft::None)` 只整理奇异值和右因子。单边 Jacobi 仍需要 `m × n` 旋转工作区和 `n × n` 右因子，跳过左向量归一化、正交补齐和 `m × m` 分配。高瘦矩阵的工作空间为 `O(mn + n²)`。
+`SvdLeft::Thin` 只完成前 `min(m,n)` 列，`SvdLeft::Full` 保持完整基。旧的单参数内部入口沿用 Full。固定尺寸、复数和设备分解各自使用原有实现。
+回归用例 `DenseDecompositions.RightOnlySvdPreservesRankOrthogonalityAndSolve` 检查 float 和 double 的秩亏、正交性及延迟求解，`TallRightOnlySvdDoesNotAllocateSquareLeftFactor` 覆盖 16,385 × 12 的矩阵。
+
 ## 执行策略和驻留资源
 
 默认 `ExecutionPolicy::Auto` 对小型或逐元素的主机数据使用 CPU；对计算量足够大的

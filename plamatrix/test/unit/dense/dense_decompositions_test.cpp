@@ -213,6 +213,72 @@ TEST(DenseDecompositions, SvdSupportsFullThinAndLargeMatrixEntryPoint)
                  std::invalid_argument);
 }
 
+namespace
+{
+template <typename Scalar>
+void checkRequestedSvdFactors(double tolerance)
+{
+    using Matrix = plamatrix::Matrix<Scalar, plamatrix::Dynamic, plamatrix::Dynamic>;
+    plamatrix::internal::ScopedExecutionPolicy cpu(plamatrix::internal::ExecutionPolicy::CpuOnly);
+    Matrix a(31, 6);
+    for (int i = 0; i < 31; ++i)
+    {
+        for (int j = 0; j < 5; ++j)
+            a(i, j) = Scalar(((i + 3) * (7 * j + 2)) % 37 - 18);
+        a(i, 5) = a(i, 1);
+    }
+    const auto full = a.template jacobiSvd<plamatrix::ComputeFullU | plamatrix::ComputeFullV>();
+    const auto thin = a.template bdcSvd<plamatrix::ComputeThinU | plamatrix::ComputeThinV>();
+    auto right = a.template jacobiSvd<plamatrix::ComputeFullV>();
+    ASSERT_EQ(full.info(), plamatrix::Success);
+    ASSERT_EQ(thin.info(), plamatrix::Success);
+    ASSERT_EQ(right.info(), plamatrix::Success);
+    ASSERT_EQ(right.rank(), 5);
+    EXPECT_FALSE(right.computeU());
+    EXPECT_EQ(right.matrixU().size(), 0);
+    EXPECT_EQ(full.matrixU().cols(), 31);
+    EXPECT_EQ(thin.matrixU().cols(), 6);
+    EXPECT_TRUE((full.matrixU().transpose() * full.matrixU()).isApprox(Matrix::Identity(31, 31), tolerance));
+    EXPECT_TRUE((thin.matrixU().transpose() * thin.matrixU()).isApprox(Matrix::Identity(6, 6), tolerance));
+    EXPECT_TRUE((right.matrixV().transpose() * right.matrixV()).isApprox(Matrix::Identity(6, 6), tolerance));
+    EXPECT_TRUE(right.matrixV().isApprox(full.matrixV(), tolerance));
+    EXPECT_TRUE(right.singularValues().isApprox(full.singularValues(), tolerance));
+    const Matrix rhs = a;
+    const auto expected = thin.solve(rhs);
+    const auto copy = right;
+    right.compute(a, plamatrix::ComputeThinU | plamatrix::ComputeThinV);
+    a.setZero();
+    EXPECT_TRUE(copy.solve(rhs).isApprox(expected, tolerance));
+    EXPECT_TRUE(right.solve(rhs).isApprox(expected, tolerance));
+    EXPECT_EQ(right.matrixU().cols(), 6);
+}
+} // namespace
+
+TEST(DenseDecompositions, RightOnlySvdPreservesRankOrthogonalityAndSolve)
+{
+    checkRequestedSvdFactors<double>(1e-11);
+    checkRequestedSvdFactors<float>(1e-4);
+}
+
+TEST(DenseDecompositions, TallRightOnlySvdDoesNotAllocateSquareLeftFactor)
+{
+    plamatrix::internal::ScopedExecutionPolicy cpu(plamatrix::internal::ExecutionPolicy::CpuOnly);
+    // A full U here would exceed 2 GiB. First check the request on a tiny
+    // input so that a lost options bit fails before the large allocation.
+    for (int rows : {24, 16385})
+    {
+        plamatrix::MatrixXd a(rows, 12);
+        for (int i = 0; i < rows; ++i)
+            for (int j = 0; j < 12; ++j)
+                a(i, j) = (i + 1) * (j * 13 + 3) % 103 - 51;
+        const auto svd = a.jacobiSvd<plamatrix::ComputeFullV>();
+        ASSERT_EQ(svd.info(), plamatrix::Success);
+        ASSERT_EQ(svd.matrixU().size(), 0);
+        EXPECT_EQ(svd.matrixV().cols(), 12);
+        EXPECT_TRUE((svd.matrixV().transpose() * svd.matrixV()).isApprox(plamatrix::MatrixXd::Identity(12, 12), 1e-11));
+    }
+}
+
 TEST(DenseDecompositions, ComplexLuQrAndSvdUseHermitianSemantics)
 {
     using Complex = std::complex<double>;
