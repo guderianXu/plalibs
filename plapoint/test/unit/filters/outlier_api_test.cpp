@@ -1,4 +1,5 @@
 #include <cmath>
+#include <limits>
 #include <memory>
 
 #include <gtest/gtest.h>
@@ -34,6 +35,65 @@ TEST(OutlierApiTest, RadiusFilterKeepsFieldsAndSupportsNegativeSelection)
     ASSERT_EQ(output.size(), 1u);
     EXPECT_EQ(output[0].b, 90);
     EXPECT_EQ(*filter.getRemovedIndices(), (plapoint::Indices{0, 1}));
+}
+
+TEST(OutlierApiTest, DefaultRadiusFilterMatchesFullSearchForSubsetAndNonFiniteRecords)
+{
+    using Point = plapoint::PointXYZ;
+    auto cloud = std::make_shared<plapoint::PointCloud<Point>>();
+    for (float x : {0.0f, 0.0f, 1.0f, 2.0f, std::numeric_limits<float>::quiet_NaN(), 10.0f})
+    {
+        cloud->emplace_back(x, 0.0f, 0.0f);
+    }
+    auto subset = std::make_shared<const plapoint::Indices>(plapoint::Indices{5, 2, 4, 0, 2});
+    plapoint::RadiusOutlierRemoval<Point> filter(true);
+    filter.setInputCloud(cloud);
+    filter.setIndices(subset);
+    filter.setNumberOfThreads(2);
+    filter.setMinNeighborsInRadius(1);
+    filter.setRadiusSearch(0.0);
+    plapoint::Indices retained;
+    filter.filter(retained);
+    EXPECT_EQ(retained, (plapoint::Indices{0}));
+    EXPECT_EQ(*filter.getRemovedIndices(), (plapoint::Indices{5, 2, 4, 2}));
+
+    filter.setRadiusSearch(1.0);
+    filter.setMinNeighborsInRadius(3);
+    filter.filter(retained);
+    EXPECT_EQ(retained, (plapoint::Indices{2, 2}));
+    EXPECT_EQ(*filter.getRemovedIndices(), (plapoint::Indices{5, 4, 0}));
+
+    filter.setSearchMethod(std::make_shared<plapoint::search::KdTree<Point>>());
+    plapoint::Indices reference;
+    filter.filter(reference);
+    EXPECT_EQ(retained, reference);
+}
+
+TEST(OutlierApiTest, RadiusFilterHonorsInjectedSearchResultsAndLimit)
+{
+    using Point = plapoint::PointXYZ;
+    struct SelfOnlySearch : plapoint::search::KdTree<Point>
+    {
+        int radiusSearch(const Point&, double, plapoint::Indices& indices,
+                         std::vector<float>& distances, unsigned int limit) const override
+        {
+            EXPECT_EQ(limit, 2u);
+            indices = {0};
+            distances = {0.0f};
+            return 1;
+        }
+    };
+    auto cloud = std::make_shared<plapoint::PointCloud<Point>>();
+    cloud->emplace_back(0.0f, 0.0f, 0.0f);
+    cloud->emplace_back(0.0f, 0.0f, 0.0f);
+    plapoint::RadiusOutlierRemoval<Point> filter;
+    filter.setInputCloud(cloud);
+    filter.setSearchMethod(std::make_shared<SelfOnlySearch>());
+    filter.setRadiusSearch(0.0);
+    filter.setMinNeighborsInRadius(1);
+    plapoint::Indices retained;
+    filter.filter(retained);
+    EXPECT_TRUE(retained.empty());
 }
 
 TEST(OutlierApiTest, StatisticalFilterUsesPclParameterNamesAndIndicesOutput)

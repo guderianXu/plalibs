@@ -393,6 +393,40 @@ TEST_F(KdTreeTest, RadiusSearch)
     ASSERT_EQ(results.size(), 3u);
 }
 
+TEST_F(KdTreeTest, RadiusThresholdMatchesFullSearchAcrossBoundariesAndSubsets)
+{
+    KdTree tree;
+    const plamatrix::Matrix<Scalar, 3, 1> query{0, 0, 0};
+    for (const auto& subset : std::vector<KdTree::Indices>{{}, {0, 1, 1, 3}, {0, 1, 2, 3, 4, 5}})
+    {
+        tree.setInputCloud(cloud, std::make_shared<const KdTree::Indices>(subset));
+        for (double radius : {0.0, std::nextafter(1.0, 0.0), 1.0, 20.0})
+        {
+            const auto count = tree.radiusSearch(query, radius).size();
+            for (std::size_t threshold = 0; threshold <= subset.size() + 1; ++threshold)
+            {
+                EXPECT_EQ(tree.hasRadiusNeighbors(query, radius, threshold), count >= threshold);
+            }
+        }
+    }
+}
+
+TEST_F(KdTreeTest, RadiusThresholdValidatesInputsAndRefreshesMutableCloud)
+{
+    KdTree tree;
+    tree.setInputCloud(cloud);
+    plamatrix::Matrix<Scalar, 3, 1> query{0, 0, 0};
+    auto& points = cloud->points();
+    EXPECT_FALSE(tree.hasRadiusNeighbors(query, 0.0, 2));
+    points(1, 0) = 0;
+    EXPECT_TRUE(tree.hasRadiusNeighbors(query, 0.0, 2));
+    EXPECT_THROW(tree.hasRadiusNeighbors(query, -1.0, 0), std::invalid_argument);
+    EXPECT_THROW(tree.hasRadiusNeighbors(query, std::numeric_limits<double>::infinity(), 1),
+                 std::invalid_argument);
+    query(0) = std::numeric_limits<Scalar>::quiet_NaN();
+    EXPECT_THROW(tree.hasRadiusNeighbors(query, 1.0, 1), std::invalid_argument);
+}
+
 TEST_F(KdTreeTest, RadiusSearchFillsPclContractDistancesAndAppliesMaxNn)
 {
     KdTree tree;
@@ -535,6 +569,8 @@ TEST_F(KdTreeTest, RadiusSearchUsesFiniteDistanceForExtremeCoordinates)
 
     plamatrix::Matrix<Scalar, 3, 1> query{max_value, 0, 0};
     const auto results = tree.radiusSearch(query, max_value);
+    EXPECT_TRUE(tree.hasRadiusNeighbors(query, max_value, 1));
+    EXPECT_FALSE(tree.hasRadiusNeighbors(query, max_value, 2));
 
     EXPECT_EQ(std::find(results.begin(), results.end(), 0), results.end());
     EXPECT_NE(std::find(results.begin(), results.end(), 1), results.end());
@@ -562,6 +598,8 @@ TEST_F(KdTreeTest, RadiusSearchTraversesBothSidesWhenSplitDistanceIsNonFinite)
 
     plamatrix::Matrix<Scalar, 3, 1> query{Scalar(0), Scalar(0), Scalar(0)};
     const auto results = tree.radiusSearch(query, Scalar(0.5));
+    EXPECT_TRUE(tree.hasRadiusNeighbors(query, Scalar(0.5), 1));
+    EXPECT_FALSE(tree.hasRadiusNeighbors(query, Scalar(0.5), 2));
 
     ASSERT_EQ(results.size(), 1u);
     EXPECT_EQ(results[0], 0);

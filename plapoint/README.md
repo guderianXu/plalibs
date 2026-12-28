@@ -54,6 +54,12 @@ compacting, and support search injection, input-index subsets, negative selectio
 and organized output. The subset limits query points; neighbor searches still use
 the full input cloud.
 
+The default CPU radius filter stops searching once the neighbor threshold is met.
+`RadiusOutlierRemoval<PointT>::setMinNeighborsInRadius(n)` requires **n other points**.
+The matrix filter's `setMinNeighbors(n)` and the geometry helper's `min_neighbors`
+count the query point itself. Both include points on the radius boundary. A custom
+searcher supplied through `setSearchMethod()` still receives the radius query.
+
 ### Features
 - **`Feature<PointInT, PointOutT>` / `NormalEstimation<PointInT, PointOutT>`** — polymorphic K/radius neighborhood, search surface, input indices, viewpoint API, `computePointNormal()` overloads, and normal-flip helpers writing `PointCloud<Normal>` or `PointCloud<PointNormal>` with curvature. Covariance and eigendecomposition use PlaMatrix fixed matrices.
 - **`estimateNormals(GeometryCloud<Scalar>, ...)`** — public CPU-owned geometry entry point selecting CPU, CUDA, or OpenCL. The scalar/device PCA estimator handles backend execution.
@@ -234,6 +240,11 @@ nearest-rank p95, population standard deviation, and coefficient of variation.
 CUDA benchmark rows are emitted only when PlaPoint is built with `PLAPOINT_WITH_CUDA=ON` and a usable CUDA device is available.
 Use `--search-features-only` to run KNN brute-force/indexed comparisons, radius
 counts, normal estimation/smoothing, SOR, and RadiusOR without the ICP suite.
+The CPU radius benchmarks include a self-only threshold (`cpu_radius_outlier_removal`)
+and two dense cases (`cpu_radius_outlier_removal_dense` and
+`cpu_radius_outlier_removal_xyz_dense`). Both dense cases require eight other points
+within a radius of 0.08 on a grid with spacing 0.01.
+
 Use `--mesh-only` to emit `marching_cubes_field`, `height_grid_fill`,
 `poisson_solve`, and `poisson_end_to_end` without the search or ICP rows:
 

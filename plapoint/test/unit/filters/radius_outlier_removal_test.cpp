@@ -208,6 +208,13 @@ TEST(RadiusOutlierRemovalTest, RemovesNonFinitePoints)
     ASSERT_EQ(output.size(), 2u);
     EXPECT_FLOAT_EQ(output.points().operator()(0, 0), 0.0f);
     EXPECT_FLOAT_EQ(output.points().operator()(1, 0), 0.1f);
+
+    ror.setRadius(0.0f);
+    ror.setMinNeighbors(1);
+    std::vector<int> removed;
+    ror.filter(output, removed);
+    EXPECT_EQ(output.size(), 2u);
+    EXPECT_EQ(removed, (std::vector<int>{2, 3}));
 }
 
 TEST(RadiusOutlierRemovalTest, CopiesColorsAndIntensitiesForInliers)

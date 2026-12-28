@@ -135,12 +135,19 @@ private:
 
     std::vector<int> computeInlierIndices() const
     {
-        auto tree = std::make_shared<search::internal::DeviceKdTree<Scalar, Dev>>();
-        tree->setInputCloud(this->_input);
-        tree->build();
-
-        std::size_t n = this->_input->size();
+        const std::size_t n = this->_input->size();
+        search::internal::DeviceKdTree<Scalar, Dev> tree;
+        tree.setInputCloud(this->_input);
+        if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        {
+            throw std::overflow_error("RadiusOutlierRemoval: point count exceeds int index range");
+        }
+        if (static_cast<std::size_t>(_min_pts) > n)
+        {
+            return {};
+        }
         std::vector<int> inliers;
+        inliers.reserve(n);
         const auto& cpu_points = this->_input->pointsCpu();
         auto make_point = [&](int idx) -> plamatrix::Matrix<Scalar, 3, 1> {
             return plamatrix::Matrix<Scalar, 3, 1>{
@@ -157,9 +164,11 @@ private:
             {
                 continue;
             }
-            auto neighbors = tree->radiusSearch(pt, _radius);
-            if (static_cast<int>(neighbors.size()) >= _min_pts)
+            // A finite query counts itself, so a threshold of one needs no index.
+            if (_min_pts == 1 || tree.hasRadiusNeighbors(pt, _radius, static_cast<std::size_t>(_min_pts)))
+            {
                 inliers.push_back(static_cast<int>(i));
+            }
         }
 
         return inliers;
@@ -225,12 +234,18 @@ public:
         const auto cloud = this->inputCloud();
         const auto selected = this->inputIndices();
         const std::size_t count = selected ? selected->size() : cloud->size();
-        auto searcher = _searcher;
+        const auto searcher = _searcher;
+        search::internal::DeviceKdTree<Scalar> tree;
         if (!searcher)
         {
-            searcher = std::make_shared<search::KdTree<PointT>>(false);
+            if (cloud->size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+            {
+                throw std::overflow_error("RadiusOutlierRemoval: point count exceeds int index range");
+            }
+            tree.setInputCloud(toMatrixCloud<Scalar>(*cloud));
+            tree.build();
         }
-        if (searcher->getInputCloud() != cloud && !searcher->setInputCloud(cloud))
+        else if (searcher->getInputCloud() != cloud && !searcher->setInputCloud(cloud))
         {
             throw std::runtime_error("RadiusOutlierRemoval: search input could not be initialized");
         }
@@ -259,10 +274,17 @@ public:
                 rejected_mask[static_cast<std::size_t>(row)] = 1;
                 continue;
             }
+            // The point-record API requires this many *other* points in addition to self.
+            const auto required = static_cast<unsigned int>(_min_neighbors) + 1u;
+            if (!searcher)
+            {
+                rejected_mask[static_cast<std::size_t>(row)] =
+                    !tree.hasRadiusNeighbors(pointVector(point), _radius, required);
+                continue;
+            }
             Indices neighbors;
             std::vector<float> squared_distances;
-            const int found = searcher->radiusSearch(point, _radius, neighbors, squared_distances,
-                                                     static_cast<unsigned int>(_min_neighbors) + 1u);
+            const int found = searcher->radiusSearch(point, _radius, neighbors, squared_distances, required);
             if (found <= _min_neighbors)
             {
                 rejected_mask[static_cast<std::size_t>(row)] = 1;

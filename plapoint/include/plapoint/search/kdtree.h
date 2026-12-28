@@ -242,16 +242,28 @@ public:
 
     std::vector<int> radiusSearch(const plamatrix::Matrix<Scalar, 3, 1>& query, double radius) const
     {
-        ensureBuilt();
-        validateQuery(query);
+        const auto radius_key = prepareRadiusQuery(query, radius);
         std::vector<int> result;
-        if (!std::isfinite(radius) || radius < 0.0)
-        {
-            throw std::invalid_argument("DeviceKdTree: radius must be finite and non-negative");
-        }
-        if (_nodes.empty()) return result;
-        radiusSearchRecursive(query, radius, 0, result);
+        auto collect = [&](int index) {
+            result.push_back(index);
+            return false;
+        };
+        visitRadius(query, radius, radius_key, _nodes.empty() ? -1 : 0, collect);
         return result;
+    }
+
+    /// Return whether at least min_count entries lie within the inclusive radius.
+    /// Invalid queries and radii throw even when min_count is zero.
+    bool hasRadiusNeighbors(const plamatrix::Matrix<Scalar, 3, 1>& query, double radius,
+                            std::size_t min_count) const
+    {
+        const auto radius_key = prepareRadiusQuery(query, radius);
+        if (min_count == 0 || min_count > _nodes.size())
+        {
+            return min_count == 0;
+        }
+        auto count = [&](int) { return --min_count == 0; };
+        return visitRadius(query, radius, radius_key, 0, count);
     }
 
     /// Search within an inclusive radius and report squared float distances.
@@ -745,19 +757,19 @@ private:
         return squaredDistanceForOutput(finiteDistance(a, b));
     }
 
-    static bool finiteDistanceWithinRadius(
-        const plamatrix::Matrix<Scalar, 3, 1>& a,
-        const plamatrix::Matrix<Scalar, 3, 1>& b,
-        double radius)
+    DistanceOrderKey prepareRadiusQuery(const plamatrix::Matrix<Scalar, 3, 1>& query, double radius) const
     {
-        const auto distance = makeDistanceOrderKey(a, b);
+        ensureBuilt();
+        validateQuery(query);
+        if (!std::isfinite(radius) || radius < 0.0)
+        {
+            throw std::invalid_argument("DeviceKdTree: radius must be finite and non-negative");
+        }
         int radius_exponent = 0;
         const double radius_mantissa = std::frexp(radius, &radius_exponent);
-        const DistanceOrderKey radius_key{
+        return {
             radius_mantissa == 0.0 ? std::numeric_limits<int>::min() : radius_exponent,
             radius_mantissa};
-        return distance.exponent != std::numeric_limits<int>::max()
-            && !distanceKeyLess(radius_key, distance);
     }
 
     static void validateQuery(const plamatrix::Matrix<Scalar, 3, 1>& query)
@@ -874,38 +886,34 @@ private:
         }
     }
 
-    void radiusSearchRecursive(const plamatrix::Matrix<Scalar, 3, 1>& query, double radius,
-                               int node_idx, std::vector<int>& result) const
+    // A visitor returning true stops the entire traversal, including pending far branches.
+    template <typename Visitor>
+    bool visitRadius(const plamatrix::Matrix<Scalar, 3, 1>& query, double radius,
+                     const DistanceOrderKey& radius_key, int node_idx, Visitor& visit) const
     {
-        if (node_idx < 0) return;
+        if (node_idx < 0) return false;
         const auto& node = _nodes[static_cast<std::size_t>(node_idx)];
 
-        auto pt = pointVec(node.point_idx);
-        if (finiteDistanceWithinRadius(query, pt, radius))
+        const double diff = static_cast<double>(query(node.split_dim)) - static_cast<double>(node.split_val);
+        const bool finite_split = std::isfinite(diff);
+        const bool left_first = !finite_split || diff <= 0;
+        const int near_child = left_first ? node.left : node.right;
+        // The split plane excludes both the pivot and the far subtree.
+        if (finite_split && std::abs(diff) > radius)
         {
-            result.push_back(node.point_idx);
+            return visitRadius(query, radius, radius_key, near_child, visit);
         }
 
-        int dim = node.split_dim;
-        const double query_coord = static_cast<double>(dim == 0 ? query(0) : (dim == 1 ? query(1) : query(2)));
-        const double diff = query_coord - static_cast<double>(node.split_val);
-        if (!std::isfinite(diff))
+        const auto distance = makeDistanceOrderKey(query, pointVec(node.point_idx));
+        if (distance.exponent != std::numeric_limits<int>::max()
+            && !distanceKeyLess(radius_key, distance) && visit(node.point_idx))
         {
-            radiusSearchRecursive(query, radius, node.left, result);
-            radiusSearchRecursive(query, radius, node.right, result);
-            return;
+            return true;
         }
 
-        const int near_child = diff <= 0 ? node.left : node.right;
-        const int far_child = diff <= 0 ? node.right : node.left;
-
-        radiusSearchRecursive(query, radius, near_child, result);
-
-        const double split_distance = std::abs(diff);
-        if (!std::isfinite(split_distance) || split_distance <= radius)
-        {
-            radiusSearchRecursive(query, radius, far_child, result);
-        }
+        const int far_child = left_first ? node.right : node.left;
+        return visitRadius(query, radius, radius_key, near_child, visit)
+            || visitRadius(query, radius, radius_key, far_child, visit);
     }
 
     static int checkedInt(std::size_t value, const char* label)

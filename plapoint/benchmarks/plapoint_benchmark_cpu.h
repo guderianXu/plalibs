@@ -120,6 +120,36 @@ void benchmarkCpuRadiusOutlierRemoval(int points, int iterations)
         filter.filter(output);
     });
     printResult("cpu_radius_outlier_removal", points, iterations, elapsed);
+
+    // Dense neighborhoods exercise the count threshold beyond the query point itself.
+    filter.setRadius(0.08f);
+    filter.setMinNeighbors(9);
+    const double dense_elapsed = bestMilliseconds(iterations, [&] {
+        filter.filter(output);
+    });
+    printResult("cpu_radius_outlier_removal_dense", points, iterations, dense_elapsed);
+
+    using Point = plapoint::PointXYZ;
+    auto records = std::make_shared<plapoint::PointCloud<Point>>();
+    records->reserve(points);
+    const auto& xyz = cloud->pointsCpu();
+    for (int i = 0; i < points; ++i)
+    {
+        records->emplace_back(xyz(i, 0), xyz(i, 1), xyz(i, 2));
+    }
+    plapoint::RadiusOutlierRemoval<Point> record_filter;
+    record_filter.setInputCloud(records);
+    record_filter.setRadiusSearch(0.08f);
+    record_filter.setMinNeighborsInRadius(8);
+    plapoint::PointCloud<Point> record_output;
+    const double record_elapsed = bestMilliseconds(iterations, [&] {
+        record_filter.filter(record_output);
+    });
+    printResult("cpu_radius_outlier_removal_xyz_dense", points, iterations, record_elapsed);
+    if (record_output.size() != output.size())
+    {
+        throw std::runtime_error("Dense radius filters disagree on the retained point count");
+    }
 }
 
 void benchmarkCpuIcp(int icp_points, int icp_max_iterations, int iterations)
