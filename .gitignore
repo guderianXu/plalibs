@@ -1,3 +1,7 @@
 /.worktrees/
+/tmp/
+__pycache__/
+*.pyc
 /plamatch/build/
+/plamatch/*.pdb
 /plamatch/CMakeUserPresets.json
