@@ -39,6 +39,9 @@ public:
 
     GpuOutlierRemovalBackend lastBackend() const noexcept { return _lastBackend; }
     std::size_t indexBuildCount() const noexcept { return _indexBuildCount; }
+#ifdef PLAPOINT_ENABLE_TESTING
+    Scalar indexCellSizeForTesting() const noexcept { return _index.cellSize(); }
+#endif
 
 private:
     template <typename OtherScalar>
@@ -58,6 +61,22 @@ private:
         OtherScalar,
         OutlierRemovalGpuWorkspace<OtherScalar>&,
         cudaStream_t);
+
+    void prepareIndex(
+        const plapoint::internal::DeviceCloud<Scalar, plamatrix::backend::v1::Device::GPU>& cloud,
+        bool for_knn, cudaStream_t stream)
+    {
+        if (_forKnn == for_knn && _index.matches(cloud, _index.cellSize()))
+        {
+            return;
+        }
+        // Radius counts scan a fixed box. KNN refinement can turn that box into
+        // thousands of empty cells, so preserve the bounds-based width here.
+        using Policy = typename GpuSpatialIndex<Scalar>::WidthPolicy;
+        _index.buildImpl(cloud, Scalar(1), for_knn ? Policy::Occupancy : Policy::Bounds, stream);
+        _forKnn = for_knn;
+        ++_indexBuildCount;
+    }
 
     void ensureBuffers(plamatrix::Index rows,
                        const std::shared_ptr<plamatrix::backend::v1::ExecutionContext>& context)
@@ -87,6 +106,7 @@ private:
     std::optional<plamatrix::backend::v1::ResidentMatrix<double>> _invalidDistances;
     std::optional<plamatrix::backend::v1::ResidentMatrix<double>> _squaredDeviations;
     GpuOutlierRemovalBackend _lastBackend = GpuOutlierRemovalBackend::None;
+    bool _forKnn = false;
     std::size_t _indexBuildCount = 0;
 };
 #endif

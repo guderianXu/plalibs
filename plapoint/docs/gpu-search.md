@@ -5,9 +5,20 @@
 `gpu::GpuSpatialIndex<Scalar>` indexes finite points from one GPU cloud revision.
 Construction uses PlaMatrix to compute the finite-row mask once and reuse it for column bounds,
 compact finite source indices, sort `(key, sourceIndex)`, run-length encode cells, reduce maximum
-occupancy, and build offsets. `buildAdaptive()` reuses those bounds when it selects a cell size
-instead of repeating the statistics pass. Expected construction cost is `O(n log n)` from sorting;
-radius work depends on intersected cells, and KNN work depends on expanded shells and occupancy.
+occupancy, and build offsets. `buildAdaptive()` first divides the longest finite extent by
+the cube root of the finite point count, subject to the coordinate precision limit.
+For at least 4,096 points in multiple cells, a maximum occupancy above 128 triggers a
+GPU reduction. The mean occupancy experienced by a query point is `sum(count²) / n`.
+Each proposed halving requires that mean to exceed 64 and at least 5% of points to
+occupy cells above 128, with both thresholds multiplied by four per additional level.
+This models a dense surface. At most four halvings are allowed, subject to coordinate
+spacing and the KNN traversal span guard. A refined grid reuses the finite snapshot,
+bounds, compaction and buffers, with one additional sort and grouping pass.
+
+`build(cloud, width)` always uses the supplied width. CUDA radius outlier removal
+keeps the bounds-based width because its fixed-radius search box can cover many more
+cells after refinement. A shared outlier workspace rebuilds the index when switching
+between statistical and radius filters.
 
 An index match requires the same point-storage identity and address, point count,
 `pointsRevision()`, and cell size. `editPoints()` invalidates caches at both entry and exit,
@@ -41,6 +52,14 @@ neighborhood traversal, correspondence selection, and pose estimation.
 - Non-finite source points are not indexed; non-finite queries produce no neighbors.
 - Missing KNN entries use index `-1`; the index is authoritative when a finite distance
   cannot be represented in the requested scalar type.
+
+Direct indexed KNN visits nearby shells first. When the cube of visited coordinates
+becomes large relative to the occupied grid, it scans disjoint bands of occupied
+cells using the sorted x range. Both traversals stop only when the kth distance is
+strictly below the next shell's lower bound. Distance keys use a scratch buffer for
+at most 262,144 queries, reused in stream order. Results retain the full column-major
+query stride. At k = 32, the mantissa and exponent buffers together need at most
+96 MiB, excluding the output and index.
 
 Grid KNN is not universally faster. PlaPoint selects brute force for small work,
 pathological occupancy/sparsity, unsafe key quantization, or queries more than eight

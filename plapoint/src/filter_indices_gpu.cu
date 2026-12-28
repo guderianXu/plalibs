@@ -424,13 +424,7 @@ radiusOutlierRemovalKeepMaskDevice(
             "GPU indexed radius outlier keep mask: min neighbors must be positive");
     }
 
-    const Scalar indexed_cell_size = workspace._index.cellSize();
-    if (indexed_cell_size <= Scalar(0)
-        || !workspace._index.matches(cloud, indexed_cell_size))
-    {
-        workspace._index.buildAdaptive(cloud, stream);
-        ++workspace._indexBuildCount;
-    }
+    workspace.prepareIndex(cloud, false, stream);
 
     const int point_count = static_cast<int>(cloud.points().rows());
     plamatrix::backend::v1::ResidentMatrix<std::uint8_t> keep_mask(
@@ -478,13 +472,7 @@ statisticalOutlierRemovalKeepMaskDevice(
         throw std::invalid_argument(
             "GPU indexed statistical outlier keep mask supports mean_k + 1 <= 32");
     }
-    const Scalar indexed_cell_size = workspace._index.cellSize();
-    if (indexed_cell_size <= Scalar(0)
-        || !workspace._index.matches(cloud, indexed_cell_size))
-    {
-        workspace._index.buildAdaptive(cloud, stream);
-        ++workspace._indexBuildCount;
-    }
+    workspace.prepareIndex(cloud, true, stream);
 
     plamatrix::backend::v1::ResidentMatrix<std::uint8_t> keep_mask(
         cloud.points().rows(), 1, cloud.executionContext());

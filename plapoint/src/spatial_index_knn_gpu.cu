@@ -2,6 +2,7 @@
 
 #ifdef PLAPOINT_WITH_CUDA
 
+#include <algorithm>
 #include <cfloat>
 #include <climits>
 #include <cmath>
@@ -18,7 +19,7 @@ namespace gpu
 namespace
 {
 
-constexpr long long kMaximumEnumeratedShell = 4096;
+constexpr int kWorkspaceRows = 262144;
 
 template <typename Scalar>
 struct KnnGridView
@@ -39,7 +40,7 @@ struct KnnGridView
     long long span_z;
 };
 
-__device__ int findKnnCell(const std::uint64_t* keys, int count, std::uint64_t key)
+__device__ int lowerBoundCell(const std::uint64_t* keys, int count, std::uint64_t key)
 {
     int first = 0;
     int last = count;
@@ -55,7 +56,7 @@ __device__ int findKnnCell(const std::uint64_t* keys, int count, std::uint64_t k
             last = middle;
         }
     }
-    return first < count && keys[first] == key ? first : -1;
+    return first;
 }
 
 using detail::DistanceKey;
@@ -66,14 +67,20 @@ template <typename Scalar>
 struct KnnCollector
 {
     plamatrix::Index* indices;
-    Scalar* distances;
     double* distance_keys;
     int* distance_exponents;
-    int query;
     int query_count;
+    int key_stride;
     int k;
     int count = 0;
     DistanceKey kth_distance{INT_MAX, DBL_MAX};
+    plamatrix::Index kth_index = -1;
+
+    __device__ DistanceKey key(int position) const
+    {
+        const int offset = position * key_stride;
+        return {distance_exponents[offset], distance_keys[offset]};
+    }
 
     __device__ void add(plamatrix::Index index, const DistanceKey& distance)
     {
@@ -81,13 +88,8 @@ struct KnnCollector
         if (position >= k)
         {
             position = k - 1;
-            const std::size_t last_offset = static_cast<std::size_t>(query)
-                + static_cast<std::size_t>(position) * query_count;
-            const double last_distance = distance_keys[last_offset];
-            const DistanceKey last_key{distance_exponents[last_offset], last_distance};
-            const auto last_index = indices[last_offset];
-            if (distanceLess(last_key, distance)
-                || (!distanceLess(distance, last_key) && index >= last_index))
+            if (distanceLess(kth_distance, distance)
+                || (!distanceLess(distance, kth_distance) && index >= kth_index))
             {
                 return;
             }
@@ -99,36 +101,26 @@ struct KnnCollector
 
         while (position > 0)
         {
-            const std::size_t previous_offset = static_cast<std::size_t>(query)
-                + static_cast<std::size_t>(position - 1) * query_count;
-            const double previous_distance = distance_keys[previous_offset];
-            const DistanceKey previous_key{
-                distance_exponents[previous_offset], previous_distance};
+            const std::size_t previous_offset = static_cast<std::size_t>(position - 1) * query_count;
+            const DistanceKey previous_key = key(position - 1);
             const auto previous_index = indices[previous_offset];
             if (distanceLess(previous_key, distance)
                 || (!distanceLess(distance, previous_key) && previous_index <= index))
             {
                 break;
             }
-            const std::size_t offset = static_cast<std::size_t>(query)
-                + static_cast<std::size_t>(position) * query_count;
-            indices[offset] = previous_index;
-            distances[offset] = distances[previous_offset];
-            distance_keys[offset] = previous_distance;
-            distance_exponents[offset] = previous_key.exponent;
+            indices[previous_offset + query_count] = previous_index;
+            distance_keys[position * key_stride] = previous_key.mantissa;
+            distance_exponents[position * key_stride] = previous_key.exponent;
             --position;
         }
-        const std::size_t offset = static_cast<std::size_t>(query)
-            + static_cast<std::size_t>(position) * query_count;
-        indices[offset] = index;
-        distances[offset] = detail::squaredOutputDistance<Scalar>(distance);
-        distance_keys[offset] = distance.mantissa;
-        distance_exponents[offset] = distance.exponent;
+        indices[static_cast<std::size_t>(position) * query_count] = index;
+        distance_keys[position * key_stride] = distance.mantissa;
+        distance_exponents[position * key_stride] = distance.exponent;
         if (count == k)
         {
-            const auto kth_offset = static_cast<std::size_t>(query)
-                + static_cast<std::size_t>(k - 1) * query_count;
-            kth_distance = {distance_exponents[kth_offset], distance_keys[kth_offset]};
+            kth_distance = key(k - 1);
+            kth_index = indices[static_cast<std::size_t>(k - 1) * query_count];
         }
     }
 };
@@ -142,9 +134,11 @@ __device__ void visitKnnCell(
     double qz,
     KnnCollector<Scalar>& collector)
 {
-    for (plamatrix::Index offset = 0; offset < grid.counts[cell]; ++offset)
+    const auto first = grid.offsets[cell];
+    const auto end = first + grid.counts[cell];
+    for (plamatrix::Index offset = first; offset < end; ++offset)
     {
-        const auto index = grid.sorted_indices[grid.offsets[cell] + offset];
+        const auto index = grid.sorted_indices[offset];
         const DistanceKey distance = finiteDistanceKey(
             qx, qy, qz,
             static_cast<double>(grid.points[index]),
@@ -188,8 +182,8 @@ __device__ void visitGridCoordinate(
     const std::uint64_t key = (static_cast<std::uint64_t>(x) << 42)
         | (static_cast<std::uint64_t>(y) << 21)
         | static_cast<std::uint64_t>(z);
-    const int cell = findKnnCell(grid.keys, grid.cell_count, key);
-    if (cell >= 0)
+    const int cell = lowerBoundCell(grid.keys, grid.cell_count, key);
+    if (cell < grid.cell_count && grid.keys[cell] == key)
     {
         visitKnnCell(grid, cell, qx, qy, qz, collector);
     }
@@ -203,6 +197,55 @@ __device__ long long maximumShell(
     const long long y_distance = max(llabs(y), llabs(y - span_y));
     const long long z_distance = max(llabs(z), llabs(z - span_z));
     return max(x_distance, max(y_distance, z_distance));
+}
+
+template <typename Scalar>
+__device__ bool finishedShell(const KnnCollector<Scalar>& collector, double next_distance)
+{
+    if (collector.count != collector.k || !isfinite(next_distance))
+    {
+        return false;
+    }
+    int exponent = 0;
+    const double mantissa = frexp(next_distance, &exponent);
+    // Equality must keep searching: a later cell can contain a lower source index.
+    return distanceLess(collector.kth_distance, {mantissa == 0.0 ? INT_MIN : exponent, mantissa});
+}
+
+template <typename Scalar>
+__device__ void visitOccupiedShells(
+    const KnnGridView<Scalar>& grid, double qx, double qy, double qz,
+    long long cx, long long cy, long long cz, long long first, long long last,
+    double boundary_fraction, KnnCollector<Scalar>& collector)
+{
+    // Enumerate disjoint bands of occupied cells instead of probing every empty
+    // coordinate. Sorted keys restrict each scan to the band's enclosing x slab.
+    constexpr long long mask = (1LL << 21) - 1;
+    while (first <= last)
+    {
+        const long long outer = min(last, 2 * first - 1);
+        const auto lo = static_cast<std::uint64_t>(max(0LL, cx - outer)) << 42;
+        const auto hi = static_cast<std::uint64_t>(max(0LL, cx + outer + 1)) << 42;
+        const int begin = lowerBoundCell(grid.keys, grid.cell_count, lo);
+        const int end = lowerBoundCell(grid.keys, grid.cell_count, hi);
+        for (int cell = begin; cell < end; ++cell)
+        {
+            const auto key = grid.keys[cell];
+            const auto x = static_cast<long long>(key >> 42);
+            const auto y = static_cast<long long>((key >> 21) & mask);
+            const auto z = static_cast<long long>(key & mask);
+            const auto shell = max(llabs(x - cx), max(llabs(y - cy), llabs(z - cz)));
+            if (shell >= first && shell <= outer)
+            {
+                visitKnnCell(grid, cell, qx, qy, qz, collector);
+            }
+        }
+        if (finishedShell(collector, grid.cell_size * (static_cast<double>(outer) + boundary_fraction)))
+        {
+            return;
+        }
+        first = outer + 1;
+    }
 }
 
 template <typename Scalar>
@@ -232,7 +275,7 @@ __device__ void visitShells(
     const long long center_z = static_cast<long long>(normalized_z);
     const long long last_shell = maximumShell(
         center_x, center_y, center_z, grid.span_x, grid.span_y, grid.span_z);
-    if (last_shell > kMaximumEnumeratedShell)
+    if (last_shell > detail::kMaximumEnumeratedShell)
     {
         scanOccupiedCells(grid, qx, qy, qz, collector);
         return;
@@ -247,6 +290,12 @@ __device__ void visitShells(
 
     for (long long shell = 0; shell <= last_shell; ++shell)
     {
+        if (shell >= 8 && shell * shell * shell * 8 >= grid.cell_count)
+        {
+            visitOccupiedShells(grid, qx, qy, qz, center_x, center_y, center_z,
+                                shell, last_shell, boundary_fraction, collector);
+            return;
+        }
         const long long first_x = max(0LL, center_x - shell);
         const long long last_x = min(grid.span_x, center_x + shell);
         const long long first_y = max(0LL, center_y - shell);
@@ -306,17 +355,9 @@ __device__ void visitShells(
         }
 
         const double next_distance = grid.cell_size * (static_cast<double>(shell) + boundary_fraction);
-        if (collector.count == collector.k
-            && isfinite(next_distance))
+        if (finishedShell(collector, next_distance))
         {
-            int next_exponent = 0;
-            const double next_mantissa = frexp(next_distance, &next_exponent);
-            const DistanceKey next_key{
-                next_mantissa == 0.0 ? INT_MIN : next_exponent, next_mantissa};
-            if (distanceLess(collector.kth_distance, next_key))
-            {
-                return;
-            }
+            return;
         }
     }
 }
@@ -326,40 +367,47 @@ __global__ void indexedKnnKernel(
     KnnGridView<Scalar> grid,
     const Scalar* queries,
     int query_count,
+    int first_query,
+    int tile_rows,
     int k,
     plamatrix::Index* indices,
     Scalar* distances,
     double* distance_keys,
     int* distance_exponents)
 {
-    const int query = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
-    if (query >= query_count)
+    const int local = static_cast<int>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (local >= tile_rows)
     {
         return;
     }
-    const Scalar sentinel = sizeof(Scalar) == sizeof(float) ? Scalar(FLT_MAX) : Scalar(DBL_MAX);
-    for (int neighbor = 0; neighbor < k; ++neighbor)
-    {
-        const std::size_t offset = static_cast<std::size_t>(query)
-            + static_cast<std::size_t>(neighbor) * query_count;
-        indices[offset] = -1;
-        distances[offset] = sentinel;
-        distance_keys[offset] = DBL_MAX;
-        distance_exponents[offset] = INT_MAX;
-    }
+    const int query = first_query + local;
     KnnCollector<Scalar> collector{
-        indices, distances, distance_keys, distance_exponents, query, query_count, k};
+        indices + query, distance_keys + local, distance_exponents + local, query_count, tile_rows, k};
     const std::size_t query_offset = static_cast<std::size_t>(query);
     const std::size_t query_stride = static_cast<std::size_t>(query_count);
     const double qx = static_cast<double>(queries[query_offset]);
     const double qy = static_cast<double>(queries[query_stride + query_offset]);
     const double qz = static_cast<double>(queries[2 * query_stride + query_offset]);
-    if (!isfinite(qx) || !isfinite(qy) || !isfinite(qz))
+    if (isfinite(qx) && isfinite(qy) && isfinite(qz) && grid.cell_count != 0)
     {
-        return;
+        visitShells(grid, qx, qy, qz, collector);
     }
-    visitShells(
-        grid, qx, qy, qz, collector);
+    // Only final neighbors need a rounded squared distance. Missing entries retain
+    // the public sentinel even for non-finite queries and empty indices.
+    const Scalar sentinel = sizeof(Scalar) == sizeof(float) ? Scalar(FLT_MAX) : Scalar(DBL_MAX);
+    for (int neighbor = 0; neighbor < k; ++neighbor)
+    {
+        const auto offset = query_offset + static_cast<std::size_t>(neighbor) * query_stride;
+        if (neighbor < collector.count)
+        {
+            distances[offset] = detail::squaredOutputDistance<Scalar>(collector.key(neighbor));
+        }
+        else
+        {
+            indices[offset] = -1;
+            distances[offset] = sentinel;
+        }
+    }
 }
 
 } // namespace
@@ -384,8 +432,10 @@ GpuKnnSearchResult<Scalar> GpuSpatialIndex<Scalar>::knnSearchAsync(
         throw std::overflow_error("GpuSpatialIndex query count exceeds int range");
     }
     queries.validateContext(*_context);
-    auto& distance_keys = workspace.distanceKeys(queries.rows(), k, _context);
-    auto& distance_exponents = workspace.distanceExponents(queries.rows(), k, _context);
+    const int query_count = static_cast<int>(queries.rows());
+    const int capacity = std::min(query_count, kWorkspaceRows);
+    auto& distance_keys = workspace.distanceKeys(capacity, k, _context);
+    auto& distance_exponents = workspace.distanceExponents(capacity, k, _context);
     GpuKnnSearchResult<Scalar> result{
         plamatrix::backend::v1::ResidentMatrix<plamatrix::Index>(queries.rows(), k, _context),
         plamatrix::backend::v1::ResidentMatrix<Scalar>(queries.rows(), k, _context)};
@@ -397,11 +447,17 @@ GpuKnnSearchResult<Scalar> GpuSpatialIndex<Scalar>::knnSearchAsync(
             _originX, _originY, _originZ,
             static_cast<long long>(_axisSpanX), static_cast<long long>(_axisSpanY),
             static_cast<long long>(_axisSpanZ)};
-        indexedKnnKernel<<<(queries.rows() + 255) / 256, 256, 0, stream>>>(
-            grid, queries.data(), static_cast<int>(queries.rows()), k,
-            result.indices.data(), result.squaredDistances.data(), distance_keys.data(),
-            distance_exponents.data());
-        PLAPOINT_CHECK_CUDA(cudaGetLastError());
+        // Stream order allows scratch reuse without synchronizing between tiles.
+        for (int first = 0; first < query_count; )
+        {
+            const int rows = std::min(capacity, query_count - first);
+            indexedKnnKernel<<<(rows + 255) / 256, 256, 0, stream>>>(
+                grid, queries.data(), query_count, first, rows, k,
+                result.indices.data(), result.squaredDistances.data(), distance_keys.data(),
+                distance_exponents.data());
+            PLAPOINT_CHECK_CUDA(cudaGetLastError());
+            first += rows;
+        }
     }
     return result;
 }

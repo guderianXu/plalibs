@@ -19,6 +19,10 @@ namespace plapoint
 {
 namespace gpu
 {
+namespace detail
+{
+inline constexpr long long kMaximumEnumeratedShell = 4096;
+}
 
 template <typename Scalar>
 class GpuSpatialIndex;
@@ -111,7 +115,7 @@ public:
                Scalar cell_size,
                cudaStream_t stream = nullptr);
 
-    /// Build with a cell size derived from finite column bounds and the finite-point count.
+    /// Choose the grid width from finite bounds and point-weighted cell occupancy.
     void buildAdaptive(
         const plapoint::internal::DeviceCloud<Scalar, plamatrix::backend::v1::Device::GPU>& cloud,
         cudaStream_t stream = nullptr);
@@ -194,10 +198,19 @@ public:
         cudaStream_t stream) const;
 
 private:
+    template <typename> friend class OutlierRemovalGpuWorkspace;
+    enum class WidthPolicy { Explicit, Bounds, Occupancy };
+
     void buildImpl(const plapoint::internal::DeviceCloud<Scalar, plamatrix::backend::v1::Device::GPU>& cloud,
                    Scalar cell_size,
-                   bool adaptive_cell_size,
+                   WidthPolicy policy,
                    cudaStream_t stream);
+
+    void buildCellRanges(const plamatrix::backend::v1::ResidentMatrix<Scalar>& finite_points,
+                         const plamatrix::backend::v1::ResidentMatrix<plamatrix::Index>& source_indices,
+                         const plamatrix::Matrix<Scalar, plamatrix::Dynamic, plamatrix::Dynamic>& minimum,
+                         const plamatrix::Matrix<Scalar, plamatrix::Dynamic, plamatrix::Dynamic>& maximum,
+                         cudaStream_t stream);
 
     const Scalar* _sourceData = nullptr;
     std::shared_ptr<const void> _sourceIdentity;
