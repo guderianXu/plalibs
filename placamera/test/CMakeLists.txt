@@ -1,4 +1,4 @@
-add_executable(test_frame_kernel test_frame_kernel.cpp)
+add_executable(test_frame_kernel test_frame_kernel.cpp test_distortion_fit.cpp)
 target_link_libraries(test_frame_kernel PRIVATE placamera::kernel_io platest::main)
 target_compile_definitions(test_frame_kernel PRIVATE PLACAMERA_TSAI_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tsai")
 set_target_properties(test_frame_kernel PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)

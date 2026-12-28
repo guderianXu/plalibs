@@ -392,6 +392,58 @@ and `PLACAMERA_BUILD_CUDA_TESTS=ON`, set `CMAKE_CUDA_ARCHITECTURES` to
 the target device architecture, build and run `ctest -R FrameKernel`.
 CPU-only builds leave the CUDA option off.
 
+### Fitting a physical lens
+
+Link `placamera::kernel_io` and include `<placamera/distortion_fit.h>` in
+C++17 host code. Each `DistortionSample` contains the observed and ideal
+coordinates of the same ray. Measure both in millimetres from the effective
+principal point, with X right and Y up. For pixel indices increasing right
+and down use `{(u - u0) * pitch, (v0 - v) * pitch}` with the same origin for
+the image and principal point. The caller supplies the ideal projection.
+For an equidistant lens the ideal radius is focal length times incidence
+angle in radians.
+
+```cpp
+#include <placamera/distortion_fit.h>
+#include <stdexcept>
+
+placamera::DistortionStatistics checkLens(
+    const std::vector<placamera::DistortionSample>& training,
+    const std::vector<placamera::DistortionSample>& validation, double pitchMm)
+{
+    auto fit = placamera::fitBrownConradyAffine(training);
+    if (!fit) throw std::runtime_error(fit.message());
+    auto errors = placamera::measureBrownConradyAffine(
+        validation, fit->coefficients, pitchMm);
+    if (!errors) throw std::runtime_error(errors.message());
+    return errors.value();
+}
+```
+
+The fit keeps focal length, principal point and pose fixed. For observed
+`(x, y)`, let `q = x*x + y*y` and `s = q*(k1 + q*(k2 + q*k3))`. The ideal
+point is
+
+```text
+X = x + x*s + p1*(q + 2*x*x) + 2*p2*x*y + ap1*x + ap2*y
+Y = y + y*s + 2*p1*x*y + p2*(q + 2*y*y)
+```
+
+Use at least four point pairs spanning different radii and azimuths. A
+thin SVD solves the least-squares system after scaling each column to unit
+length. A rank below seven fails the fit. `scaledConditionNumber` reports
+the ratio of the largest to smallest singular values of the scaled system.
+Copy the seven physical coefficients to the matching fields of a
+`TsaiRecord` with model `TsaiModel::BrownConradyAffine`. The file loader
+converts the physical units to the normalized lens for CPU and CUDA.
+
+Score the training and validation sets separately. The report groups
+radial distances in pixels by observed-to-ideal correction, numerical
+inverse and the uncorrected point separation. Each group contains RMSE,
+linearly interpolated P95 and the maximum. A non-finite sample or a
+singular or non-converging inverse invalidates the report. Use a separate set to
+measure approximation error when converting between lens models.
+
 ## Rolling shutter and capture topology
 
 Projection and topology are independent. The definition carries a

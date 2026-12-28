@@ -7,8 +7,9 @@ discovery, and a uniform raster-model projection interface.
 
 For [C++17 and CUDA C++17](docs/USAGE.md#static-frame-kernel), use
 `placamera::kernel` for header-only projection and `placamera::kernel_io`
-for host-side TSAI loading. These interfaces support static pinhole and
-equidistant fisheye cameras. CUDA is optional.
+for host-side TSAI loading and [seven-coefficient distortion fitting](docs/USAGE.md#fitting-a-physical-lens).
+These interfaces support static pinhole and equidistant fisheye cameras.
+CUDA is optional.
 
 The project is designed to grow toward the integration role served by USGS
 CSM without claiming CSM API or plugin compatibility. A real CSM bridge will

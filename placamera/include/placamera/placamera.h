@@ -3,6 +3,7 @@
 #include "placamera/calibration.h"
 #include "placamera/capabilities.h"
 #include "placamera/camera_topology.h"
+#include "placamera/distortion_fit.h"
 #include "placamera/errors.h"
 #include "placamera/formats.h"
 #include "placamera/frame_camera.h"

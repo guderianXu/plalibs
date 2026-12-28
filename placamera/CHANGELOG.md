@@ -9,6 +9,10 @@
 
 ### Added
 
+- Fit a physical BrownConradyAffine correction from measured and ideal point
+  pairs. The C++17 host API exposes the scaled condition number and reports
+  forward, inverse and uncorrected errors on any independent grid.
+
 - Bound projection scale and pixel error over spatial boxes, bound Brown
   displacement derivatives and test frustum/sphere overlap in C++17 and
   CUDA C++17. Includes fixed-direction decentering with unequal axis scales.

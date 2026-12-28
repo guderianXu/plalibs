@@ -54,6 +54,7 @@ add_library(placamera STATIC
     src/model/types.cpp
     src/frame/camera_baseline.cpp
     src/frame/camera_topology.cpp
+    src/frame/distortion_fit.cpp
     src/frame/frame_camera_definition.cpp
     src/frame/frame_jacobian.cpp
     src/frame/frame_kernel_adapter.cpp
