@@ -105,6 +105,26 @@ def run_decode(cli: Path, root: Path, name: str, encoded: bytes, expected: bytes
     return data
 
 
+def exact_jpeg_gray(cli: Path, root: Path, source: Path, size: tuple[int, int], rgb: bytes) -> None:
+    def f32(v: float) -> float:
+        return struct.unpack("f", struct.pack("f", v))[0]
+
+    out = root / "jpeg-gray.csv"
+    subprocess.run([str(cli), "gray", str(source), str(out)], capture_output=True, check=True)
+    header, *lines = out.read_text().splitlines()
+    assert tuple(map(int, header.split(","))) == size and len(lines) * 3 == len(rgb)
+    weights = list(map(f32, (0.299, 0.587, 0.114)))
+    normalized = [f32(v / 255.0) for v in range(256)]
+    for i, line in enumerate(lines):
+        r, g, b = rgb[3*i:3*i+3]
+        if r == g == b:
+            expected = normalized[r]
+        else:
+            red, green, blue = (f32(normalized[v] * w) for v, w in zip((r, g, b), weights))
+            expected = min(1.0, f32(f32(red + green) + blue))
+        assert f32(float(line)) == expected, (i, r, g, b, line, expected)
+
+
 def end_to_end(cli: Path, root: Path) -> None:
     rng = random.Random(72891)
     values = [0.1] * (256 * 256)
@@ -199,6 +219,7 @@ def main() -> None:
                             with Image.open(source) as reference:
                                 expected = reference.convert("RGB").tobytes()
                             actual = run_decode(args.cli, root, f"jpeg-{jpeg_count}", source.read_bytes())
+                            exact_jpeg_gray(args.cli, root, source, size, actual)
                             differences = [abs(a-b) for a, b in zip(actual, expected)]
                             assert len(actual) == len(expected)
                             mean, maximum = sum(differences) / len(differences), max(differences)

@@ -2,6 +2,8 @@
 
 #include <span>
 
+#include "cpu_schedule.h"
+
 #include "plamatch/features.h"
 #include "plamatch/image.h"
 
@@ -20,6 +22,7 @@ namespace plamatch::detail
         std::size_t width, height;
         std::span<const float> gray;
 
+        float at(std::size_t x, std::size_t y) const { return gray[y * width + x]; }
         GrayView(const GrayImage& image) : width(image.width), height(image.height), gray(image.gray) {}
         GrayView(std::size_t w, std::size_t h, std::span<const float> data) : width(w), height(h), gray(data) {}
     };
@@ -30,7 +33,8 @@ namespace plamatch::detail
     // overwrite their output, in the same tap order as the scalar reference.
     // The output spans whole rows starting at firstRow in the source image.
     void gaussianBlurRows(GrayView image, std::span<const float> kernel, const ExecutionOptions& execution,
-                          std::vector<float>& scratch, std::span<float> output, std::size_t firstRow = 0);
+                          std::vector<float>& scratch, std::span<float> output, std::size_t firstRow = 0,
+                          CpuTeam team = {});
     GrayImage gaussianBlur(const GrayImage& image, double sigma, const ExecutionOptions& execution = {},
                            std::vector<float>* scratch = nullptr);
     GrayImage decimate(const GrayImage& image, int factor);

@@ -5,38 +5,116 @@
 
 namespace plamatch::detail::jpeg
 {
-    unsigned Entropy::read(unsigned count)
+    namespace
     {
-        unsigned result = 0;
-        for (unsigned i = 0; i < count; ++i)
+        int signedAmplitude(unsigned value, unsigned count)
         {
-            if (_remaining == 0)
-            {
-                _byte = _bytes.byte();
-                if (_byte == 255 && _bytes.byte() != 0)
-                {
-                    throw std::runtime_error("unexpected JPEG entropy marker");
-                }
-                _remaining = 8;
-            }
-            result = (result << 1) | ((_byte >> --_remaining) & 1U);
+            return value < (1U << (count - 1)) ? static_cast<int>(value) - static_cast<int>((1U << count) - 1)
+                                               : static_cast<int>(value);
         }
-        return result;
+    } // namespace
+
+    void Huffman::prepare()
+    {
+        // DHT may redefine a table between progressive scans, including shorter tables.
+        prefix.fill({});
+        unsigned index = 0, first = 0;
+        for (unsigned length = 1; length <= prefixBits; ++length)
+        {
+            const unsigned extra = prefixBits - length;
+            for (unsigned i = 0; i < counts[length]; ++i, ++first)
+            {
+                const auto value = values[index++];
+                const unsigned size = value & 15;
+                for (unsigned j = 0; j < (1U << extra); ++j)
+                {
+                    // A nonempty JPEG amplitude can never be zero. Cache it only if
+                    // the entire magnitude is available after this code in the prefix.
+                    const int amplitude = size && size <= extra ? signedAmplitude(j >> (extra - size), size) : 0;
+                    prefix[(first << extra) + j] =
+                        {value, static_cast<std::uint8_t>(length), static_cast<std::int16_t>(amplitude)};
+                }
+            }
+            first <<= 1;
+        }
+        ready = true;
     }
 
-    unsigned Entropy::symbol(const Huffman& table)
+    void Entropy::fill(unsigned count)
     {
-        if (!table.ready)
+        // Look ahead only through entropy bytes. Leave RST, EOI and the next scan
+        // marker to the segment parser, even when fewer than prefixBits remain.
+        while (_remaining < count)
         {
-            throw std::runtime_error("missing JPEG Huffman table");
+            const auto p = _bytes.rest();
+            if (p.size() >= 4 && p[0] != 255 && p[1] != 255 && p[2] != 255 && p[3] != 255)
+            {
+                const auto word = (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) |
+                                  (std::uint32_t(p[2]) << 8) | p[3];
+                _buffer = (_buffer << 32) | word;
+                _remaining += 32;
+                _bytes.take(4);
+                return;
+            }
+            if (p.empty() || (p[0] == 255 && (p.size() == 1 || p[1] != 0))) return;
+            _buffer = (_buffer << 8) | p[0];
+            _remaining += 8;
+            _bytes.take(p[0] == 255 ? 2 : 1);
         }
-        unsigned code = 0, first = 0, offset = 0;
+    }
+
+    void Entropy::align()
+    {
+        if (_remaining >= 8)
+        {
+            throw std::runtime_error("excess JPEG entropy bytes");
+        }
+        _remaining = 0;
+    }
+
+#if defined(_MSC_VER)
+    __forceinline
+#endif
+    unsigned Entropy::read(unsigned count)
+    {
+        if (_remaining < count)
+        {
+            fill(count);
+            if (_remaining < count) throw std::runtime_error("unexpected end of JPEG entropy data");
+        }
+        _remaining -= count;
+        return static_cast<unsigned>(_buffer >> _remaining) & ((1U << count) - 1);
+    }
+
+#if defined(_MSC_VER)
+    __forceinline
+#endif
+    Huffman::Code Entropy::code(const Huffman& table)
+    {
+        constexpr unsigned width = Huffman::prefixBits;
+        if (_remaining < width) fill(width);
+        if (_remaining >= width)
+        {
+            const auto result = table.prefix[(_buffer >> (_remaining - width)) & ((1U << width) - 1)];
+            if (result.length)
+            {
+                _remaining -= result.length;
+                return result;
+            }
+        }
+        return longCode(table);
+    }
+
+    Huffman::Code Entropy::longCode(const Huffman& table)
+    {
+        if (!table.ready) throw std::runtime_error("missing JPEG Huffman table");
+        unsigned bits = 0, first = 0, offset = 0;
         for (unsigned length = 1; length <= 16; ++length)
         {
-            code = (code << 1) | read(1);
-            if (code >= first && code - first < table.counts[length])
+            bits = (bits << 1) | read(1);
+            if (bits >= first && bits - first < table.counts[length])
             {
-                return table.values[offset + code - first];
+                return {table.values[offset + bits - first], static_cast<std::uint8_t>(length), 0};
             }
             offset += table.counts[length];
             first = (first + table.counts[length]) << 1;
@@ -46,22 +124,12 @@ namespace plamatch::detail::jpeg
 
     int Entropy::extend(unsigned count)
     {
-        if (count > 16)
-        {
-            throw std::runtime_error("invalid JPEG amplitude size");
-        }
-        if (count == 0)
-        {
-            return 0;
-        }
-        const auto value = read(count);
-        return value < (1U << (count - 1)) ? static_cast<int>(value) - static_cast<int>((1U << count) - 1)
-                                           : static_cast<int>(value);
+        return count ? signedAmplitude(read(count), count) : 0;
     }
 
     void Decoder::block(Entropy& bits,
                         Component& component,
-                        std::array<int, 64>& coefficients,
+                        Block& coefficients,
                         unsigned start,
                         unsigned end,
                         unsigned high,
@@ -73,7 +141,7 @@ namespace plamatch::detail::jpeg
         {
             if (high == 0)
             {
-                const auto size = bits.symbol(_dc[component.dc]);
+                const auto size = bits.code(_dc[component.dc]).value;
                 if (size > 11)
                 {
                     throw std::runtime_error("invalid JPEG DC category");
@@ -110,7 +178,8 @@ namespace plamatch::detail::jpeg
             }
             while (k <= end)
             {
-                const auto symbol = bits.symbol(_ac[component.ac]);
+                const auto token = bits.code(_ac[component.ac]);
+                const auto symbol = token.value;
                 unsigned run = symbol >> 4, size = symbol & 15;
                 if (size == 0)
                 {
@@ -135,7 +204,7 @@ namespace plamatch::detail::jpeg
                     throw std::runtime_error("invalid JPEG AC amplitude/run");
                 }
                 k += run;
-                coefficients[zigzag[k++]] = bits.extend(size) * step;
+                coefficients[zigzag[k++]] = bits.amplitude(token) * step;
             }
             return;
         }
@@ -150,7 +219,7 @@ namespace plamatch::detail::jpeg
         {
             while (k <= end)
             {
-                const auto symbol = bits.symbol(_ac[component.ac]);
+                const auto symbol = bits.code(_ac[component.ac]).value;
                 unsigned run = symbol >> 4, size = symbol & 15;
                 int value = 0;
                 if (size)
@@ -206,132 +275,5 @@ namespace plamatch::detail::jpeg
             }
             --eob_run;
         }
-    }
-
-    void Decoder::scan(std::span<const std::uint8_t> payload)
-    {
-        if (!_frameReady)
-        {
-            throw std::runtime_error("JPEG scan precedes frame");
-        }
-        Bytes bytes(payload);
-        const auto count = bytes.byte();
-        if (count == 0 || count > _components.size())
-        {
-            throw std::runtime_error("invalid JPEG scan component count");
-        }
-        std::vector<std::size_t> selected;
-        unsigned blocks_per_mcu = 0;
-        for (unsigned i = 0; i < count; ++i)
-        {
-            const auto id = bytes.byte(), tables = bytes.byte();
-            const auto found =
-                std::find_if(_components.begin(), _components.end(), [id](const Component& c) { return c.id == id; });
-            if (found == _components.end() ||
-                std::find(selected.begin(), selected.end(), static_cast<std::size_t>(found - _components.begin())) !=
-                    selected.end())
-            {
-                throw std::runtime_error("unknown or duplicate JPEG scan component");
-            }
-            found->dc = tables >> 4;
-            found->ac = tables & 15;
-            found->predictor = 0;
-            if (found->dc > 3 || found->ac > 3 || !_quantReady[found->quant])
-            {
-                throw std::runtime_error("invalid/missing JPEG scan table");
-            }
-            if (found->quantCaptured && found->quantValues != _quant[found->quant])
-            {
-                throw std::runtime_error("JPEG quantizer changed within a component");
-            }
-            found->quantValues = _quant[found->quant];
-            found->quantCaptured = true;
-            selected.push_back(static_cast<std::size_t>(found - _components.begin()));
-            blocks_per_mcu += found->h * found->v;
-        }
-        if (count > 1 && blocks_per_mcu > 10)
-        {
-            throw std::runtime_error("JPEG MCU has too many blocks");
-        }
-        const unsigned start = bytes.byte(), end = bytes.byte(), approximation = bytes.byte();
-        const unsigned high = approximation >> 4, low = approximation & 15;
-        if (bytes.remaining() || start > end || end > 63 || high > 13 || low > 13 ||
-            (!_progressive && (start != 0 || end != 63 || high || low)) ||
-            (_progressive && ((start == 0 && end != 0) || (start != 0 && count != 1) || (high && high != low + 1))))
-        {
-            throw std::runtime_error("invalid JPEG spectral selection/approximation");
-        }
-        for (const auto index : selected)
-        {
-            auto& component = _components[index];
-            for (unsigned k = start; k <= end; ++k)
-            {
-                if ((high == 0 && component.progression[k] != -1) ||
-                    (high && component.progression[k] != static_cast<int>(high)))
-                {
-                    throw std::runtime_error("invalid JPEG progressive scan order");
-                }
-                component.progression[k] = static_cast<int>(low);
-            }
-        }
-        auto& first = _components[selected.front()];
-        const auto cols = count == 1 ? first.actualCols : _mcuCols;
-        const auto rows = count == 1 ? first.actualRows : _mcuRows;
-        Entropy entropy(_stream);
-        unsigned eob_run = 0, restart_number = 0;
-        for (std::size_t mcu = 0; mcu < rows * cols; ++mcu)
-        {
-            if (_restart && mcu && mcu % _restart == 0)
-            {
-                if (eob_run)
-                {
-                    throw std::runtime_error("JPEG EOB run crosses restart");
-                }
-                entropy.align();
-                if (_stream.byte() != 255)
-                {
-                    throw std::runtime_error("JPEG restart marker missing");
-                }
-                unsigned marker;
-                do
-                {
-                    marker = _stream.byte();
-                } while (marker == 255);
-                if (marker != 208 + (restart_number++ % 8))
-                {
-                    throw std::runtime_error("JPEG restart sequence mismatch");
-                }
-                for (auto& component : _components)
-                {
-                    component.predictor = 0;
-                }
-            }
-            for (const auto index : selected)
-            {
-                auto& component = _components[index];
-                const auto vertical = count == 1 ? 1U : component.v;
-                const auto horizontal = count == 1 ? 1U : component.h;
-                for (unsigned y = 0; y < vertical; ++y)
-                {
-                    for (unsigned x = 0; x < horizontal; ++x)
-                    {
-                        const auto row = (mcu / cols) * vertical + y, col = (mcu % cols) * horizontal + x;
-                        block(entropy,
-                              component,
-                              component.coefficients[row * component.cols + col],
-                              start,
-                              end,
-                              high,
-                              low,
-                              eob_run);
-                    }
-                }
-            }
-        }
-        if (eob_run)
-        {
-            throw std::runtime_error("JPEG EOB run exceeds scan");
-        }
-        entropy.align();
     }
 } // namespace plamatch::detail::jpeg

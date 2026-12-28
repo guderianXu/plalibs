@@ -1,9 +1,13 @@
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <stdexcept>
 
 #include "common.h"
 #include "cpu_features.h"
+#include "gaussian_cache.h"
+#include "gaussian_row.h"
 #include "image_ops.h"
 #include "parallel_rows.h"
 
@@ -25,54 +29,6 @@ namespace plamatch::detail
                 for (std::size_t x = 0; x < width; ++x) dst[x] += (a[x] + b[x]) * weight;
             }
         }
-
-#if defined(PLAMATCH_X86_SIMD)
-        PLAMATCH_AVX512 void convolveRow512(std::size_t width, const float* const* src, const float* kernel,
-                                          std::size_t radius, float* dst)
-        {
-            std::size_t x = 0;
-            // Four independent vectors hide add latency without reassociating
-            // the taps or fusing multiplication and addition for a single pixel.
-            const auto center = _mm512_set1_ps(kernel[0]);
-            for (; x + 64 <= width; x += 64)
-            {
-                auto s0 = _mm512_mul_ps(center, _mm512_loadu_ps(src[0] + x));
-                auto s1 = _mm512_mul_ps(center, _mm512_loadu_ps(src[0] + x + 16));
-                auto s2 = _mm512_mul_ps(center, _mm512_loadu_ps(src[0] + x + 32));
-                auto s3 = _mm512_mul_ps(center, _mm512_loadu_ps(src[0] + x + 48));
-                for (std::size_t k = 1; k <= radius; ++k)
-                {
-                    const auto* a = src[2 * k - 1] + x;
-                    const auto* b = src[2 * k] + x;
-                    const auto weight = _mm512_set1_ps(kernel[k]);
-                    const auto pair0 = _mm512_add_ps(_mm512_loadu_ps(a), _mm512_loadu_ps(b));
-                    s0 = _mm512_add_ps(s0, _mm512_mul_ps(pair0, weight));
-                    const auto pair1 = _mm512_add_ps(_mm512_loadu_ps(a + 16), _mm512_loadu_ps(b + 16));
-                    s1 = _mm512_add_ps(s1, _mm512_mul_ps(pair1, weight));
-                    const auto pair2 = _mm512_add_ps(_mm512_loadu_ps(a + 32), _mm512_loadu_ps(b + 32));
-                    s2 = _mm512_add_ps(s2, _mm512_mul_ps(pair2, weight));
-                    const auto pair3 = _mm512_add_ps(_mm512_loadu_ps(a + 48), _mm512_loadu_ps(b + 48));
-                    s3 = _mm512_add_ps(s3, _mm512_mul_ps(pair3, weight));
-                }
-                _mm512_storeu_ps(dst + x, s0);
-                _mm512_storeu_ps(dst + x + 16, s1);
-                _mm512_storeu_ps(dst + x + 32, s2);
-                _mm512_storeu_ps(dst + x + 48, s3);
-            }
-            for (; x < width; x += 16)
-            {
-                const auto mask = static_cast<__mmask16>((1U << std::min<std::size_t>(width - x, 16)) - 1);
-                auto sum = _mm512_mul_ps(center, _mm512_maskz_loadu_ps(mask, src[0] + x));
-                for (std::size_t k = 1; k <= radius; ++k)
-                {
-                    const auto left = _mm512_maskz_loadu_ps(mask, src[2 * k - 1] + x);
-                    const auto right = _mm512_maskz_loadu_ps(mask, src[2 * k] + x);
-                    sum = _mm512_add_ps(sum, _mm512_mul_ps(_mm512_add_ps(left, right), _mm512_set1_ps(kernel[k])));
-                }
-                _mm512_mask_storeu_ps(dst + x, mask, sum);
-            }
-        }
-#endif
     } // namespace
 
     std::vector<float> gaussianKernel(double sigma)
@@ -98,7 +54,7 @@ namespace plamatch::detail
     }
 
     void gaussianBlurRows(GrayView image, std::span<const float> kernel, const ExecutionOptions& execution,
-                          std::vector<float>& scratch, std::span<float> output, std::size_t firstRow)
+                          std::vector<float>& scratch, std::span<float> output, std::size_t firstRow, CpuTeam team)
     {
         if (image.width == 0 || image.height == 0 || kernel.empty() || kernel.size() > maxRadius + 1 ||
             image.gray.size() != checkedProduct(image.width, image.height) || output.empty() ||
@@ -106,11 +62,24 @@ namespace plamatch::detail
             output.size() / image.width > image.height - firstRow)
             throw std::invalid_argument("invalid Gaussian layer dimensions or kernel");
         checkCancelled(execution);
-        FilterRow convolve = convolveRow;
+        FilterRow convolve = convolveRow, writeRow = convolveRow;
+        std::size_t cap = std::min<std::size_t>(team.limit, output.size() >= 4 * 1024 * 1024 ? 24 : 16);
 #if defined(PLAMATCH_X86_SIMD)
-        if (cpuFeatures().avx512) convolve = convolveRow512;
+        GaussianCachePolicy policy;
+        if (cpuFeatures().avx512)
+        {
+            if (image.width >= 256) policy = gaussianCachePolicy(output.size_bytes(), team.mask);
+            // The intermediate rows are read immediately by the vertical pass.
+            convolve = convolveRow512<false>;
+            writeRow = policy.stream ? convolveRow512<true> : convolve;
+            if (policy.workerMask)
+            {
+                cap = std::min(cap, std::size_t(std::popcount(policy.workerMask)));
+                if (team.domains.preferred) team.mask = policy.workerMask;
+            }
+        }
+        const auto caller = std::this_thread::get_id();
 #endif
-        const std::size_t cap = output.size() >= 4 * 1024 * 1024 ? 24 : 16;
         const std::size_t w = image.width, h = image.height, r = kernel.size() - 1;
         const auto rows = std::min(h, 2 * r + 1);
         const auto count = output.size() / w;
@@ -127,8 +96,14 @@ namespace plamatch::detail
         }
         // Each stripe has its own halo. A ring row is overwritten only after the
         // last vertical tap that needs it.
-        parallelRows(count, workers, [&](std::size_t worker, std::size_t begin, std::size_t end)
+        parallelCpuRows(team, count, workers, [&](std::size_t worker, std::size_t begin, std::size_t end)
         {
+#if defined(PLAMATCH_X86_SIMD)
+            // A deferred worker can run inline on a thread pool. Leave the caller alone.
+            const bool helper = worker && !team.domains.preferred && policy.workerMask && std::this_thread::get_id() != caller;
+            const GaussianWorkerScope placement(helper ? policy : GaussianCachePolicy{});
+            const StreamFence fence{policy.stream};
+#endif
             begin += firstRow;
             end += firstRow;
             auto* ring = scratch.data() + worker * stride;
@@ -162,7 +137,7 @@ namespace plamatch::detail
                     vertical[2 * k - 1] = row(y < k ? 0 : y - k);
                     vertical[2 * k] = row(std::min(h - 1, y + k));
                 }
-                convolve(w, vertical, kernel.data(), r, output.data() + (y - firstRow) * w);
+                writeRow(w, vertical, kernel.data(), r, output.data() + (y - firstRow) * w);
             }
         });
     }

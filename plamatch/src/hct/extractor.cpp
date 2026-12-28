@@ -64,7 +64,7 @@ namespace plamatch
     namespace
     {
         template<class F>
-        void forEachFeature(std::size_t count, const ExecutionOptions& execution, const F& compute)
+        void forEachFeature(std::size_t count, const ExecutionOptions& execution, detail::CpuTeam team, const F& compute)
         {
             const auto run = [&](std::size_t begin, std::size_t end)
             {
@@ -74,14 +74,14 @@ namespace plamatch
                     compute(i);
                 }
             };
-            const auto workers = std::min<std::size_t>({32, std::thread::hardware_concurrency(), count / 16});
+            const auto workers = std::min<std::size_t>({team.limit, std::thread::hardware_concurrency(), count / 16});
             if (workers < 2) return run(0, count);
 
             // Adjacent detectors often have similar scales and window costs. A
             // shared queue balances large windows without changing output order.
             const auto batch = std::clamp<std::size_t>(count / (16 * workers), 4, 64);
             std::atomic<std::size_t> next{0};
-            detail::parallelRows(workers, workers, [&](std::size_t, std::size_t, std::size_t)
+            detail::parallelCpuRows(team, workers, workers, [&](std::size_t, std::size_t, std::size_t)
             {
                 for (;;)
                 {
@@ -102,13 +102,14 @@ namespace plamatch
 
     std::vector<hct_detail::Row> hct_detail::assignOrientations(std::span<const Octave> pyramid,
                                                                 std::span<const Candidate> candidates,
-                                                                float source_scale, const ExecutionOptions& execution)
+                                                                float source_scale, const ExecutionOptions& execution,
+                                                                detail::CpuTeam team)
     {
         detail::checkCancelled(execution);
         // Each detector owns a bounded list. Expand in detector and bin order only
         // after all writers have finished, including detectors with no peaks.
         std::vector<OrientationPeaks> peaks(candidates.size());
-        forEachFeature(candidates.size(), execution, [&](std::size_t i)
+        forEachFeature(candidates.size(), execution, team, [&](std::size_t i)
         {
             const auto& p = candidates[i];
             peaks[i] = orientation_peaks(pyramid[p.octave].gaussian[p.level], p.x, p.y, p.scale);
@@ -130,12 +131,13 @@ namespace plamatch
     }
 
     void hct_detail::describeRows(std::span<const Octave> pyramid, std::span<const Candidate> candidates,
-                                  std::span<const Row> rows, HctFeatures& result, const ExecutionOptions& execution)
+                                  std::span<const Row> rows, HctFeatures& result, const ExecutionOptions& execution,
+                                  detail::CpuTeam team)
     {
         detail::checkCancelled(execution);
         result.keypoints.resize(rows.size());
         result.descriptors.resize(rows.size());
-        forEachFeature(rows.size(), execution, [&](std::size_t i)
+        forEachFeature(rows.size(), execution, team, [&](std::size_t i)
         {
             const auto& row = rows[i];
             // All variants share a polarity. Look back at most nine rows in the
@@ -175,12 +177,13 @@ namespace plamatch
         settings.downscale = options.downscale;
         image.validate();
         validateExtraction(image.width, image.height, settings);
+        const detail::CpuExtractionJob job(image.width, image.height, settings.downscale, settings.execution.cancellation);
         std::vector<Candidate> candidates;
-        const auto pyramid = buildPyramid(image, settings, candidates);
+        const auto pyramid = buildPyramid(image, settings, candidates, &job);
         const float scale = settings.downscale == 0 ? 0.5F : static_cast<float>(settings.downscale);
         candidates = spatial_select_exact(candidates, options.detailLimit, options.seedLimit,
             image.width, image.height, [scale](const Candidate& p) { return candidateGeometry(p, scale); });
-        auto rows = assignOrientations(pyramid, candidates, scale, settings.execution);
+        auto rows = assignOrientations(pyramid, candidates, scale, settings.execution, job.team());
         const auto xy = [](const Row& r) { return std::array<float, 4>{r.x, r.y, r.scale, r.response}; };
         rows = spatial_select_exact(rows, options.detailLimit, options.seedLimit, image.width, image.height, xy);
         std::stable_partition(rows.begin(), rows.end(), [](const Row& r) { return r.laplacian_sign < 0; });
@@ -188,7 +191,7 @@ namespace plamatch
         {
             const auto selected = spatial_select_exact(rows, response, size, image.width, image.height, xy, true);
             HctFeatures out{image.width, image.height, {}, {}};
-            describeRows(pyramid, candidates, selected, out, settings.execution);
+            describeRows(pyramid, candidates, selected, out, settings.execution, job.team());
             return out;
         };
         auto seeds = level(0, options.seedLimit);
@@ -233,8 +236,9 @@ namespace plamatch
             throw std::runtime_error("PlaMatrix integration was not built: enable PLAMATCH_WITH_PLAMATRIX");
 #endif
         }
+        const detail::CpuExtractionJob job(image.width, image.height, options.downscale, options.execution.cancellation);
         std::vector<Candidate> candidates;
-        const auto pyramid = buildPyramid(image, options, candidates);
+        const auto pyramid = buildPyramid(image, options, candidates, &job);
         using tensor_detail::Stage;
         tensor_detail::StageTimer timer(Stage::Selection);
         const float source_scale = options.downscale == 0 ? 0.5F : static_cast<float>(options.downscale);
@@ -251,7 +255,7 @@ namespace plamatch
         }
         candidates = spatial_select_exact(candidates, limit, 0, image.width, image.height, candidate_geometry);
         timer.next(Stage::Orient);
-        auto rows = assignOrientations(pyramid, candidates, source_scale, options.execution);
+        auto rows = assignOrientations(pyramid, candidates, source_scale, options.execution, job.team());
         timer.next(Stage::Selection);
         const auto geometry = [](const Row& row)
         { return std::array<float, 4>{row.x, row.y, row.scale, row.response}; };
@@ -259,7 +263,7 @@ namespace plamatch
         std::stable_partition(rows.begin(), rows.end(), [](const Row& row) { return row.laplacian_sign < 0; });
         timer.next(Stage::Describe);
         HctFeatures result{image.width, image.height, {}, {}};
-        describeRows(pyramid, candidates, rows, result, options.execution);
+        describeRows(pyramid, candidates, rows, result, options.execution, job.team());
         result.validate();
         return result;
     }

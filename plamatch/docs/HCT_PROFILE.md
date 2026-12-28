@@ -1,6 +1,6 @@
 # HCT 四档分辨率与分阶段耗时
 
-最新的六档 CPU 测量见 [大图高斯金字塔与 Laplacian 检测](HCT_CPU_LARGE_SCALE.md)和[结果 CSV](HCT_CPU_LARGE_SCALE.csv)。其基线已包含 [高斯金字塔与八树近似搜索](HCT_CPU_PYRAMID_FOREST.md)、[方向分配和 MLDB 并行化](HCT_CPU_ORIENTATION_MLDB.md)及 Guided HCT。下文记录较早轮次，各表只和同轮基线比较。融合响应和检测后，用 `laplacian_detect_ms` 对照旧版每次的 `log_ms + detect_ms`。
+最新六档 CPU 测量见[金字塔工作区与双 CCD 调度](HCT_CPU_CONCURRENT.md)、[单图结果](HCT_CPU_CONCURRENT.csv)和[并发结果](HCT_CPU_BATCH.csv)。此次基线已包含[高斯卷积缓存、方向分配与 MLDB](HCT_CPU_CACHE.md)、 [大图高斯金字塔与 Laplacian 检测](HCT_CPU_LARGE_SCALE.md)、 [高斯金字塔与八树近似搜索](HCT_CPU_PYRAMID_FOREST.md)、[方向分配和 MLDB 并行化](HCT_CPU_ORIENTATION_MLDB.md)及 Guided HCT。下文记录较早轮次，各表只和同轮基线比较。融合响应和检测后，用 `laplacian_detect_ms` 对照旧版每次的 `log_ms + detect_ms`。
 
 Ryzen 9 9950X3D、RTX 5080、Windows x64、MSVC Release。CPU 与 CUDA 均用默认提取参数，最多 40000 行。采用固定种子、有限高斯支持域的[多分辨率场景](../benchmarks/scale_fixture.h)，与此前 512 像素平移基准的生成器不同。各行单位为毫秒/张。
 

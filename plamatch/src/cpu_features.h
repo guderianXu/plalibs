@@ -9,9 +9,11 @@
 #if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
 #define PLAMATCH_AVX512 __declspec(noinline)
+#define PLAMATCH_AVX512_INLINE __forceinline
 #define PLAMATCH_VPOPCNT __declspec(noinline)
 #else
 #define PLAMATCH_AVX512 __attribute__((target("avx512f"), noinline))
+#define PLAMATCH_AVX512_INLINE __attribute__((target("avx512f"), always_inline)) inline
 #define PLAMATCH_VPOPCNT __attribute__((target("avx512f,avx512vpopcntdq"), noinline))
 #endif
 

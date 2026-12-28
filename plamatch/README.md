@@ -2,7 +2,7 @@
 
 C++20 影像匹配库，当前实现独立的 **HCT** 和 **SIFT / RootSIFT**，以及自行编写的 PNG、JPEG、TIFF、BMP、PBM/PGM/PPM 解码器。
 
-**依赖约束：不使用 OpenCV、libpng、libjpeg、libtiff、zlib 或 stb_image；PlaMatch 内没有 GPU SDK 调用或 GPU 内核。** CPU 库基于 C++20，不引入第三方运行时依赖。x86-64 上的 HCT 会按处理器和操作系统能力选用 AVX-512F 高斯卷积、Laplacian 响应和极值预筛，以及 AVX-512 VPOPCNTDQ 汉明距离内核。可用 `-DPLAMATCH_ENABLE_X86_SIMD=OFF` 关闭这些专用路径。可选 PlaMatrix 集成通过公开 Tensor API 执行 HCT/SIFT 的提取、选择、匹配与后处理数值阶段。
+**依赖约束：不使用 OpenCV、libpng、libjpeg、libtiff、zlib 或 stb_image；PlaMatch 内没有 GPU SDK 调用或 GPU 内核。** CPU 库基于 C++20，不引入第三方运行时依赖。x86-64 上的 HCT 会按处理器和操作系统能力选用 AVX-512F 灰度校验、高斯卷积、Laplacian 响应和极值预筛，以及 AVX-512 VPOPCNTDQ 汉明距离内核。CPU SIFT 和 RootSIFT 共用灰度校验、高斯卷积，并支持 AVX-512F 的 DoG 极值预筛和双精度 L2 搜索。可用 `-DPLAMATCH_ENABLE_X86_SIMD=OFF` 关闭这些专用路径。Windows 在检测到两个核心数相同、容量不对称的三级缓存域时，CPU HCT、SIFT 和 RootSIFT 会在并发提取中按影像分配辅助线程。单图可同时使用两个缓存域，中等大小的卷积优先使用大缓存域。`-DPLAMATCH_ENABLE_X3D_SCHEDULING=OFF` 可单独关闭这项调度。可选 PlaMatrix 集成通过公开 Tensor API 执行 HCT/SIFT 的提取、选择、匹配与后处理数值阶段。
 
 ## 当前能力
 
@@ -21,7 +21,7 @@ C++20 影像匹配库，当前实现独立的 **HCT** 和 **SIFT / RootSIFT**，
 
 HCT 提取器复用了 PlaScan 中用户自有算法的 CPU 数学实现。坐标统一为左上像素中心 `(0,0)`。此版本不承诺与旧工程逐位一致。匹配后可在 CPU 上执行 F/H/E 几何验证。像对预选和多视图 SfM 由上层处理。
 
-`loadImage()` 输出 RGB8；`loadGrayImage()` 对 TIFF/PGM/PPM 的 unsigned 16-bit 直接归一化为 float，供特征提取使用，避免先量化到 8-bit。PNG 当前仍经 RGB8。Alpha 丢弃且不合成背景。TIFF 读取首页和原始栅格，GeoTIFF 可读取支持编码的像素，不解析投影或地理参考。特殊影像格式后续按实际数据需求加入。所有子格式限制见 [解码与 API 边界](docs/PROJECT_ARCHITECTURE.md)。
+`loadImage()` 输出 RGB8；`loadGrayImage()` 对 TIFF/PGM/PPM 的 unsigned 16-bit 直接归一化为 float，供特征提取使用，避免先量化到 8-bit。JPEG 灰度解码保留 RGB8 的逐通道舍入和灰度加权，省去完整的 RGB 中间图。PNG 当前仍经 RGB8。Alpha 丢弃且不合成背景。TIFF 读取首页和原始栅格，GeoTIFF 可读取支持编码的像素，不解析投影或地理参考。特殊影像格式后续按实际数据需求加入。所有子格式限制见 [解码与 API 边界](docs/PROJECT_ARCHITECTURE.md)。
 
 ## Windows 原生构建与测试
 
@@ -68,7 +68,7 @@ ctest --preset windows-plamatrix-cuda-release
 .\build\windows-plamatrix-release\Release\plamatch_cli.exe hct first.tif second.bmp matches.csv --plamatrix
 ```
 
-示例输入文件由调用者提供。匹配 CSV 默认保留原有七列，包含两端位置行、原图像素坐标和距离。`--details` 追加两端的检测点 ID、来源行、实际描述子行及最近邻距离比。`gray` 输出首行宽高、随后逐行 float 灰度值，用于检查高位深输入。重复运行时输出文件会被覆盖。CLI 默认 CPU，`--execution auto`（兼容别名 `--plamatrix`）同时选择提取与匹配的 Tensor 路径，`--execution gpu` 要求 Tensor 阶段实际使用 GPU。输出分别列出两幅图的提取阶段和匹配阶段设备。库 API 支持内存输入和取消 token。
+示例输入文件由调用者提供。HCT 和 SIFT 命令并行读取两张输入图，输出顺序与参数顺序一致。匹配 CSV 默认保留原有七列，包含两端位置行、原图像素坐标和距离。`--details` 追加两端的检测点 ID、来源行、实际描述子行及最近邻距离比。`gray` 输出首行宽高、随后逐行 float 灰度值，用于检查高位深输入。重复运行时输出文件会被覆盖。CLI 默认 CPU，`--execution auto`（兼容别名 `--plamatrix`）同时选择提取与匹配的 Tensor 路径，`--execution gpu` 要求 Tensor 阶段实际使用 GPU。输出分别列出两幅图的提取阶段和匹配阶段设备。库 API 支持内存输入和取消 token。
 
 默认输出原始匹配。启用 `--verify` 后只输出几何内点，找不到模型时仅保留表头。可在匹配命令末尾追加以下选项。
 
@@ -110,9 +110,21 @@ for (const auto& m : pair.expanded.matches) {
 
 每个进程在最后一轮提取后匹配一次。追加 `--rounds 3` 可让每版每档采集六次匹配耗时。匹配总时间含两个 HctIndex 的构造、检索、局部过滤和结果导出。`search_ms`、`local_ms` 为设备匹配内部计时。
 
+### CPU SIFT 和 RootSIFT
+
+继续使用 `extractSift()` 和 `matchSift()`。设置 `SiftOptions::rootSift = true` 可提取 RootSIFT。两者共用高斯金字塔、DoG 检测和并行方向分配。默认保留响应最强的 4,000 个方向行，`maxKeypoints = 0` 保留全部方向。描述子只为入选方向计算。支持 AVX-512F 的 CPU 可并行计算多行精确 L2 距离，仍按原维度顺序逐项累加 double。
+
+使用默认尺度参数时，支持 AVX-512F 的 CPU 在大图上分块连续计算高斯层和 DoG，直接用刚生成的行筛选三个尺度的极值。每个八度独立选择路径。小图、较宽的卷积核、其他尺度间隔数及无 AVX-512F 的环境沿用分带实现。无需修改调用参数。
+
+多幅图像可由多个调用线程独立提取。支持的 Windows 双 CCD 主机为 HCT 和 SIFT 共同分配计算资源。两类算法的空闲缓存独立，SIFT 与 RootSIFT 共用一份。用 `setSiftWorkspaceCacheLimit(bytes)` 调整上限或传 0 禁用跨图复用，用 `clearSiftWorkspaceCache()` 清理空闲内存。默认上限及平台条件见下文。
+
+启用 `PLAMATCH_BUILD_BENCHMARKS` 后，用 `plamatch_sift_cpu --size 2048 --images 8 --workers 4 --repeat 3` 测试并发提取，追加 `--root` 测试 RootSIFT。静态构建可追加 `--stages`，记录每图尺度空间与检测、选点、方向、描述子的平均耗时。参见 [大图高斯与 DoG 对照实验](docs/SIFT_CPU_SCALE.md) 和 [第一轮 CPU 优化](docs/SIFT_CPU.md)。
+
 ### 大规模匹配
 
 CPU SIFT 和 RootSIFT 默认并行精确搜索。大图可用 `--sift-checks 512` 或设置 `MatchOptions::siftChecks = 512` 开启近似 KD 树搜索。每个方向的每个查询最多检查 512 个候选，预算覆盖目标集合时该方向使用精确搜索。0 表示默认精确模式，1 无法计算次近距离。近似模式仅支持 CPU，可能改变最近邻、次近邻和 ratio，尤其在噪声较大时。需要复现原有匹配时保留默认值。
+
+支持 AVX-512F 且查询量足够时，KD 树会按叶节点批量计算距离，保持原有分支访问顺序与候选预算。双向搜索可并行建树，转置叶节点的额外存储合计最多 32 MiB。可用 `plamatch_sift_cpu --size 2048 --checks 512` 对照默认精确搜索的耗时和匹配点数。
 
 默认 CPU 的 HCT 在每个极性组内按行并行查询最近和次近描述子，最多使用 8 个工作线程。所有分区完成后统一检查目标唯一性，按原行序合并结果。小集合按工作量减少线程数。
 
@@ -141,6 +153,49 @@ auto verified = plamatch::verifyGeometry(a.keypoints, b.keypoints, raw.matches, 
 
 `verifyGeometry()` 默认估计 F。它先按两端的 `detectorId` 组合去重，保留距离最小的方向，距离相同则保留输入中较早的一项。自建关键点时，请为各物理点分配独立 ID。单独去重可使用 `uniqueDetectorMatches()`。验证成功后，`inliers` 与 `inputIndices` 一一对应，后者指向原始匹配列表。样本不足或无法估计模型时 `success` 为 false。
 
+### 批量读取与边读边提取
+
+要保留整批像素，可调用 `loadImages(paths)` 或 `loadGrayImages(paths)`。两者都按输入顺序返回，支持不同尺寸、不同格式和重复路径。只需特征时，可用 `forEachGrayImage` 逐图处理。工作线程可以复用回调未移走的灰度缓冲区，因此不要在回调结束后继续访问该图像的引用或像素指针。
+
+```cpp
+#include <plamatch/sift.h>
+
+std::vector<plamatch::SiftFeatures> readAndExtract(
+    std::span<const std::filesystem::path> paths, std::stop_token stop = {})
+{
+    plamatch::ImageBatchOptions batch;
+    batch.workers = 4;
+    batch.cancellation = stop;
+    plamatch::SiftOptions sift;
+    sift.execution.cancellation = stop;
+    std::vector<plamatch::SiftFeatures> result(paths.size());
+    plamatch::forEachGrayImage(paths, [&](std::size_t i, const plamatch::GrayImage& gray)
+    {
+        result[i] = plamatch::extractSift(gray, sift);
+    }, batch);
+    return result;
+}
+```
+
+回调可并发、乱序执行。示例预分配结果，按原始下标写入互不重叠的元素。设置 `sift.rootSift = true` 即可使用 RootSIFT。HCT 也可以在回调里调用 `extractHct`。`workers` 限制同时处理的文件数，包含回调。默认 0 表示自动选择，最多 8 路，设为 1 可串行处理文件。单次提取内部仍可能使用多个线程。
+
+`batch.decode` 的像素、输入字节和工作区限额独立应用于每张图。批量读取在文件之间、调用回调之前检查取消状态。正在进行的单次解码会先结束。所有工作线程退出后再向调用方抛出异常，已执行的回调不会回滚。调用者应自行同步共享状态，若要在回调后保留像素，可用 `GrayImage&&` 接收并移走图像。
+
+在 Ryzen 9 9950X3D 上批量读取并提取 CPU SIFT，可从默认的 8 路开始。444 张 6000×4000 航片的同轮复测中，8、12 和 16 路的中位耗时分别为 23.94、23.05 和 22.82 秒，12 路比 16 路少用约 358 MiB 峰值内存。对于 8 张 8192×8192 JPEG，4 路与 8 路均约 1.8 秒，4 路少用约 921 MiB。不同负载下的耗时会波动，可按图像尺寸和可用内存选择并发数。
+
+[各分辨率与并发数的最新对照](docs/SIFT_PIPELINE.md) · [上一轮 JPEG 与批量读取](docs/JPEG_BATCH.md) · [公开接口](include/plamatch/image.h) · [从文件开始计时的基准](benchmarks/image_batch.cpp)
+
+### CPU HCT 的批量提取与内存
+
+在不同调用线程上对独立图像执行 `extractHct` 即可。符合条件的 Windows 双 CCD 主机自动调节同一时刻在建的金字塔数量，各调用仍按原 API 同步返回。调度只临时调整辅助线程的亲和性。进程或调用线程已有 CPU 集合或亲和性限制时保留系统调度。普通提取和 Guided HCT 共用这项调度，Guided 的建索引顺序仍遵循 `GuidedHctBuilder` 的约定。
+
+CPU 提取会复用已经空闲的金字塔和行缓冲。HCT 和 SIFT 各自最多保留 8 套。每份缓存的默认预算在 Windows 上为物理内存的 1/32，最高 2,176 MiB，其他平台为 256 MiB。这个预算只约束空闲工作区，不包含输入、输出、运行中的金字塔和分配器开销。
+
+- `plamatch::clearHctWorkspaceCache()` 释放当前空闲工作区，返回释放的有效载荷字节数。正在计算的图像不受影响。
+- `plamatch::setHctWorkspaceCacheLimit(bytes)` 更新进程内的预算并返回旧上限。设为 0 可关闭跨图复用。常驻程序可以在一批影像全部完成后清理，或按可用内存调小预算。
+
+CPU HCT 的单图提取、匹配和 1/2/4/8 路并发结果见[金字塔工作区与双 CCD 调度](docs/HCT_CPU_CONCURRENT.md)，覆盖 512×512 到 8192×8192。另有[单图 CSV](docs/HCT_CPU_CONCURRENT.csv)和[并发 CSV](docs/HCT_CPU_BATCH.csv)。此前的对照包括 [CPU 高斯卷积缓存、方向分配与 MLDB](docs/HCT_CPU_CACHE.md)、[大图高斯金字塔与 Laplacian 检测](docs/HCT_CPU_LARGE_SCALE.md)、[CPU 高斯金字塔与八树近似搜索](docs/HCT_CPU_PYRAMID_FOREST.md)、[CPU 方向分配和 MLDB 并行化](docs/HCT_CPU_ORIENTATION_MLDB.md)、[高斯金字塔、Laplacian 与匹配调度](docs/HCT_PYRAMID_SCHEDULING.md)和 [Hamming 与双向 Top-2](docs/HCT_HAMMING_TOP2.md)。
+
 ## GPU 状态
 
 HCT、SIFT/RootSIFT 的尺度空间、候选、亚像素精化、方向、描述子、排名/空间配额和匹配后处理均已接入公开 Tensor API。`PlaMatrixGpu` 要求选中 GPU，无可用设备明确失败；Auto 允许使用 PlaMatrix CPU。
@@ -152,7 +207,6 @@ HCT、SIFT/RootSIFT 的尺度空间、候选、亚像素精化、方向、描述
 
 当 PlaMatrix 提供 `PLAMATRIX_TENSOR_DISTANCE_API` 时，CUDA 匹配使用分块双向 Top-2。
 HCT 直接上传每行 64 字节的 MLDB，两个极性组先提交再分组等待。支持 64 字节专用内核的 PlaMatrix 在同一个距离块上选取行、列两组最近邻。SIFT 直接累加分量差的平方。
-从 512×512 到 8192×8192 六档分辨率的提取耗时、匹配耗时、点数、正确率和峰值内存见 [HCT CPU 大图高斯金字塔与 Laplacian 检测](docs/HCT_CPU_LARGE_SCALE.md)和[结果 CSV](docs/HCT_CPU_LARGE_SCALE.csv)。此前的对照包括 [CPU 高斯金字塔与八树近似搜索](docs/HCT_CPU_PYRAMID_FOREST.md)、[CPU 方向分配和 MLDB 并行化](docs/HCT_CPU_ORIENTATION_MLDB.md)、[高斯金字塔、Laplacian 与匹配调度](docs/HCT_PYRAMID_SCHEDULING.md)和 [Hamming 与双向 Top-2](docs/HCT_HAMMING_TOP2.md)。
 CPU、旧版 PlaMatrix 和需要保留单候选填充约定的调用继续使用原组合算子。复测命令见 [Tensor 流水线](docs/TENSOR_MIGRATION.md)。
 
 新版 PlaMatrix 在 CUDA 上连续生成一组高斯层，分块计算 Laplacian 响应并直接选择极值。提供 `hct_matching.h` 时，HCT 在设备上统一处理比值、目标冲突、方向去重与排序。`nearest_xy` 计算局部筛选所需的十个二维近邻，邻域交集按行处理。旧版依赖沿用对应的组合算子。
@@ -169,6 +223,8 @@ CPU、旧版 PlaMatrix 和需要保留单候选填充约定的调用继续使用
 
 ## 文档
 
+- [CPU SIFT 和 RootSIFT 的灰度解码、特征提取和精确匹配实测](docs/SIFT_PIPELINE.md)
+- [JPEG 解码、批量读取和并发 SIFT 实测](docs/JPEG_BATCH.md)
 - [大图与实图基准、传输/显存测量方法](docs/SCALE_BENCHMARK.md)
 - [高层 match() 接口设计（草案，尚未实现）](docs/HIGH_LEVEL_MATCH_API_DESIGN.md)
 - [算法专属参数与深度学习扩展设计（草案，尚未实现）](docs/MATCH_PARAMETER_DESIGN.md)

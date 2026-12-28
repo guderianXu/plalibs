@@ -7,6 +7,7 @@ find_package(Threads REQUIRED)
 option(PLAMATCH_BUILD_TESTS "Build correctness and codec differential tests" ON)
 option(PLAMATCH_BUILD_TOOLS "Build the standalone matching CLI" ON)
 option(PLAMATCH_ENABLE_X86_SIMD "Enable runtime-dispatched x86-64 CPU kernels" ON)
+option(PLAMATCH_ENABLE_X3D_SCHEDULING "Schedule Windows CPU feature extraction across asymmetric L3 domains" ON)
 option(PLAMATCH_BUILD_BENCHMARKS "Build reproducible extraction/matching benchmarks" OFF)
 option(PLAMATCH_WITH_PLAMATRIX "Use public PlaMatrix Tensor APIs for HCT/SIFT scale space, detection and matching" OFF)
 option(PLAMATCH_TEST_REQUIRE_GPU "Fail Tensor tests if PlaMatrix cannot select a GPU" OFF)
@@ -17,18 +18,24 @@ if(PLAMATCH_TEST_REQUIRE_GPU AND NOT PLAMATCH_WITH_PLAMATRIX)
 endif()
 
 add_library(plamatch
-    src/image.cpp src/image_ops.cpp src/features.cpp src/geometry.cpp src/geometry_fit.cpp
+    src/image.cpp src/image_batch.cpp src/image_ops.cpp
+    src/gaussian_cache.cpp src/cpu_schedule.cpp src/pyramid_workspace.cpp
+    src/features.cpp src/geometry.cpp src/geometry_fit.cpp
     src/codecs/inflate.cpp src/codecs/png.cpp
-    src/codecs/jpeg.cpp src/codecs/jpeg_entropy.cpp src/codecs/jpeg_idct.cpp
+    src/codecs/jpeg.cpp src/codecs/jpeg_entropy.cpp src/codecs/jpeg_scan.cpp
+    src/codecs/jpeg_idct.cpp src/codecs/jpeg_render.cpp
     src/codecs/samples.cpp src/codecs/pnm.cpp src/codecs/bmp.cpp
     src/codecs/tiff.cpp src/codecs/tiff_directory.cpp src/codecs/tiff_compression.cpp
     src/hct/detector.cpp src/hct/descriptor.cpp src/hct/extractor.cpp src/hct/pyramid.cpp
     src/hct/index.cpp src/hct/matcher.cpp src/hct/local_filter.cpp src/hct/guided.cpp
-    src/sift/detector.cpp src/sift/descriptor.cpp src/sift/extractor.cpp src/sift/matcher.cpp
+    src/sift/pyramid.cpp src/sift/tiles.cpp src/sift/detector.cpp src/sift/descriptor.cpp src/sift/extractor.cpp src/sift/matcher.cpp
     src/sift/search.cpp)
 add_library(PlaMatch::plamatch ALIAS plamatch)
 target_link_libraries(plamatch PRIVATE Threads::Threads)
 target_compile_features(plamatch PUBLIC cxx_std_20)
+if(NOT PLAMATCH_ENABLE_X3D_SCHEDULING)
+    target_compile_definitions(plamatch PRIVATE PLAMATCH_DISABLE_X3D_SCHEDULING=1)
+endif()
 if(NOT PLAMATCH_ENABLE_X86_SIMD)
     target_compile_definitions(plamatch PRIVATE PLAMATCH_DISABLE_X86_SIMD=1)
 endif()
@@ -71,8 +78,14 @@ if(PLAMATCH_WITH_PLAMATRIX)
 endif()
 
 if(PLAMATCH_BUILD_BENCHMARKS)
+    add_executable(plamatch_image_batch benchmarks/image_batch.cpp)
+    target_link_libraries(plamatch_image_batch PRIVATE PlaMatch::plamatch)
+    add_executable(plamatch_sift_cpu benchmarks/sift_cpu.cpp)
+    target_link_libraries(plamatch_sift_cpu PRIVATE PlaMatch::plamatch)
     add_executable(plamatch_hct_profile benchmarks/hct_profile.cpp)
     target_link_libraries(plamatch_hct_profile PRIVATE PlaMatch::plamatch)
+    add_executable(plamatch_hct_concurrent benchmarks/hct_concurrent.cpp)
+    target_link_libraries(plamatch_hct_concurrent PRIVATE PlaMatch::plamatch)
     add_executable(plamatch_hct_extraction benchmarks/hct_extraction.cpp)
     target_link_libraries(plamatch_hct_extraction PRIVATE PlaMatch::plamatch)
     add_executable(plamatch_benchmark benchmarks/small_images.cpp)
@@ -113,6 +126,24 @@ if(PLAMATCH_BUILD_TESTS)
         target_compile_definitions(plamatch_tests PRIVATE PLAMATCH_TEST_PLAMATRIX=1)
     endif()
     add_test(NAME PlaMatchAlgorithms COMMAND plamatch_tests)
+    add_executable(plamatch_jpeg_tests tests/test_jpeg.cpp)
+    target_link_libraries(plamatch_jpeg_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchJpeg COMMAND plamatch_jpeg_tests)
+    add_executable(plamatch_image_batch_tests tests/test_image_batch.cpp)
+    target_link_libraries(plamatch_image_batch_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchImageBatch COMMAND plamatch_image_batch_tests)
+    add_executable(plamatch_sift_cpu_tests tests/test_sift_cpu.cpp)
+    target_link_libraries(plamatch_sift_cpu_tests PRIVATE PlaMatch::plamatch)
+    if(NOT MSVC)
+        target_compile_options(plamatch_sift_cpu_tests PRIVATE -ffp-contract=off)
+    endif()
+    add_test(NAME PlaMatchSiftCpu COMMAND plamatch_sift_cpu_tests)
+    add_executable(plamatch_sift_histogram_tests tests/test_sift_histograms.cpp)
+    target_link_libraries(plamatch_sift_histogram_tests PRIVATE PlaMatch::plamatch)
+    if(NOT MSVC)
+        target_compile_options(plamatch_sift_histogram_tests PRIVATE -ffp-contract=off)
+    endif()
+    add_test(NAME PlaMatchSiftHistograms COMMAND plamatch_sift_histogram_tests)
     add_executable(plamatch_hct_parallel_tests tests/test_hct_parallel.cpp)
     target_link_libraries(plamatch_hct_parallel_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchHctParallel COMMAND plamatch_hct_parallel_tests)
@@ -122,6 +153,12 @@ if(PLAMATCH_BUILD_TESTS)
     add_executable(plamatch_hct_scale_space_tests tests/test_hct_scale_space.cpp)
     target_link_libraries(plamatch_hct_scale_space_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchHctScaleSpace COMMAND plamatch_hct_scale_space_tests)
+    add_executable(plamatch_hct_cache_tests tests/test_hct_cache.cpp)
+    target_link_libraries(plamatch_hct_cache_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchHctCache COMMAND plamatch_hct_cache_tests)
+    add_executable(plamatch_hct_workspace_tests tests/test_hct_workspace.cpp)
+    target_link_libraries(plamatch_hct_workspace_tests PRIVATE PlaMatch::plamatch)
+    add_test(NAME PlaMatchHctWorkspace COMMAND plamatch_hct_workspace_tests)
     add_executable(plamatch_guided_tests tests/test_guided_hct.cpp)
     target_link_libraries(plamatch_guided_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchGuidedHct COMMAND plamatch_guided_tests)
@@ -165,6 +202,14 @@ if(PLAMATCH_BUILD_TESTS)
         set(PLAMATCH_TEST_PYTHON "${CMAKE_CURRENT_SOURCE_DIR}/../../.venv/bin/python3")
     endif()
     if(PLAMATCH_TEST_PYTHON)
+        if(TARGET plamatch_image_batch)
+            add_test(NAME PlaMatchImageBenchmark COMMAND "${PLAMATCH_TEST_PYTHON}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_image_benchmark.py" "$<TARGET_FILE:plamatch_image_batch>")
+        endif()
+        if(TARGET plamatch_sift_cpu AND NOT BUILD_SHARED_LIBS)
+            add_test(NAME PlaMatchSiftBenchmark COMMAND "${PLAMATCH_TEST_PYTHON}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sift_benchmark.py" "$<TARGET_FILE:plamatch_sift_cpu>")
+        endif()
         add_test(NAME PlaMatchBoundaries COMMAND "${PLAMATCH_TEST_PYTHON}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_boundaries.py")
         add_test(NAME PlaMatchCodecs COMMAND "${PLAMATCH_TEST_PYTHON}"

@@ -1,6 +1,11 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <map>
+#include <thread>
+
+#include "../compute/tensor_timing.h"
+#include "../cpu_features.h"
+#include "../parallel_rows.h"
 
 #include "internal.h"
 #if defined(PLAMATCH_HAS_PLAMATRIX)
@@ -9,6 +14,30 @@
 
 namespace plamatch
 {
+    namespace
+    {
+#if defined(PLAMATCH_X86_SIMD)
+        PLAMATCH_AVX512 bool validDescriptor512(const SiftDescriptor& values)
+        {
+            const auto zero = _mm512_setzero_ps(), limit = _mm512_set1_ps(1.00001F);
+            __mmask16 valid = 0xffff;
+            for (std::size_t i = 0; i < values.size(); i += 16)
+            {
+                const auto v = _mm512_loadu_ps(values.data() + i);
+                valid &= _mm512_cmp_ps_mask(v, zero, _CMP_GE_OQ) & _mm512_cmp_ps_mask(v, limit, _CMP_LE_OQ);
+            }
+            return valid == 0xffff;
+        }
+#endif
+        bool validDescriptor(const SiftDescriptor& values)
+        {
+#if defined(PLAMATCH_X86_SIMD)
+            if (detail::cpuFeatures().avx512) return validDescriptor512(values);
+#endif
+            return std::all_of(values.begin(), values.end(), [](float v) { return v >= 0 && v <= 1.00001F; });
+        }
+    } // namespace
+
     void SiftFeatures::validate() const
     {
         if (width == 0 || height == 0 || keypoints.size() != descriptors.size())
@@ -25,13 +54,8 @@ namespace plamatch
             {
                 throw std::invalid_argument("invalid SIFT keypoint geometry or identity");
             }
-            for (const auto value : descriptors[i])
-            {
-                if (!std::isfinite(value) || value < 0 || value > 1.00001F)
-                {
-                    throw std::invalid_argument("SIFT descriptors must be finite normalized nonnegative values");
-                }
-            }
+            if (!validDescriptor(descriptors[i]))
+                throw std::invalid_argument("SIFT descriptors must be finite normalized nonnegative values");
         }
     }
 
@@ -47,10 +71,97 @@ namespace plamatch
         }
     }
 
+    namespace
+    {
+        template<class F>
+        void processPoints(const detail::CpuExtractionJob& job, std::size_t count, std::size_t grain,
+                           const ExecutionOptions& execution, const F& apply)
+        {
+            const auto team = job.team();
+            const auto workers = std::max<std::size_t>(1, std::min<std::size_t>(
+                {team.limit, std::thread::hardware_concurrency(), count / grain}));
+            // The work per feature grows quadratically with its scale.
+            // Claim short spans so a few large regions cannot stall a team.
+            std::atomic<std::size_t> next{0};
+            detail::parallelCpuRows(team, workers, workers, [&](std::size_t, std::size_t, std::size_t)
+            {
+                for (;;)
+                {
+                    const auto first = next.fetch_add(grain, std::memory_order_relaxed);
+                    if (first >= count) break;
+                    detail::checkCancelled(execution);
+                    const auto end = std::min(first + grain, count);
+                    for (auto i = first; i < end; ++i) apply(i);
+                }
+            });
+        }
+
+        // Stable descending response order is equivalent to sorting the detectors
+        // by response, then discovery ID, and emitting each detector's angles in order.
+        std::vector<std::size_t> select(sift_detail::Pyramid& pyramid, const SiftOptions& options,
+                                        const detail::CpuExtractionJob& job, std::vector<Keypoint>& points)
+        {
+            using tensor_detail::Stage;
+            tensor_detail::StageTimer timer(Stage::Selection);
+            auto& detections = pyramid.points;
+            const auto rank = [](const auto& a, const auto& b)
+            {
+                if (a.point.response != b.point.response) return a.point.response > b.point.response;
+                return a.id < b.id;
+            };
+            const auto limit = options.maxKeypoints ? options.maxKeypoints : points.max_size();
+            auto sorted = std::min(limit, detections.size());
+            if (sorted < detections.size())
+                std::nth_element(detections.begin(), detections.begin() + sorted, detections.end(), rank);
+            std::sort(detections.begin(), detections.begin() + sorted, rank);
+
+            std::vector<std::size_t> selected;
+            points.reserve(sorted);
+            selected.reserve(sorted);
+            std::vector<sift_detail::Peaks> peaks;
+            for (std::size_t first = 0; first < detections.size() && points.size() < limit;)
+            {
+                // A flat histogram may emit no orientation. Only sort the tail
+                // if the first N detectors did not fill N output rows.
+                if (first == sorted)
+                {
+                    std::sort(detections.begin() + sorted, detections.end(), rank);
+                    sorted = detections.size();
+                }
+                const auto count = std::min<std::size_t>(4096, sorted - first);
+                timer.next(Stage::Orient);
+                peaks.resize(count);
+                processPoints(job, count, 32, options.execution, [&](std::size_t i)
+                {
+                    const auto& d = detections[first + i];
+                    peaks[i] = sift_detail::orientations(pyramid.layers[d.layer], d.point);
+                });
+                timer.next(Stage::Selection);
+                for (std::size_t i = 0; i < count && points.size() < limit; ++i)
+                {
+                    const auto& d = detections[first + i];
+                    const auto& c = d.point;
+                    const auto source = points.size();
+                    for (std::size_t j = 0; j < peaks[i].count && points.size() < limit; ++j)
+                    {
+                        points.push_back({c.x * d.factor, c.y * d.factor, c.scale * d.factor,
+                                          peaks[i].angles[j], c.response, d.id, source, 1});
+                        selected.push_back(first + i);
+                    }
+                }
+                first += count;
+            }
+            return selected;
+        }
+    } // namespace
+
     SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* valid_mask)
     {
+        using tensor_detail::Stage;
+        tensor_detail::StageTimer timer(Stage::InputCheck);
         detail::checkCancelled(options.execution);
-        image.validate();
+        if (options.execution.execution == Execution::Cpu) detail::validateGrayLayout(image);
+        else image.validate();
         sift_detail::validateExtraction(image.width, image.height, options);
         if (valid_mask)
         {
@@ -60,6 +171,7 @@ namespace plamatch
                 throw std::invalid_argument("SIFT mask dimensions differ from image");
             }
         }
+        timer.next(Stage::Count);
         if (options.execution.execution != Execution::Cpu)
         {
 #if defined(PLAMATCH_HAS_PLAMATRIX)
@@ -68,60 +180,24 @@ namespace plamatch
             throw std::runtime_error("PlaMatrix integration was not built: enable PLAMATCH_WITH_PLAMATRIX");
 #endif
         }
-        struct Feature
-        {
-            Keypoint point;
-            SiftDescriptor descriptor;
-        };
-        std::vector<Feature> features;
-        GrayImage base =
-            detail::gaussianBlur(image, std::sqrt(options.sigma * options.sigma - 0.25), options.execution);
-        std::size_t identity = 0;
-        for (int octave = 0; octave < options.maxOctaves && base.width >= 16 && base.height >= 16; ++octave)
-        {
-            detail::checkCancelled(options.execution);
-            std::vector<GrayImage> gaussian;
-            gaussian.push_back(std::move(base));
-            for (int level = 1; level < options.intervals + 3; ++level)
-            {
-                const double previous = options.sigma * std::exp2(double(level - 1) / options.intervals);
-                const double sigma = options.sigma * std::exp2(double(level) / options.intervals);
-                gaussian.push_back(detail::gaussianBlur(
-                    gaussian.back(), std::sqrt(sigma * sigma - previous * previous), options.execution));
-            }
-            for (const auto& candidate : sift_detail::detect(gaussian, options))
-            {
-                detail::checkCancelled(options.execution);
-                const double factor = std::ldexp(1.0, octave), x = candidate.x * factor, y = candidate.y * factor;
-                const auto detector = identity++;
-                if (valid_mask && detail::sampleBilinear(*valid_mask, x, y) == 0)
-                {
-                    continue;
-                }
-                const auto& level = gaussian[candidate.level];
-                for (const auto angle : sift_detail::orientations(level, candidate))
-                {
-                    features.push_back({{x, y, candidate.scale * factor, angle, candidate.response, detector, 0, 1},
-                                        sift_detail::describe(level, candidate, angle, options.rootSift)});
-                }
-            }
-            base = detail::decimate(gaussian[options.intervals], 2);
-        }
-        std::stable_sort(features.begin(),
-                         features.end(),
-                         [](const Feature& a, const Feature& b) { return a.point.response > b.point.response; });
-        if (options.maxKeypoints != 0 && features.size() > options.maxKeypoints)
-        {
-            features.resize(options.maxKeypoints);
-        }
+        const detail::CpuExtractionJob job(image.width, image.height, 1, options.execution.cancellation);
+        auto pyramid = sift_detail::buildPyramid(image, options, valid_mask, job);
         SiftFeatures result{image.width, image.height, options.rootSift, {}, {}};
-        std::map<std::size_t, std::size_t> canonical;
-        for (auto& feature : features)
+        const auto selected = select(pyramid, options, job, result.keypoints);
+        timer.next(Stage::Describe);
+        result.descriptors.resize(selected.size());
+        processPoints(job, selected.size(), 8, options.execution, [&](std::size_t i)
         {
-            feature.point.sourceId = canonical.emplace(feature.point.detectorId, result.keypoints.size()).first->second;
-            result.keypoints.push_back(feature.point);
-            result.descriptors.push_back(feature.descriptor);
-        }
+            if (result.keypoints[i].sourceId != i) return;
+            const auto& d = pyramid.points[selected[i]];
+            auto end = i + 1;
+            while (end < selected.size() && selected[end] == selected[i]) ++end;
+            sift_detail::describe(pyramid.layers[d.layer], d.point,
+                                  std::span(result.keypoints).subspan(i, end - i), options.rootSift,
+                                  std::span(result.descriptors).subspan(i, end - i));
+        });
+        timer.next(Stage::Export);
+        detail::checkCancelled(options.execution);
         result.validate();
         return result;
     }

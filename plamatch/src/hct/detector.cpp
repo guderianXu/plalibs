@@ -50,6 +50,7 @@ namespace plamatch::hct_detail
                 std::fill_n(dst, w, 0.f);
                 return;
             }
+            dst[0] = dst[w - 1] = 0.f;
             const auto* row = image.gray.data() + y * w;
             const auto* above = row - w;
             const auto* below = row + w;
@@ -294,11 +295,13 @@ namespace plamatch::hct_detail
     {
         const auto& g = octave.gaussian;
         const GaussianBand band{{g[0], g[1], g[2], g[3], g[4]}, 0, int(g[0].height)};
-        detectBand(band, sigmas, octave_index, options, result, result);
+        std::vector<float> scratch;
+        detectBand(band, sigmas, octave_index, options, result, result, scratch);
     }
 
     void detectBand(const GaussianBand& band, const std::array<float, kGaussianLevels>& sigmas,
-                    int octave_index, const HctOptions& options, std::vector<Candidate>& lower, std::vector<Candidate>& upper)
+                    int octave_index, const HctOptions& options, std::vector<Candidate>& lower, std::vector<Candidate>& upper,
+                    std::vector<float>& scratch, detail::CpuTeam team)
     {
         const auto& execution = options.execution;
         const int width = static_cast<int>(band.gaussian[0].width);
@@ -316,11 +319,19 @@ namespace plamatch::hct_detail
         // Scalar detection scans every block, so smaller stripes pay off even with std::async.
         const auto grain = vectorized ? detail::scaleSpaceGrain : std::size_t{64 * 1024};
         const auto workers = std::max<std::size_t>(1, std::min<std::size_t>(
-            {cap, std::thread::hardware_concurrency(), block_rows / 16, pixels / grain}));
-        std::vector<std::array<std::vector<Candidate>, 2>> stripes(workers);
-        detail::parallelRows(block_rows, workers, [&](std::size_t worker, std::size_t begin, std::size_t end)
+            {cap, team.limit, std::thread::hardware_concurrency(), block_rows / 16, pixels / grain}));
+        // Convolution has finished with its row rings. Each stripe overwrites
+        // all four rows per level before reading a response from this storage.
+        const auto stride = 4 * kGaussianLevels * std::size_t(width);
+        if (scratch.size() < workers * stride)
         {
-            std::vector<float> ring(4 * kGaussianLevels * std::size_t(width));
+            if (scratch.capacity() < workers * stride) scratch.clear();
+            scratch.resize(workers * stride);
+        }
+        std::vector<std::array<std::vector<Candidate>, 2>> stripes(workers);
+        detail::parallelCpuRows(team, block_rows, workers, [&](std::size_t worker, std::size_t begin, std::size_t end)
+        {
+            auto* ring = scratch.data() + worker * stride;
             ResponseRows responses{};
             for (auto i = begin; i < end; ++i)
             {
@@ -332,7 +343,7 @@ namespace plamatch::hct_detail
                     for (int j = 0; j < 4; ++j)
                     {
                         const int y = block_y - 1 + j;
-                        auto* row = ring.data() + (4 * level + (y & 3)) * std::size_t(width);
+                        auto* row = ring + (4 * level + (y & 3)) * std::size_t(width);
                         responses.rows[level][j] = row;
                         if (i == begin || j >= 2)
                             laplacianRow(band.gaussian[level], y, sigmas[level], row, vectorized);

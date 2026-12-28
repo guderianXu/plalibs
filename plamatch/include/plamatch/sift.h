@@ -33,5 +33,10 @@ namespace plamatch
 
     SiftFeatures
     extractSift(const GrayImage& image, const SiftOptions& options = {}, const GrayImage* valid_mask = nullptr);
+    /// Limit idle CPU SIFT/RootSIFT workspace bytes and return the previous limit. Zero disables reuse.
+    std::size_t setSiftWorkspaceCacheLimit(std::size_t bytes);
+    /// Release idle SIFT workspaces and return the freed payload bytes. Live extractions are unaffected.
+    std::size_t clearSiftWorkspaceCache();
+
     MatchResult matchSift(const SiftFeatures& first, const SiftFeatures& second, const MatchOptions& options = {});
 } // namespace plamatch

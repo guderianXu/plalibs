@@ -156,8 +156,9 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
         }
         const auto args = parseOptions(argv);
         const auto& options = args.match;
-        const auto first = plamatch::loadGrayImage(argv[2]);
-        const auto second = plamatch::loadGrayImage(argv[3]);
+        const auto images = plamatch::loadGrayImages(std::span<const std::filesystem::path>(argv).subspan(2, 2));
+        const auto& first = images[0];
+        const auto& second = images[1];
         std::vector<plamatch::Keypoint> a, b;
         plamatch::MatchResult result;
         std::string extraction_a, extraction_b;

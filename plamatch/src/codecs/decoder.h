@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <stdexcept>
 
@@ -8,6 +9,9 @@
 
 namespace plamatch::detail
 {
+    // Set only while loading a file. A streaming consumer may start a separate batch.
+    inline thread_local std::size_t concurrentFiles = 1;
+
     class Bytes
     {
     public:
@@ -17,6 +21,10 @@ namespace plamatch::detail
         std::size_t remaining() const
         {
             return _data.size() - _position;
+        }
+        std::span<const std::uint8_t> rest() const
+        {
+            return _data.subspan(_position);
         }
         std::uint8_t byte()
         {
@@ -65,7 +73,17 @@ namespace plamatch::detail
     std::vector<std::uint8_t> inflateZlib(std::span<const std::uint8_t> bytes, std::size_t expected);
     Image decodePng(std::span<const std::uint8_t> bytes, const DecodeOptions& options);
     Image decodeJpeg(std::span<const std::uint8_t> bytes, const DecodeOptions& options);
+    GrayImage decodeGrayJpeg(std::span<const std::uint8_t> bytes, const DecodeOptions& options,
+                             std::vector<float> reusable = {});
+    GrayImage readGrayFile(const std::filesystem::path& path, const DecodeOptions& options, GrayImage previous);
     Image decodeBmp(std::span<const std::uint8_t> bytes, const DecodeOptions& options);
+
+    inline float grayFromRgb(std::uint8_t r, std::uint8_t g, std::uint8_t b)
+    {
+        return r == g && g == b
+                   ? r / 255.0F
+                   : std::clamp(0.299F * (r / 255.0F) + 0.587F * (g / 255.0F) + 0.114F * (b / 255.0F), 0.0F, 1.0F);
+    }
 
     inline bool isTiff(std::span<const std::uint8_t> bytes)
     {

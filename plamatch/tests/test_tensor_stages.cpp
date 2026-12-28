@@ -38,8 +38,10 @@ namespace
             for (std::size_t row = 0; row < 3; ++row)
             {
                 const auto* frame = p.data() + row * td::Columns;
-                const auto expected =
-                    plamatch::sift_detail::describe(image, {frame[0], frame[1], frame[2], 1, 2}, frame[3], root);
+                const plamatch::Keypoint point{frame[0], frame[1], frame[2], frame[3]};
+                plamatch::SiftDescriptor expected{};
+                plamatch::sift_detail::describe(image, {frame[0], frame[1], frame[2], 1, 2},
+                                                {&point, 1}, root, {&expected, 1});
                 double squared = 0;
                 for (std::size_t i = 0; i < 128; ++i)
                 {

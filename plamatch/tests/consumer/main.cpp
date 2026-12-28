@@ -13,6 +13,9 @@ int main()
     const std::vector<std::uint8_t> encoded{
         'P', '5', '\n', '2', ' ', '1', '\n', '6', '5', '5', '3', '5', '\n', 1, 247, 1, 248};
     const auto gray = plamatch::decodeGrayImage(encoded);
+    if (!plamatch::loadImages({}).empty() || !plamatch::loadGrayImages({}).empty())
+        return 1;
+    plamatch::forEachGrayImage({}, [](std::size_t, const plamatch::GrayImage&) {});
     plamatch::HctIndex index(hct);
 #if defined(PLAMATCH_CONSUMER_TEST_TENSOR)
     plamatch::HctOptions hct_options;

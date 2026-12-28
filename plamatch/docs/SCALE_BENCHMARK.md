@@ -14,7 +14,7 @@ cmake --build --preset windows-plamatrix-cuda-release --parallel 8
 .\build\windows-plamatrix-cuda-release\Release\plamatch_scale_benchmark.exe --first ../../testData/rpc_stereo_pair/Images/img_01.tif --second ../../testData/rpc_stereo_pair/Images/img_02.tif --algorithm both --repeat 2 --max-keypoints 4000
 ```
 
-- `--size` 默认 1024。指定 `--algorithm hct --execution cpu` 时可测 64..8192，其余组合支持 64..4096。合成图使用固定种子，次图平移 +3/+2 像素。六档 CPU 对照见[大图测试报告](HCT_CPU_LARGE_SCALE.md)。
+- `--size` 默认 1024。指定 `--algorithm hct --execution cpu` 时可测 64..8192，其余组合支持 64..4096。合成图使用固定种子，次图平移 +3/+2 像素。六档 CPU 对照见[并发与内存报告](HCT_CPU_CONCURRENT.md)、[缓存与描述子测试报告](HCT_CPU_CACHE.md)及[大图测试](HCT_CPU_LARGE_SCALE.md)。
 - 合成图每个 Gaussian blob 只计算 8σ 范围，生成成本随像素数近似线性增长。
   它是独立的大图夹具，没有替换原小图 golden 输入。
 - 实图通过 `--first/--second` 成对指定，保持原尺寸、原像素方向，不缩放、不做几何变换。
@@ -115,3 +115,29 @@ Gaussian 探针比较 0.5/1/2/4 Mi 个展开样本的预算，覆盖三种大图
 
 采样程序另起一次 run=0，不能将其耗时纳入普通延迟表；分析器核对对应案例的尺寸、设备、特征上限与校验码。
 如果要汇总实图，采样命令也须加入交错对照相同的 `--real-pair`。
+
+## CPU HCT 并发基准
+
+配置 `-DPLAMATCH_BUILD_BENCHMARKS=ON` 后可构建 `plamatch_hct_concurrent`。这项测试只需 CPU 库。下面的例子以 8 张图为一批，用 4 个调用线程提取，并在最后一批结束后匹配 4 对相邻图像。
+
+```powershell
+& $exe --size 4096 --images 8 --workers 4 --repeat 3 --pairs
+& $exe --input $first --input $second --workers 2 --repeat 3 --pairs
+```
+
+合成图从同一固定种子场景开始，后续图逐张右移 3、下移 2 像素。多次传入 `--input` 则使用指定的原尺寸影像，真实图像无平移真值时输出 `correct=NA`。每个调用线程按固定步长取图。输入生成、解码、创建调用线程、结果校验和匹配均在批次计时之外。运行 0 是冷批次，后续记录用于计算稳定吞吐量。每批都校验有序关键点和描述子，最后一批可附加匹配校验。
+
+- `batch_ms` 是整批用时，`images_s` 为图像数除以整批秒数。`mean_call_ms` 与 `max_call_ms` 包含单次提取等待额度的时间。
+- `base_mib` 在读入全部输入、建立调用线程后采样，`peak_mib` 为进程截至该批返回时的工作集峰值，`resident_mib` 是此时驻留量。内存读数包含所有输入和当前批次的输出。最终匹配在采样之后才开始。
+- Windows 还记录进程私有提交量 `private_mib`、缺页计数增量 `faults` 和估算的其他系统负载 `background_pct`。缺页包含软缺页，不能直接换算成磁盘读取量。Linux 使用进程 RSS 和资源统计，未提供的内存计数显示 0，无法取得的负载显示 −1。
+
+将同一份基准源码分别链接到优化前后的 Release 库。以下命令按旧、新、新、旧顺序交替运行，要求输出目录尚未创建。脚本核验全部进程和并发档位的输出，原始 CSV 与 `summary.csv` 写入同一目录。
+
+```powershell
+python -B benchmarks/compare_hct_concurrent.py --before $old --after $new --output $out `
+    --sizes 512 1024 2048 4096 6144 8192 --workers 1 2 4 8 --images 8 --repeat 3 --rounds 3
+```
+
+Windows 可加 `--max-load 40 --max-wait 10`，每次启动前按 250 毫秒采样系统负载，低于或等于 40% 或等满 10 秒就启动。`launches.csv` 保存等待时间和启动前的负载，所有已启动的样本都参与统计。
+
+单图内存对照可以改用 `--images 1 --workers 1 --no-pairs`。8 张 8192×8192 的浮点灰度输入本身占 2 GiB，建议先按机器可用内存选择尺寸和并发数。

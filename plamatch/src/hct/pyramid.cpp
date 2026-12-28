@@ -4,6 +4,7 @@
 #include <limits>
 
 #include "internal.h"
+#include "../pyramid_workspace.h"
 #include "../compute/tensor_timing.h"
 #include "../parallel_rows.h"
 
@@ -50,12 +51,12 @@ namespace plamatch::hct_detail
         };
 
         void decimateRows(detail::GrayView image, std::size_t first, std::span<float> output,
-                          const ExecutionOptions& execution)
+                          const ExecutionOptions& execution, detail::CpuTeam team)
         {
             const auto width = (image.width + 1) / 2;
             const auto workers = std::max<std::size_t>(1, std::min<std::size_t>(
-                {16, std::thread::hardware_concurrency(), output.size() / detail::scaleSpaceGrain}));
-            detail::parallelRows(output.size() / width, workers, [&](std::size_t, std::size_t begin, std::size_t end)
+                {16, team.limit, std::thread::hardware_concurrency(), output.size() / detail::scaleSpaceGrain}));
+            detail::parallelCpuRows(team, output.size() / width, workers, [&](std::size_t, std::size_t begin, std::size_t end)
             {
                 for (auto y = begin; y < end; ++y)
                 {
@@ -72,7 +73,7 @@ namespace plamatch::hct_detail
         // global row indices, including the halo already written by band one.
         GaussianBand fillBand(Octave& octave, const Kernels& kernels, Image input, bool decimate,
                               const ExecutionOptions& execution, std::vector<float>& scratch, RowCounts& written,
-                              std::size_t first, std::size_t end)
+                              std::size_t first, std::size_t end, const detail::CpuExtractionJob* job)
         {
             auto& g = octave.gaussian;
             const auto w = g[1].width, h = g[1].height;
@@ -93,14 +94,15 @@ namespace plamatch::hct_detail
             {
                 const auto count = needed[l] - written[l];
                 auto output = g[l].pixels().subspan((written[l] - origin(l)) * w, count * w);
+                const auto team = job ? job->team() : detail::CpuTeam{};
                 if (l == 0 && decimate)
-                    decimateRows(input, written[l], output, execution);
+                    decimateRows(input, written[l], output, execution, team);
                 else
                 {
                     const auto start = l ? origin(l - 1) : 0;
                     const auto rows = l ? written[l - 1] - start : input.height;
                     const Image source = l ? Image(w, rows, g[l - 1].pixels().first(rows * w)) : input;
-                    detail::gaussianBlurRows(source, kernels[l], execution, scratch, output, written[l] - start);
+                    detail::gaussianBlurRows(source, kernels[l], execution, scratch, output, written[l] - start, team);
                 }
                 written[l] = needed[l];
             }
@@ -113,7 +115,7 @@ namespace plamatch::hct_detail
     } // namespace
 
     std::vector<Octave> buildPyramid(const GrayImage& image, const HctOptions& options,
-                                     std::vector<Candidate>& candidates)
+                                     std::vector<Candidate>& candidates, const detail::CpuExtractionJob* job)
     {
         using tensor_detail::Stage;
         tensor_detail::StageTimer timer(Stage::Pyramid);
@@ -134,17 +136,10 @@ namespace plamatch::hct_detail
             scaled = options.downscale == 0 ? detail::upsampleHighest(image) : detail::decimate(image, options.downscale);
         Image input(options.downscale == 1 ? image : scaled);
         const PyramidPlan plan(input.width, input.height, kernels);
-#if defined(__GLIBC__) && defined(__LP64__)
-        // On 64-bit glibc a medium-sized plane can be reused by malloc, but
-        // one large mapping incurs a release cost on every extraction.
-        // This is a measured crossover, not a required allocator setting.
-        constexpr std::size_t reuseLimit = 32 * 1024 * 1024 / sizeof(float);
-        const bool separate = plan.capacity >= reuseLimit && input.gray.size() < reuseLimit;
-        auto arena = separate ? std::shared_ptr<float[]>{} : std::make_shared_for_overwrite<float[]>(plan.capacity);
-#else
-        auto arena = std::make_shared_for_overwrite<float[]>(plan.capacity);
-#endif
-        std::vector<float> scratch;
+        if (!plan.count) return {};
+        const auto workspace = detail::acquirePyramidWorkspace(detail::PyramidKind::Hct, plan.capacity);
+        const std::shared_ptr<float[]> arena(workspace, workspace->pixels.get());
+        auto& scratch = workspace->scratch;
         std::vector<Octave> pyramid;
         pyramid.reserve(plan.count);
         std::vector<Candidate> upper;
@@ -154,32 +149,20 @@ namespace plamatch::hct_detail
             const auto [w, h, offset, split, bottom, top] = plan.octaves[index];
             auto& octave = pyramid.emplace_back();
             auto& g = octave.gaussian;
-#if defined(__GLIBC__) && defined(__LP64__)
-            if (separate)
-            {
-                // Allocate the long-lived planes together, before the two temporary bands.
-                for (int l = 1; l <= kIntervals; ++l)
-                    g[l] = GaussianLevel(w, h);
-                g.front() = GaussianLevel(w, bottom);
-                g.back() = GaussianLevel(w, top);
-            }
-            else
-#endif
-            {
-                const auto temporary = offset + kIntervals * w * h;
-                g.front() = GaussianLevel(w, bottom, arena, temporary);
-                g.back() = GaussianLevel(w, top, arena, temporary + bottom * w);
-                for (int l = 1; l <= kIntervals; ++l)
-                    g[l] = GaussianLevel(w, h, arena, offset + (l - 1) * w * h);
-            }
+            const auto temporary = offset + kIntervals * w * h;
+            g.front() = GaussianLevel(w, bottom, arena, temporary);
+            g.back() = GaussianLevel(w, top, arena, temporary + bottom * w);
+            for (int l = 1; l <= kIntervals; ++l)
+                g[l] = GaussianLevel(w, h, arena, offset + (l - 1) * w * h);
 
             RowCounts written{};
             const auto process = [&](std::size_t first, std::size_t end)
             {
                 const auto band = fillBand(octave, kernels, input, index != 0, options.execution, scratch,
-                                           written, first, end);
+                                           written, first, end, job);
                 timer.next(Stage::LaplacianDetect);
-                detectBand(band, sigmas, int(index), options, candidates, split ? upper : candidates);
+                detectBand(band, sigmas, int(index), options, candidates, split ? upper : candidates, scratch,
+                           job ? job->team() : detail::CpuTeam{});
                 timer.next(Stage::Pyramid);
             };
             if (split) process(0, split + 4);

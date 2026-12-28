@@ -3,7 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <span>
+#include <stop_token>
 #include <vector>
 
 namespace plamatch
@@ -48,4 +50,27 @@ namespace plamatch
     /// TIFF/PNM integer samples are normalized directly to float, preserving 16-bit intensity steps.
     GrayImage decodeGrayImage(std::span<const std::uint8_t> encoded, const DecodeOptions& options = {});
     GrayImage loadGrayImage(const std::filesystem::path& path, const DecodeOptions& options = {});
+
+    struct ImageBatchOptions
+    {
+        /// Maximum simultaneous files including callbacks. Zero selects up to 8 hardware threads.
+        std::size_t workers = 0;
+        DecodeOptions decode; ///< Per file. Ordered loads retain all returned images.
+        std::stop_token cancellation;
+    };
+
+    /// Preserve input order, including repeated paths. No partial vector is returned on failure.
+    std::vector<Image> loadImages(std::span<const std::filesystem::path> paths, const ImageBatchOptions& options = {});
+    std::vector<GrayImage> loadGrayImages(std::span<const std::filesystem::path> paths,
+                                          const ImageBatchOptions& options = {});
+
+    /// A worker passes each decoded image to consume(inputIndex, image) before taking another file.
+    /// Calls may overlap and arrive out of order. Use workers=1 for a serial consumer.
+    /// Move the image into owned storage to keep it after the callback returns. Otherwise the
+    /// worker may reuse its pixel buffer for a subsequent file.
+    /// Cancellation is checked between files and before callbacks. All workers finish before return
+    /// or exception propagation. Completed callbacks are not rolled back.
+    void forEachGrayImage(std::span<const std::filesystem::path> paths,
+                          const std::function<void(std::size_t, GrayImage&&)>& consume,
+                          const ImageBatchOptions& options = {});
 } // namespace plamatch

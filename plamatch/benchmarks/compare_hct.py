@@ -63,6 +63,12 @@ def compare(args, size):
         for metric in ("total_ms", "gaussian_ms", "log_ms", "detect_ms", "selection_ms",
                        "orient_ms", "mldb_ms", "export_ms"):
             result[f"{version}_{metric}"] = median(float(r[metric]) for r in samples)
+        if "input_check_ms" in samples[0]:
+            # Older profilers did not time grayscale validation separately.
+            checks = [float(r["input_check_ms"]) for r in samples]
+            if any(not isfinite(t) or t < 0 for t in checks):
+                raise ValueError(f"{version}: invalid input_check_ms")
+            result[f"{version}_input_check_ms"] = median(checks)
         # Sum within each run for older profilers that materialized the response volume.
         result[f"{version}_laplacian_detect_ms"] = median(
             float(r["laplacian_detect_ms"]) if "laplacian_detect_ms" in r

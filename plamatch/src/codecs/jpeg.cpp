@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <string>
+#include <thread>
 
 #include "jpeg.h"
 
@@ -61,11 +62,11 @@ namespace plamatch::detail::jpeg
             {
                 table.values.push_back(bytes.byte());
             }
-            table.ready = true;
+            table.prepare();
         }
     }
 
-    void Decoder::frame(std::span<const std::uint8_t> payload, bool progressive)
+    void Decoder::frame(std::span<const std::uint8_t> payload, bool progressive, std::size_t pixelBytes)
     {
         if (_frameReady)
         {
@@ -79,6 +80,10 @@ namespace plamatch::detail::jpeg
         _height = bytes.be16();
         _width = bytes.be16();
         checkImageSize(_width, _height, _options);
+        // A sequential scan budgets the output alongside its sample planes.
+        // Progressive scans need that space for coefficients during parsing.
+        if (progressive || _gray.capacity() != _width * _height)
+            std::vector<float>().swap(_gray);
         const unsigned count = bytes.byte();
         if (count != 1 && count != 3)
         {
@@ -115,7 +120,7 @@ namespace plamatch::detail::jpeg
         }
         _mcuCols = (_width + 8 * _maxH - 1) / (8 * _maxH);
         _mcuRows = (_height + 8 * _maxV - 1) / (8 * _maxV);
-        _storageBytes = checkedProduct(checkedProduct(_width, _height), 3);
+        std::size_t planes = 0;
         for (auto& component : _components)
         {
             if (_maxH % component.h || _maxV % component.v)
@@ -126,20 +131,33 @@ namespace plamatch::detail::jpeg
             component.rows = _mcuRows * component.v;
             component.actualCols = (_width * component.h + 8 * _maxH - 1) / (8 * _maxH);
             component.actualRows = (_height * component.v + 8 * _maxV - 1) / (8 * _maxV);
-            const auto blocks = checkedProduct(component.cols, component.rows);
-            const auto storage = checkedProduct(blocks, 64 * (sizeof(int) + 1));
-            if (storage > _options.maxWorkingBytes || _storageBytes > _options.maxWorkingBytes - storage)
-            {
-                throw std::runtime_error("JPEG coefficient buffers exceed maxWorkingBytes");
-            }
-            _storageBytes += storage;
-            component.coefficients.resize(blocks);
+            const auto storage = checkedProduct(checkedProduct(component.cols, component.rows), 64);
+            if (storage > _options.maxWorkingBytes - planes)
+                throw std::runtime_error("JPEG sample buffers exceed maxWorkingBytes");
+            planes += storage;
+        }
+        // Sequential scans reconstruct blocks immediately. Progressive coefficient
+        // planes are released before allocating the final RGB8 or float raster.
+        const auto available = _options.maxWorkingBytes - planes;
+        if (checkedProduct(checkedProduct(_width, _height), pixelBytes) > available ||
+            (progressive && planes > available / sizeof(int)))
+            throw std::runtime_error("JPEG output or coefficient buffers exceed maxWorkingBytes");
+        // Wait for the first scan header to determine whether a sequential
+        // image can use a few MCU rows instead of full-size sample planes.
+        if (progressive)
+            for (auto& component : _components) component.coefficients.resize(component.cols * component.rows);
+        if (_width * _height >= parallelPixels)
+        {
+            // Large batches already parallelize across files. Leave spare cores
+            // for concurrent feature extraction and avoid nested thread bursts.
+            const auto share = std::thread::hardware_concurrency() / concurrentFiles;
+            _workers = std::clamp<std::size_t>(share / 4, 1, 4);
         }
         _frameReady = true;
         _progressive = progressive;
     }
 
-    Image Decoder::decode()
+    void Decoder::parse(std::size_t pixelBytes)
     {
         if (_stream.be16() != 0xFFD8)
         {
@@ -169,7 +187,22 @@ namespace plamatch::detail::jpeg
                         throw std::runtime_error("JPEG component has no DC scan");
                     }
                 }
-                return render();
+                if (_adobeTransform > 1)
+                {
+                    throw std::runtime_error("unsupported JPEG Adobe colour transform");
+                }
+                if (_progressive)
+                {
+                    for (auto& component : _components)
+                    {
+                        component.samples.resize(component.coefficients.size() * 64);
+                        for (std::size_t y = 0; y < component.rows; ++y)
+                            for (std::size_t x = 0; x < component.cols; ++x)
+                                component.reconstruct(x, y, component.coefficients[y * component.cols + x]);
+                        std::vector<Block>().swap(component.coefficients);
+                    }
+                }
+                return;
             }
             if (marker == 0 || marker == 216 || (marker >= 208 && marker <= 215) || marker == 1)
             {
@@ -186,7 +219,7 @@ namespace plamatch::detail::jpeg
             case 192:
             case 193:
             case 194:
-                frame(payload, marker == 194);
+                frame(payload, marker == 194, pixelBytes);
                 break;
             case 196:
                 huffman(payload);
@@ -221,11 +254,3 @@ namespace plamatch::detail::jpeg
         throw std::runtime_error("JPEG EOI missing");
     }
 } // namespace plamatch::detail::jpeg
-
-namespace plamatch::detail
-{
-    Image decodeJpeg(std::span<const std::uint8_t> bytes, const DecodeOptions& options)
-    {
-        return jpeg::Decoder(bytes, options).decode();
-    }
-} // namespace plamatch::detail

@@ -60,7 +60,7 @@ namespace plamatch::hct_detail
     };
 
     std::vector<Octave> buildPyramid(const GrayImage& image, const HctOptions& options,
-                                     std::vector<Candidate>& candidates);
+                                     std::vector<Candidate>& candidates, const detail::CpuExtractionJob* job = nullptr);
 
     struct GaussianBand
     {
@@ -70,7 +70,8 @@ namespace plamatch::hct_detail
     };
 
     void detectBand(const GaussianBand& band, const std::array<float, kGaussianLevels>& sigmas,
-                    int index, const HctOptions& options, std::vector<Candidate>& lower, std::vector<Candidate>& upper);
+                    int index, const HctOptions& options, std::vector<Candidate>& lower, std::vector<Candidate>& upper,
+                    std::vector<float>& scratch, detail::CpuTeam team = {});
 
     void detect_candidates(const Octave& octave, const std::array<float, kGaussianLevels>& sigmas,
                            int index, const HctOptions& options, std::vector<Candidate>& result);
@@ -83,11 +84,14 @@ namespace plamatch::hct_detail
         const float* end() const { return begin() + count; }
     };
 
+    unsigned gradientBin(float gx, float gy);
     OrientationPeaks orientation_peaks(const Image& image, float x, float y, float scale);
     std::vector<Row> assignOrientations(std::span<const Octave> pyramid, std::span<const Candidate> candidates,
-                                        float source_scale, const ExecutionOptions& execution);
+                                        float source_scale, const ExecutionOptions& execution,
+                                        detail::CpuTeam team = {});
     // The stable spatial and polarity passes keep each detector's variants together.
     void describeRows(std::span<const Octave> pyramid, std::span<const Candidate> candidates,
-                      std::span<const Row> rows, HctFeatures& result, const ExecutionOptions& execution);
+                      std::span<const Row> rows, HctFeatures& result, const ExecutionOptions& execution,
+                      detail::CpuTeam team = {});
     Descriptor make_mldb_descriptor(const Image& image, float x, float y, float scale, float orientation);
 } // namespace plamatch::hct_detail

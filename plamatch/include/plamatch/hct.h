@@ -31,6 +31,13 @@ namespace plamatch
 
     HctFeatures
     extractHct(const GrayImage& image, const HctOptions& options = {}, const GrayImage* valid_mask = nullptr);
+
+    /// Set the process-wide byte limit for idle CPU pyramid workspaces. Zero disables reuse.
+    /// Returns the previous limit. In-flight extractions keep their storage.
+    std::size_t setHctWorkspaceCacheLimit(std::size_t bytes);
+    /// Drop idle CPU pyramid workspaces and return their total allocated payload in bytes.
+    std::size_t clearHctWorkspaceCache();
+
     BinaryDescriptor computeMldb(const GrayImage& image, float x, float y, float scale, float orientation);
     std::uint32_t hammingDistance(const BinaryDescriptor& first, const BinaryDescriptor& second);
 
