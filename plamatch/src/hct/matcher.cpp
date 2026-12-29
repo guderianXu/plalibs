@@ -7,6 +7,7 @@
 #include "guided_internal.h"
 #if defined(PLAMATCH_HAS_PLAMATRIX)
 #include "../compute/tensor_features.h"
+#include "../compute/tensor_transfer.h"
 #endif
 
 namespace plamatch
@@ -20,6 +21,7 @@ namespace plamatch
         std::uint32_t seed = 0;
 #if defined(PLAMATCH_HAS_PLAMATRIX)
         mutable tensor_detail::HctDeviceCache cache;
+        mutable hct_detail::GuidedCache guided;
 #endif
     };
 
@@ -51,8 +53,69 @@ namespace plamatch
         if (!_impl)
             throw std::logic_error("moved-from HctIndex");
 #if defined(PLAMATCH_HAS_PLAMATRIX)
-        std::lock_guard lock(_impl->cache.mutex);
+        std::scoped_lock lock(_impl->cache.mutex, _impl->guided.mutex);
         _impl->cache.input.reset();
+        _impl->guided.input.reset();
+#endif
+    }
+
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+    void hct_detail::GuidedAccess::preloadSeeds(const GuidedHctIndex& image, const plamatrix::Tensor& descriptors,
+                                                 const ExecutionOptions& execution)
+    {
+        namespace pm = plamatrix;
+        using tensor_detail::transfer;
+        // Only called during extraction, before the index becomes visible.
+        auto& index = *image.seeds._impl;
+        const auto& points = index.features.keypoints;
+        const auto n = static_cast<pm::Index>(points.size());
+        const auto device = descriptors.device();
+        const auto host = pm::TensorOptions().device(pm::kCPU);
+        std::vector<std::array<float, 2>> xy(n);
+        std::vector<pm::Index> meta(3 * n);
+        for (pm::Index i = 0; i < n; ++i)
+        {
+            const auto& p = points[i];
+            xy[i] = {float(p.x), float(p.y)};
+            meta[i] = static_cast<pm::Index>(p.detectorId);
+            meta[n + i] = static_cast<pm::Index>(p.sourceId);
+            meta[2 * n + i] = i;
+        }
+        auto ready = std::make_shared<tensor_detail::HctDeviceInput>();
+        ready->xy = transfer(pm::from_blob(xy.data(), {n, 2}, host.dtype(pm::kFloat32)), device);
+        const auto ids = transfer(pm::from_blob(meta.data(), {3, n}, host.dtype(pm::kInt64)), device);
+        ready->detector = ids.select(0, 0);
+        ready->source = ids.select(0, 1);
+        // MLDB extraction partitions polarities and selection preserves the order.
+        const auto split = static_cast<pm::Index>(index.rows[0].size());
+        for (int group = 0; group < 2; ++group)
+        {
+            const auto begin = group ? split : 0, count = group ? n - split : split;
+            ready->rows[group] = ids.select(0, 2).narrow(0, begin, count);
+            if (count >= 2) ready->descriptors[group] = descriptors.narrow(0, begin, count);
+        }
+        detail::checkCancelled(execution);
+        index.cache.input = std::move(ready);
+        ++index.cache.uploads;
+    }
+
+    hct_detail::GuidedCache& hct_detail::GuidedAccess::cache(const GuidedHctIndex& image)
+    {
+        if (!image.seeds._impl) throw std::logic_error("moved-from GuidedHctIndex");
+        return image.seeds._impl->guided;
+    }
+#endif
+
+    void GuidedHctIndex::clearDeviceCache() const { seeds.clearDeviceCache(); }
+
+    std::size_t GuidedHctIndex::detailDeviceBuildCount() const
+    {
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+        auto& cache = hct_detail::GuidedAccess::cache(*this);
+        std::lock_guard lock(cache.mutex);
+        return cache.builds;
+#else
+        return 0;
 #endif
     }
 
@@ -79,6 +142,9 @@ namespace plamatch
     GuidedHctIndex GuidedHctBuilder::extract(const GrayImage& image, const GuidedHctOptions& options)
     {
         auto result = hct_detail::extractLevels(image, options);
+        // Tensor seed matching uses exact Hamming top-2. Do not construct two
+        // unused CPU forests or advance the CPU batch's random stream.
+        if (options.execution != Execution::Cpu) return result;
         auto& index = *result.seeds._impl;
         auto random = state_->random;
         const ExecutionOptions execution{Execution::Cpu, options.cancellation};

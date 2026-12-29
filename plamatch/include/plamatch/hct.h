@@ -7,6 +7,7 @@
 
 namespace plamatch
 {
+    namespace hct_detail { struct GuidedAccess; }
     using BinaryDescriptor = std::array<std::uint8_t, 64>;
 
     struct HctFeatures
@@ -61,6 +62,7 @@ namespace plamatch
         struct Impl;
         std::unique_ptr<Impl> _impl;
         friend class GuidedHctBuilder;
+        friend struct hct_detail::GuidedAccess;
         friend MatchResult matchHct(const HctIndex&, const HctIndex&, const MatchOptions&);
     };
 

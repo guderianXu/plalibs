@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <plamatch/hct.h>
+#include <plamatch/guided_hct.h>
 #include <plamatch/geometry.h>
 #include <plamatch/sift.h>
 
@@ -22,11 +23,10 @@ namespace
         bool details = false;
     };
 
-    Options parseOptions(const std::vector<std::filesystem::path>& args)
+    Options parseOptions(const std::vector<std::filesystem::path>& args, std::size_t i = 5)
     {
         Options result;
         bool thresholdSet = false;
-        std::size_t i = 5;
         const auto take = [&]()
         {
             if (i >= args.size())
@@ -103,6 +103,95 @@ namespace
             throw std::invalid_argument("--sift-checks requires CPU execution");
         return result;
     }
+
+    using Edge = std::array<std::size_t, 2>;
+
+    void header(std::ostream& output, const Options& args, bool batch)
+    {
+        if (batch) output << "first_image,second_image,";
+        output << "first_id,second_id,x1,y1,x2,y2,distance";
+        if (args.details)
+            output << ",first_detector,second_detector,first_source,second_source,first_descriptor,second_descriptor,ratio";
+        output << '\n' << std::setprecision(12);
+    }
+
+    void writeMatches(std::ostream& output, const Options& args, const std::vector<plamatch::Keypoint>& a,
+                      const std::vector<plamatch::Keypoint>& b, plamatch::MatchResult& result, const Edge* edge = nullptr)
+    {
+        if (args.verify)
+        {
+            auto verified = plamatch::verifyGeometry(a, b, result.matches, args.geometry);
+            std::cout << "verified=" << verified.success << " candidates=" << verified.candidateCount
+                      << " iterations=" << verified.iterations << '\n';
+            result.matches = std::move(verified.inliers);
+        }
+        for (const auto& match : result.matches)
+        {
+            if (edge) output << (*edge)[0] << ',' << (*edge)[1] << ',';
+            output << match.first << ',' << match.second << ',' << a[match.first].x << ',' << a[match.first].y << ','
+                   << b[match.second].x << ',' << b[match.second].y << ',' << match.distance;
+            if (args.details)
+                output << ',' << a[match.first].detectorId << ',' << b[match.second].detectorId
+                       << ',' << a[match.first].sourceId << ',' << b[match.second].sourceId
+                       << ',' << match.firstDescriptor << ',' << match.secondDescriptor << ',' << match.ratio;
+            output << '\n';
+        }
+        if (!output) throw std::runtime_error("cannot write match CSV");
+    }
+
+    int guidedBatch(const std::vector<std::filesystem::path>& argv)
+    {
+        std::size_t end = 3;
+        while (end < argv.size() && !argv[end].native().starts_with(std::filesystem::path("--").native())) ++end;
+        if (end < 5) throw std::invalid_argument("guided-batch requires an output CSV and at least two images");
+        const auto args = parseOptions(argv, end);
+        plamatch::GuidedHctBuilder builder;
+        plamatch::GuidedHctOptions options;
+        options.execution = args.match.execution.execution;
+        std::vector<plamatch::GuidedHctIndex> images;
+        images.reserve(end - 3);
+        for (std::size_t i = 3; i < end; ++i)
+            images.emplace_back(builder.extract(plamatch::loadGrayImage(argv[i]), options));
+        std::ofstream output(argv[2]);
+        if (!output) throw std::runtime_error("cannot open match CSV");
+        header(output, args, true);
+        std::vector<Edge> edges;
+        std::size_t count = 0, total = 0;
+        std::string seedExecution, guidedExecution;
+        const auto flush = [&]
+        {
+            auto results = plamatch::matchGuidedHctBatch(images, edges, args.match);
+            for (std::size_t i = 0; i < edges.size(); ++i)
+            {
+                const auto [a, b] = edges[i];
+                auto& pair = results[i];
+                if (seedExecution.empty()) seedExecution = pair.seeds.execution;
+                if (guidedExecution.empty() && pair.seeds.matches.size() >= 10 &&
+                    !images[a].detail.keypoints.empty() && !images[b].detail.keypoints.empty())
+                    guidedExecution = pair.expanded.execution;
+                writeMatches(output, args, images[a].detail.keypoints, images[b].detail.keypoints, pair.expanded,
+                             &edges[i]);
+                total += pair.expanded.matches.size();
+                ++count;
+                if (b + 1 == images.size()) images[a].clearDeviceCache();
+            }
+            edges.clear();
+        };
+        for (std::size_t a = 0; a < images.size(); ++a)
+            for (std::size_t b = a + 1; b < images.size(); ++b)
+            {
+                edges.push_back({a, b});
+                if (edges.size() == 16) flush();
+            }
+        if (!edges.empty()) flush();
+        output.close();
+        if (!output) throw std::runtime_error("cannot finish match CSV");
+        std::cout << "images=" << images.size() << " pairs=" << count << " matches=" << total
+                  << " extraction=" << images.front().detail.execution << '\n'
+                  << "seed_match=" << seedExecution << " guided="
+                  << (guidedExecution.empty() ? "skipped" : guidedExecution) << '\n';
+        return 0;
+    }
 }
 
 int run(int argc, const std::vector<std::filesystem::path>& argv)
@@ -113,7 +202,8 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
         {
             std::cout << "plamatch_cli decode INPUT OUTPUT.ppm\n"
                          "plamatch_cli gray INPUT OUTPUT.csv\n"
-                         "plamatch_cli hct|sift IMAGE_A IMAGE_B OUTPUT.csv [--execution cpu|auto|gpu] [--details]\n"
+                         "plamatch_cli guided-batch OUTPUT.csv IMAGE_A IMAGE_B [IMAGE_C ...] [--execution cpu|auto|gpu] [--details]\n"
+                         "plamatch_cli hct|guided-hct|sift IMAGE_A IMAGE_B OUTPUT.csv [--execution cpu|auto|gpu] [--details]\n"
                          "    [--hct-contrast VALUE] [--sift-checks N] [--verify h|f|e] [--threshold PIXELS]\n"
                          "    HCT: minimum refined LoG response (default 0).\n"
                          "    CPU SIFT: 0 = exact (default), N >= 2 = approximate candidate budget per query.\n"
@@ -150,7 +240,8 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
             }
             return 0;
         }
-        if (argc < 5 || (argv[1] != "hct" && argv[1] != "sift"))
+        if (argc >= 2 && argv[1] == "guided-batch") return guidedBatch(argv);
+        if (argc < 5 || (argv[1] != "hct" && argv[1] != "guided-hct" && argv[1] != "sift"))
         {
             throw std::invalid_argument("use --help for usage");
         }
@@ -162,7 +253,22 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
         std::vector<plamatch::Keypoint> a, b;
         plamatch::MatchResult result;
         std::string extraction_a, extraction_b;
-        if (argv[1] == "hct")
+        if (argv[1] == "guided-hct")
+        {
+            plamatch::GuidedHctOptions extraction;
+            extraction.execution = options.execution.execution;
+            plamatch::GuidedHctBuilder builder;
+            auto x = builder.extract(first, extraction);
+            auto y = builder.extract(second, extraction);
+            auto guided = plamatch::matchGuidedHct(x, y, options);
+            std::cout << "seeds=" << guided.seeds.matches.size() << " seed_match=" << guided.seeds.execution << '\n';
+            extraction_a = x.detail.execution;
+            extraction_b = y.detail.execution;
+            result = std::move(guided.expanded);
+            a = std::move(x.detail.keypoints);
+            b = std::move(y.detail.keypoints);
+        }
+        else if (argv[1] == "hct")
         {
             plamatch::HctOptions extraction;
             extraction.contrastThreshold = args.hctContrast;
@@ -185,32 +291,9 @@ int run(int argc, const std::vector<std::filesystem::path>& argv)
             a = x.keypoints;
             b = y.keypoints;
         }
-        if (args.verify)
-        {
-            auto verified = plamatch::verifyGeometry(a, b, result.matches, args.geometry);
-            std::cout << "verified=" << verified.success << " candidates=" << verified.candidateCount
-                      << " iterations=" << verified.iterations << '\n';
-            result.matches = std::move(verified.inliers);
-        }
         std::ofstream output(argv[4]);
-        output << "first_id,second_id,x1,y1,x2,y2,distance";
-        if (args.details)
-            output << ",first_detector,second_detector,first_source,second_source,first_descriptor,second_descriptor,ratio";
-        output << '\n' << std::setprecision(12);
-        for (const auto& match : result.matches)
-        {
-            output << match.first << ',' << match.second << ',' << a[match.first].x << ',' << a[match.first].y << ','
-                   << b[match.second].x << ',' << b[match.second].y << ',' << match.distance;
-            if (args.details)
-                output << ',' << a[match.first].detectorId << ',' << b[match.second].detectorId
-                       << ',' << a[match.first].sourceId << ',' << b[match.second].sourceId
-                       << ',' << match.firstDescriptor << ',' << match.secondDescriptor << ',' << match.ratio;
-            output << '\n';
-        }
-        if (!output)
-        {
-            throw std::runtime_error("cannot write match CSV");
-        }
+        header(output, args, false);
+        writeMatches(output, args, a, b, result);
         std::cout << "features=" << a.size() << ',' << b.size() << " matches=" << result.matches.size()
                   << " execution=" << result.execution << '\n'
                   << "extract_a=" << extraction_a << '\n'

@@ -288,7 +288,8 @@ namespace plamatch::hct_detail
         }
 
     } // namespace
-    std::vector<std::size_t> nearestSeedCells(std::span<const std::size_t> counts, std::size_t columns)
+    std::vector<std::size_t> nearestSeedCells(std::span<const std::size_t> counts, std::size_t columns,
+                                              std::span<const unsigned char> mask)
     {
         std::vector<Vec2> locations;
         std::vector<std::size_t> occupied, nearest(counts.size(), counts.size());
@@ -302,6 +303,7 @@ namespace plamatch::hct_detail
         const SpatialNeighborIndex tree(locations);
         for (std::size_t i = 0; i < counts.size(); ++i)
         {
+            if (!mask.empty() && !mask[i]) continue;
             if (counts[i])
                 nearest[i] = i;
             else

@@ -50,7 +50,9 @@ namespace plamatch
     HctFeatures extractHctTensor(const plamatrix::Tensor& image, const HctOptions& options,
                                  const plamatrix::Tensor* mask)
     {
-        return extract(image, options, mask, hct_detail::validateExtraction, tensor_detail::extractHctResident);
+        return extract(image, options, mask, hct_detail::validateExtraction,
+                       [](const auto& pixels, const auto& settings, const auto& valid)
+                       { return tensor_detail::extractHctResident(pixels, settings, valid); });
     }
 
     SiftFeatures extractSiftTensor(const plamatrix::Tensor& image, const SiftOptions& options,

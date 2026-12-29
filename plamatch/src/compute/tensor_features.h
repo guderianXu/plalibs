@@ -92,8 +92,11 @@ namespace plamatch::tensor_detail
                              float source_scale,
                              bool oriented,
                              const ExecutionOptions& execution);
-    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask);
-    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask);
+    // A positive extra scale quota enables Guided HCT's joint selection at both stages.
+    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask,
+                           std::size_t scaleQuota = 0, pm::Tensor* retained = nullptr);
+    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask,
+                                   std::size_t scaleQuota = 0, pm::Tensor* retained = nullptr);
     SiftFeatures extractSift(const GrayImage& image, const SiftOptions& options, const GrayImage* mask);
     SiftFeatures extractSiftResident(const pm::Tensor& image, const SiftOptions& options, const pm::Tensor& mask);
     struct HctDeviceInput

@@ -69,7 +69,7 @@ if(PLAMATCH_WITH_PLAMATRIX)
         src/compute/tensor_backend.cpp src/compute/tensor_image.cpp src/compute/tensor_extrema.cpp src/compute/tensor_matching.cpp
         src/compute/tensor_order.cpp src/compute/tensor_refine.cpp src/compute/tensor_orientation.cpp
         src/compute/tensor_export.cpp src/hct/tensor_selector.cpp
-        src/compute/tensor_match_io.cpp src/hct/tensor_local_filter.cpp
+        src/compute/tensor_match_io.cpp src/hct/tensor_local_filter.cpp src/hct/tensor_guided.cpp
         src/hct/tensor_descriptor.cpp src/sift/tensor_descriptor.cpp
         src/sift/tensor_pyramid.cpp src/hct/tensor_pyramid.cpp
         src/sift/plamatrix_matching.cpp src/hct/plamatrix_matching.cpp)
@@ -118,7 +118,7 @@ if(PLAMATCH_BUILD_TESTS)
     if(TARGET plamatch_tensor_diagnostics AND "PLAMATRIX_WITH_CUDA=1" IN_LIST plamatch_backend_definitions)
         add_test(NAME PlaMatchCudaRepeatability COMMAND plamatch_tensor_diagnostics
             --mode stability --iterations 3 --size 96 --require-cuda
-            --output-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/tmp/cuda-performance/ctest")
+            --output-dir "${CMAKE_CURRENT_BINARY_DIR}/tmp/cuda-performance/ctest")
     endif()
     add_executable(plamatch_tests tests/test_algorithms.cpp)
     target_link_libraries(plamatch_tests PRIVATE PlaMatch::plamatch)
@@ -162,6 +162,15 @@ if(PLAMATCH_BUILD_TESTS)
     add_executable(plamatch_guided_tests tests/test_guided_hct.cpp)
     target_link_libraries(plamatch_guided_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchGuidedHct COMMAND plamatch_guided_tests)
+    if(PLAMATCH_WITH_PLAMATRIX)
+        if(PLAMATCH_TEST_REQUIRE_GPU)
+            add_test(NAME PlaMatchGuidedHctTensor COMMAND plamatch_guided_tests --require-gpu)
+        else()
+            add_test(NAME PlaMatchGuidedHctTensor COMMAND plamatch_guided_tests --auto)
+        endif()
+    else()
+        add_test(NAME PlaMatchGuidedHctUnavailable COMMAND plamatch_guided_tests --no-tensor)
+    endif()
     add_executable(plamatch_geometry_tests tests/test_geometry.cpp)
     target_link_libraries(plamatch_geometry_tests PRIVATE PlaMatch::plamatch)
     add_test(NAME PlaMatchGeometry COMMAND plamatch_geometry_tests)
@@ -214,10 +223,10 @@ if(PLAMATCH_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_boundaries.py")
         add_test(NAME PlaMatchCodecs COMMAND "${PLAMATCH_TEST_PYTHON}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_codecs.py" --cli "$<TARGET_FILE:plamatch_cli>"
-            --work-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/tmp/hct-sift/codec-tests")
+            --work-dir "${CMAKE_CURRENT_BINARY_DIR}/tmp/hct-sift/codec-tests")
         add_test(NAME PlaMatchCommonFormats COMMAND "${PLAMATCH_TEST_PYTHON}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_common_formats.py" --cli "$<TARGET_FILE:plamatch_cli>"
-            --work-dir "${CMAKE_CURRENT_SOURCE_DIR}/build/tmp/common-formats/codec-tests")
+            --work-dir "${CMAKE_CURRENT_BINARY_DIR}/tmp/common-formats/codec-tests")
     else()
         message(STATUS "Codec tests require PLAMATCH_TEST_PYTHON with Pillow, NumPy and tifffile; not registered")
     endif()

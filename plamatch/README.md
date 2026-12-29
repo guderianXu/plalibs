@@ -9,7 +9,7 @@ C++20 影像匹配库，当前实现独立的 **HCT** 和 **SIFT / RootSIFT**，
 | 模块 | 已实现范围 |
 |---|---|
 | HCT | LoG、方向分配、498-bit MLDB、空间配额、8-tree/4-branch 索引、双向 ratio、目标唯一性、方向归并、局部一致性 |
-| 引导 HCT | CPU 双层特征、种子匹配、空间预测、局部双向汉明检索、按方向行去重和局部一致性 |
+| 引导 HCT | CPU / CUDA 双层特征、种子匹配、空间预测、局部双向汉明检索、按方向行去重和局部一致性 |
 | SIFT | Gaussian/DoG、多尺度极值、亚像素定位、对比度/边缘过滤、36-bin 方向、128 维描述子、RootSIFT、双向互检 |
 | 几何验证 | 可选 CPU RANSAC、局部优化、H/F/E 模型、内点及原始匹配下标 |
 | PNG | 自有 DEFLATE/Huffman、五种行过滤、Adam7；灰度/调色板/RGB/Alpha，合法的 1/2/4/8/16-bit 组合 |
@@ -80,13 +80,17 @@ ctest --preset windows-plamatrix-cuda-release
 
 ### 引导 HCT
 
-在 C++ 中包含 `<plamatch/guided_hct.h>`。同一场景按照片顺序复用一个 `GuidedHctBuilder`。提取完成后可并发读取索引，匹配不同像对。
+在 C++ 中包含 `<plamatch/guided_hct.h>`。同一场景按照片顺序复用一个 `GuidedHctBuilder`。提取完成后可并发读取索引，匹配不同像对。提取和匹配分别选择设备，默认都使用 CPU。以下示例显式要求 CUDA。
 
 ```cpp
 plamatch::GuidedHctBuilder builder;
-auto first = builder.extract(firstGray);
-auto second = builder.extract(secondGray);
-auto pair = plamatch::matchGuidedHct(first, second);
+plamatch::GuidedHctOptions extraction;
+extraction.execution = plamatch::Execution::PlaMatrixGpu;
+plamatch::MatchOptions matching;
+matching.execution.execution = extraction.execution;
+auto first = builder.extract(firstGray, extraction);
+auto second = builder.extract(secondGray, extraction);
+auto pair = plamatch::matchGuidedHct(first, second, matching);
 for (const auto& m : pair.expanded.matches) {
     const auto& a = first.detail.keypoints[m.first];
     const auto& b = second.detail.keypoints[m.second];
@@ -94,7 +98,29 @@ for (const auto& m : pair.expanded.matches) {
 }
 ```
 
-`pair.seeds` 来自普通 `matchHct` 种子匹配，行号属于 `seeds.features()`。种子内点不足 10 个时，扩展结果为空。扩展时每个极性分组的局部搜索至少需要 256 个候选。对特征很少的照片可选用普通 HCT。`pair.expanded` 的行号只对应 `detail`，相同像素的不同方向允许有独立行。该接口使用 CPU，PlaSFM 的 `plasfm_photos --matcher guided-hct` 默认使用它。
+`pair.seeds` 来自普通 `matchHct` 种子匹配，行号属于 `seeds.features()`。种子匹配不足 10 对时，扩展结果为空。扩展时每个极性分组的局部搜索至少需要 256 个候选。对特征很少的照片可选用普通 HCT。`pair.expanded` 的行号只对应 `detail`，相同像素的不同方向允许有独立行。
+
+```powershell
+plamatch_cli guided-hct a.jpg b.jpg matches.csv --execution gpu --details
+plamatch_cli guided-batch all.csv a.jpg b.jpg c.jpg d.jpg --execution gpu --details
+```
+
+CUDA 版需要启用 `PLAMATCH_WITH_PLAMATRIX`，并使用带有 `hct_guided.h` 的 CUDA 版 PlaMatrix。显式要求 GPU 时，设备不可用会报错。`--execution auto` 使用 PlaMatrix 默认设备，当前引导算子支持 CPU 和 CUDA。命令行分别报告提取、种子检索和引导扩展设备。参见[构建、执行范围和实测结果](docs/GUIDED_HCT_GPU.md)。
+
+### 引导 HCT 批量匹配
+
+`guided-batch` 按输入顺序提取一次，分块处理全部无序像对。输出在普通匹配列之前增加 `first_image,second_image`，图像序号从 0 开始。无匹配的像对不写数据行。C++ 可只传入需要匹配的像对。
+
+```cpp
+std::vector<plamatch::GuidedHctIndex> levels;
+for (const auto& path : paths)
+    levels.emplace_back(builder.extract(plamatch::loadGrayImage(path), extraction));
+const std::array<std::size_t, 2> edges[]{{0, 1}, {0, 2}, {1, 2}};
+auto results = plamatch::matchGuidedHctBatch(levels, edges, matching);
+for (const auto& level : levels) level.clearDeviceCache();
+```
+
+上例复用上文的 `builder`、`extraction` 和 `matching`，需要至少三张输入。返回顺序与像对顺序一致，支持重复、反向和自匹配。第四个参数 `maxInFlight` 默认为 6，取值为 1 到 16，设为 1 可关闭重叠调度。CUDA 提取默认同时预装种子、细节描述子及网格索引。`preloadDeviceDetail = false` 将两层缓存准备分别延后至首次种子匹配和首次实际扩展。大场景可分批传入像对，处理完一张影像的所有像对后调用 `clearDeviceCache()` 释放它的种子和细节缓存。详见[预装、空间预测与批量测试](docs/GUIDED_HCT_SPATIAL.md)和[上一轮显存常驻对照](docs/GUIDED_HCT_BATCH.md)。
 
 ### HCT 对比度过滤
 

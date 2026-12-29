@@ -11,6 +11,10 @@
 #include "../parallel_rows.h"
 #if defined(PLAMATCH_HAS_PLAMATRIX)
 #include "../compute/tensor_features.h"
+#if __has_include(<plamatrix/tensor/cuda_retention.h>)
+#include <plamatrix/tensor/cuda_retention.h>
+#define PLAMATCH_HAS_CUDA_RETENTION
+#endif
 #endif
 
 namespace plamatch
@@ -166,15 +170,89 @@ namespace plamatch
         }
     }
 
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+    namespace
+    {
+        GuidedHctIndex splitGuided(const HctFeatures& all, const GuidedHctOptions& options,
+                                   const plamatrix::Tensor& retained)
+        {
+            // Reuse the original position-only partition, including its tie order
+            // for multiple orientations. The descriptor was computed once per row.
+            using namespace hct_detail;
+            std::vector<Row> rows;
+            rows.reserve(all.keypoints.size());
+            for (std::size_t i = 0; i < all.keypoints.size(); ++i)
+            {
+                const auto& p = all.keypoints[i];
+                rows.push_back({float(p.x + 0.5), float(p.y + 0.5), float(p.scale), float(p.response),
+                                float(p.orientation), 0, 0, p.polarity, i});
+            }
+            const auto xy = [](const Row& r) { return std::array<float, 4>{r.x, r.y, r.scale, r.response}; };
+            std::vector<std::int64_t> detailRows, seedRows;
+            const auto level = [&](std::size_t response, std::size_t scale)
+            {
+                detail::checkCancelled({options.execution, options.cancellation});
+                const auto kept = spatial_select_exact(rows, response, scale, all.width, all.height, xy, true);
+                HctFeatures out{all.width, all.height, {}, {}, all.execution};
+                out.keypoints.reserve(kept.size());
+                out.descriptors.reserve(kept.size());
+                auto& indices = response ? detailRows : seedRows;
+                if (retained.defined()) indices.reserve(kept.size());
+                for (const auto& row : kept)
+                {
+                    const auto i = row.detector_id;
+                    if (retained.defined()) indices.push_back(static_cast<std::int64_t>(i));
+                    auto point = all.keypoints[i];
+                    point.sourceId = scale && !out.keypoints.empty() && out.keypoints.back().detectorId == point.detectorId
+                        ? out.keypoints.back().sourceId : out.keypoints.size();
+                    out.keypoints.push_back(point);
+                    out.descriptors.push_back(all.descriptors[i]);
+                }
+                detail::checkCancelled({options.execution, options.cancellation});
+                return out;
+            };
+            GuidedHctIndex result{HctIndex(level(0, options.seedLimit)), level(options.detailLimit, 0)};
+            if (!detailRows.empty() && !result.seeds.features().keypoints.empty())
+                preloadGuided(result, retained, detailRows, seedRows, {options.execution, options.cancellation});
+            return result;
+        }
+    }
+#endif
+
     GuidedHctIndex hct_detail::extractLevels(const GrayImage& image, const GuidedHctOptions& options)
     {
         HctOptions settings;
-        settings.execution.cancellation = options.cancellation;
+        settings.execution = {options.execution, options.cancellation};
         detail::checkCancelled(settings.execution);
         if (!options.seedLimit || !options.detailLimit || options.seedLimit > 10'000'000 ||
             options.detailLimit > 10'000'000)
             throw std::invalid_argument("guided HCT requires bounded, positive seed and detail quotas");
         settings.downscale = options.downscale;
+        settings.maxKeypoints = options.detailLimit;
+        if (options.execution != Execution::Cpu)
+        {
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+            detail::validateGrayLayout(image);
+            validateExtraction(image.width, image.height, settings);
+#if defined(PLAMATCH_HAS_CUDA_RETENTION)
+            // Keep the first octave's pages across synchronous pyramid stages.
+            // The next extraction may reuse them before the next synchronization.
+            std::optional<plamatrix::ScopedCudaRetention> retention;
+            if (options.preloadDeviceDetail && image.gray.size() >= 4096 * 4096 && options.downscale <= 1)
+            {
+                const auto device = tensor_detail::resolveDevice(settings.execution);
+                if (device.is_cuda())
+                    retention.emplace(device, std::min<std::uint64_t>(2ULL << 30, 32ULL * image.gray.size()));
+            }
+#endif
+            plamatrix::Tensor retained;
+            auto all = tensor_detail::extractHct(image, settings, nullptr, options.seedLimit,
+                                                 options.preloadDeviceDetail ? &retained : nullptr);
+            return splitGuided(all, options, retained);
+#else
+            throw std::runtime_error("Guided HCT GPU extraction requires PLAMATCH_WITH_PLAMATRIX");
+#endif
+        }
         image.validate();
         validateExtraction(image.width, image.height, settings);
         const detail::CpuExtractionJob job(image.width, image.height, settings.downscale, settings.execution.cancellation);

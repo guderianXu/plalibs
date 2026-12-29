@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 #include <tuple>
 
 namespace plamatch
@@ -27,6 +28,8 @@ namespace plamatch
         struct Grid
         {
             std::size_t step, columns, rows;
+
+            Grid(std::size_t step, std::size_t columns, std::size_t rows) : step(step), columns(columns), rows(rows) {}
 
             Grid(const HctFeatures& f, double density)
             {
@@ -202,32 +205,144 @@ namespace plamatch
         }
     } // namespace
 
-    GuidedHctResult matchGuidedHct(const GuidedHctIndex& first, const GuidedHctIndex& second,
-                                    const MatchOptions& options)
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+    hct_detail::GuidedLayout hct_detail::layoutGuided(const GuidedHctIndex& image, const ExecutionOptions& execution)
     {
-        if (options.execution.execution != Execution::Cpu)
-            throw std::invalid_argument("guided HCT currently requires CPU execution");
-        detail::checkCancelled(options.execution);
-        for (const auto* image : {&first, &second})
+        const auto& f = image.detail;
+        const Grid source(image.seeds.features(), 16), destination(f, 512);
+        const auto area = destination.rows * destination.columns;
+        const auto bucket = [&](const Keypoint& p)
         {
-            image->detail.validate();
-            const auto& seeds = image->seeds.features();
-            if (seeds.width != image->detail.width || seeds.height != image->detail.height)
-                throw std::invalid_argument("seed and detail image dimensions differ");
+            return destination.cell(position(p)) + (p.polarity > 0 ? area : 0);
+        };
+        GuidedLayout layout;
+        layout.sourceStep = source.step;
+        layout.sourceColumns = source.columns;
+        layout.targetStep = destination.step;
+        layout.targetColumns = destination.columns;
+        layout.targetRows = destination.rows;
+        layout.used.resize(source.columns * source.rows);
+        layout.starts.resize(2 * area + 1);
+        for (const auto& p : f.keypoints) ++layout.starts[bucket(p) + 1];
+        std::partial_sum(layout.starts.begin(), layout.starts.end(), layout.starts.begin());
+        auto next = layout.starts;
+        layout.rows.resize(f.keypoints.size());
+        layout.sourceCells.reserve(f.keypoints.size() + layout.starts.size());
+        layout.sourceCells.resize(f.keypoints.size());
+        for (std::size_t i = 0; i < f.keypoints.size(); ++i)
+        {
+            if (i % 4096 == 0) detail::checkCancelled(execution);
+            const auto& p = f.keypoints[i];
+            const auto packed = next[bucket(p)]++;
+            layout.rows[packed] = static_cast<std::int32_t>(i);
+            const auto code = source.cell(position(p));
+            layout.used[code] = 1;
+            layout.sourceCells[packed] = static_cast<std::int32_t>(2 * code + (p.polarity > 0));
         }
-        GuidedHctResult result;
-        result.seeds = matchHct(first.seeds, second.seeds, options);
-        if (result.seeds.matches.size() < 10 || first.detail.keypoints.empty() || second.detail.keypoints.empty())
-            return result;
-        std::vector<Pair> seeds;
-        for (const auto& m : result.seeds.matches)
-            seeds.push_back({position(first.seeds.features().keypoints[m.first]),
-                             position(second.seeds.features().keypoints[m.second])});
-        auto& out = result.expanded;
-        search(first, second, seeds, true, options, out.matches);
-        for (auto& seed : seeds)
-            std::swap(seed.a, seed.b);
-        search(second, first, seeds, false, options, out.matches);
+        return layout;
+    }
+
+#ifdef PLAMATRIX_TENSOR_HCT_GRID_API
+    // The AABB traversal has an order-dependent equal-distance rule. Only
+    // ambiguous empty cells need that traversal. Unique neighbors are chosen
+    // on the device. Unused cells never require a fallback homography.
+    hct_detail::GuidedPlan hct_detail::gridGuided(const GuidedHctIndex& target, const GuidedLayout& from,
+        const GuidedLayout& to, std::span<const Pair> seeds, const ExecutionOptions& execution)
+    {
+        GuidedPlan plan;
+        const int columns = int(from.sourceColumns), rows = int(from.used.size() / from.sourceColumns);
+        plan.grid = {columns, int(from.sourceStep), int(to.targetColumns), int(to.targetRows), int(to.targetStep),
+                     float(target.detail.width), float(target.detail.height)};
+        auto& cells = plan.cells;
+        cells.resize(from.used.size());
+        std::vector<std::size_t> counts(cells.size());
+        const Grid source{from.sourceStep, from.sourceColumns, std::size_t(rows)};
+        // Preserve the binary32 addition order, including repeated orientations.
+        for (const auto& pair : seeds)
+        {
+            const auto i = source.cell(pair.a);
+            auto& sum = cells[i];
+            sum[0] += float(pair.b.x);
+            sum[1] += float(pair.b.y);
+            ++counts[i];
+        }
+        std::vector<unsigned char> ties(cells.size());
+        bool ambiguous = false, fallback = false;
+        for (int i = 0; i < int(cells.size()); ++i)
+        {
+            if ((i & 4095) == 0) detail::checkCancelled(execution);
+            cells[i][2] = float(counts[i]);
+            if (counts[i] || !from.used[i]) continue;
+            const int x = i % columns, y = i / columns;
+            int best = 17, winners = 0;
+            for (int dy = std::max(-4, -y); dy <= std::min(4, rows - y - 1); ++dy)
+            {
+                if (dy * dy > best) continue;
+                for (int dx = std::max(-4, -x); dx <= std::min(4, columns - x - 1); ++dx)
+                {
+                    const int d = dx * dx + dy * dy;
+                    if (d > 16 || d > best || !counts[i + dy * columns + dx]) continue;
+                    winners = d < best ? 1 : winners + 1;
+                    best = d;
+                }
+            }
+            if (!winners) fallback = true;
+            if (winners > 1)
+            {
+                ties[i] = 1;
+                ambiguous = true;
+            }
+        }
+        if (ambiguous)
+        {
+            const auto nearest = nearestSeedCells(counts, from.sourceColumns, ties);
+            for (std::size_t i = 0; i < cells.size(); ++i)
+                if (ties[i]) cells[i][3] = float(nearest[i] + 1);
+        }
+        if (fallback)
+        {
+            if (const auto map = globalMap(seeds, target.seeds.features(), execution))
+                std::copy(map->begin(), map->end(), plan.grid.homography);
+        }
+        return plan;
+    }
+#endif
+
+    hct_detail::GuidedRanges hct_detail::planGuided(const GuidedHctIndex& query, const GuidedHctIndex& target,
+        const GuidedLayout& from, const GuidedLayout& to, std::span<const Pair> seeds, const ExecutionOptions& execution)
+    {
+        const Grid source(query.seeds.features(), 16), destination(target.detail, 512);
+        const auto projected = predictions(target.seeds.features(), source, seeds, execution);
+        const auto area = destination.rows * destination.columns;
+        // One prediction per source cell, with separate target spans for each polarity.
+        GuidedRanges windows(2 * projected.size());
+        for (std::size_t i = 0; i < projected.size(); ++i)
+        {
+            if (i % 4096 == 0) detail::checkCancelled(execution);
+            const auto location = projected[i];
+            if (!(location.x >= 0 && location.y >= 0)) continue;
+            const auto centre = destination.cell(location);
+            const auto x = centre % destination.columns, y = centre / destination.columns;
+            int k = 0;
+            for (auto row = y ? y - 1 : 0; row < std::min(y + 2, destination.rows); ++row)
+            {
+                const auto first = row * destination.columns + (x ? x - 1 : 0);
+                const auto last = row * destination.columns + std::min(x + 2, destination.columns);
+                windows[2*i][k] = to.starts[first];
+                windows[2*i+1][k++] = to.starts[area + first];
+                windows[2*i][k] = to.starts[last];
+                windows[2*i+1][k++] = to.starts[area + last];
+            }
+        }
+        GuidedRanges ranges;
+        ranges.reserve(from.sourceCells.size());
+        for (auto cell : from.sourceCells) ranges.push_back(windows[cell]);
+        return ranges;
+    }
+#endif
+
+    void hct_detail::mergeGuided(MatchResult& out)
+    {
         out.directionalCount = out.matches.size();
         const auto key = [](const Match& m) { return std::pair{m.first, m.second}; };
         std::stable_sort(out.matches.begin(), out.matches.end(),
@@ -236,8 +351,85 @@ namespace plamatch
                                       [&](const Match& a, const Match& b) { return key(a) == key(b); }),
                           out.matches.end());
         out.beforeLocalFilter = out.matches.size();
-        if (options.localConsistency)
-            out.matches = hct_detail::filterLocal(first.detail, second.detail, out.matches, options.execution);
-        return result;
+    }
+
+    namespace
+    {
+        void validateGuided(const GuidedHctIndex& image)
+        {
+            image.detail.validate();
+            const auto& seeds = image.seeds.features();
+            if (seeds.width != image.detail.width || seeds.height != image.detail.height)
+                throw std::invalid_argument("seed and detail image dimensions differ");
+        }
+
+        GuidedHctResult matchHost(const GuidedHctIndex& first, const GuidedHctIndex& second,
+                                  const MatchOptions& options)
+        {
+            GuidedHctResult result;
+            result.seeds = matchHct(first.seeds, second.seeds, options);
+            auto& out = result.expanded;
+            if (result.seeds.matches.size() < 10 || first.detail.keypoints.empty() || second.detail.keypoints.empty())
+                return result;
+            std::vector<Pair> seeds;
+            for (const auto& m : result.seeds.matches)
+                seeds.push_back({position(first.seeds.features().keypoints[m.first]),
+                                 position(second.seeds.features().keypoints[m.second])});
+            search(first, second, seeds, true, options, out.matches);
+            for (auto& seed : seeds) std::swap(seed.a, seed.b);
+            search(second, first, seeds, false, options, out.matches);
+            detail::checkCancelled(options.execution);
+            hct_detail::mergeGuided(out);
+            if (options.localConsistency)
+                out.matches = hct_detail::filterLocal(first.detail, second.detail, out.matches, options.execution);
+            detail::checkCancelled(options.execution);
+            return result;
+        }
+    }
+
+    GuidedHctResult matchGuidedHct(const GuidedHctIndex& first, const GuidedHctIndex& second,
+                                    const MatchOptions& options)
+    {
+        detail::checkCancelled(options.execution);
+        validateGuided(first);
+        if (&first != &second) validateGuided(second);
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+        if (options.execution.execution != Execution::Cpu)
+        {
+            const GuidedHctIndex* images[]{&first, &second};
+            const std::array<std::size_t, 2> pairs[]{{0, 1}};
+            auto results = hct_detail::matchTensorPairs(images, pairs, options, 1);
+            return std::move(results.front());
+        }
+#endif
+        return matchHost(first, second, options);
+    }
+
+    std::vector<GuidedHctResult> matchGuidedHctBatch(std::span<const GuidedHctIndex> images,
+        std::span<const std::array<std::size_t, 2>> pairs, const MatchOptions& options, std::size_t maxInFlight)
+    {
+        detail::checkCancelled(options.execution);
+        detail::validateRatio(options.ratio);
+        if (!maxInFlight || maxInFlight > 16)
+            throw std::invalid_argument("guided batch maxInFlight must be in [1,16]");
+        if (pairs.empty()) return {};
+        std::vector<const GuidedHctIndex*> inputs(images.size());
+        for (const auto& pair : pairs)
+            for (const auto i : pair)
+            {
+                if (i >= images.size()) throw std::out_of_range("guided batch image index");
+                if (inputs[i]) continue;
+                detail::checkCancelled(options.execution);
+                validateGuided(images[i]);
+                inputs[i] = &images[i];
+            }
+#if defined(PLAMATCH_HAS_PLAMATRIX)
+        if (options.execution.execution != Execution::Cpu)
+            return hct_detail::matchTensorPairs(inputs, pairs, options, maxInFlight);
+#endif
+        std::vector<GuidedHctResult> results;
+        results.reserve(pairs.size());
+        for (auto [a, b] : pairs) results.push_back(matchHost(images[a], images[b], options));
+        return results;
     }
 } // namespace plamatch

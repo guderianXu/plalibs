@@ -62,7 +62,9 @@ namespace plamatch::hct_detail
             std::size_t index = 0;
         };
         std::vector<std::vector<RankedPoint>> response_bins(cell_count);
-        std::vector<std::vector<RankedPoint>> scale_bins(cell_count);
+        std::vector<std::vector<RankedPoint>> scale_bins(scale_quota && response_quota ? cell_count : 0);
+        // In the single-quota Guided passes, only build and rank the active bins.
+        auto& scale_ranks = response_quota ? scale_bins : response_bins;
         for (std::size_t index = 0; index < points.size(); ++index)
         {
             const auto [x, y, scale, response] = geometry(points[index]);
@@ -75,8 +77,8 @@ namespace plamatch::hct_detail
             if (cell_x < 0 || cell_y < 0 || cell_x >= static_cast<int>(side) || cell_y >= static_cast<int>(side))
                 continue;
             const std::size_t cell = static_cast<std::size_t>(cell_y) * side + static_cast<std::size_t>(cell_x);
-            response_bins[cell].push_back({response, scale, index});
-            scale_bins[cell].push_back({scale, response, index});
+            if (response_quota) response_bins[cell].push_back({response, scale, index});
+            if (scale_quota) scale_ranks[cell].push_back({scale, response, index});
         }
         const auto rank_less = [&](const RankedPoint& left, const RankedPoint& right)
         {
@@ -148,7 +150,7 @@ namespace plamatch::hct_detail
                     std::sort(bin.begin(), bin.end(), rank_less);
             };
             if (response_quota) rank(response_bins[cell]);
-            if (scale_quota) rank(scale_bins[cell]);
+            if (scale_quota) rank(scale_ranks[cell]);
         }
 
         // sub_26846F0 water-fills one common per-cell cap, then assigns the
@@ -204,7 +206,8 @@ namespace plamatch::hct_detail
                 }
             }
             std::size_t remaining_scale = quotas[cell] - response_count;
-            for (auto it = scale_bins[cell].rbegin(); it != scale_bins[cell].rend() && remaining_scale != 0; ++it)
+            if (!remaining_scale) continue;
+            for (auto it = scale_ranks[cell].rbegin(); it != scale_ranks[cell].rend() && remaining_scale != 0; ++it)
             {
                 if (selected[it->index] == 0)
                 {

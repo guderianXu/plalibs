@@ -1,5 +1,9 @@
 #include <cmath>
 
+#if __has_include(<plamatrix/tensor/ops/hct_guided.h>)
+#include <plamatrix/tensor/ops/hct_guided.h>
+#endif
+
 #if __has_include(<plamatrix/tensor/ops/image_keypoints.h>)
 #include <plamatrix/tensor/ops/image_keypoints.h>
 #define PLAMATCH_HAS_HCT_EXTREMA
@@ -55,9 +59,16 @@ namespace plamatch::tensor_detail
         }
     } // namespace
 
-    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask)
+    HctFeatures extractHct(const GrayImage& image, const HctOptions& options, const GrayImage* mask,
+                           std::size_t scaleQuota, pm::Tensor* retained)
     {
         const auto device = resolveDevice(options.execution);
+        if (scaleQuota && !device.is_cpu() && !device.is_cuda())
+            throw std::runtime_error("Guided HCT requires a PlaMatrix CPU or CUDA device");
+#if !__has_include(<plamatrix/tensor/ops/hct_guided.h>)
+        if (scaleQuota)
+            throw std::runtime_error("Guided HCT requires PlaMatrix with hct_guided.h");
+#endif
         const auto prepare = [&](const GrayImage& source)
         {
             StageTimer timer(Stage::InputCheck);
@@ -79,10 +90,11 @@ namespace plamatch::tensor_detail
         const auto input = prepare(image);
         const auto valid = mask ? prepare(*mask) : pm::Tensor{};
         detail::checkCancelled(options.execution);
-        return extractHctResident(input, options, valid);
+        return extractHctResident(input, options, valid, scaleQuota, retained);
     }
 
-    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask)
+    HctFeatures extractHctResident(const pm::Tensor& image, const HctOptions& options, const pm::Tensor& mask,
+                                   std::size_t scaleQuota, pm::Tensor* retained)
     {
         const auto device = image.device();
         const auto width = static_cast<std::size_t>(image.size(1)), height = static_cast<std::size_t>(image.size(0));
@@ -215,13 +227,25 @@ namespace plamatch::tensor_detail
                                    .ne(0);
             points = points.index_select(0, compact(valid));
         }
+        const auto limit = options.maxKeypoints + scaleQuota;
         const auto overLimit = [&](const pm::Tensor& rows)
         {
-            return options.maxKeypoints != 0 && static_cast<std::size_t>(rows.size(0)) > options.maxKeypoints;
+            return limit != 0 && static_cast<std::size_t>(rows.size(0)) > limit;
+        };
+        const auto select = [&](const pm::Tensor& rows, bool oriented)
+        {
+#if __has_include(<plamatrix/tensor/ops/hct_guided.h>)
+            if (scaleQuota)
+            {
+                detail::checkCancelled(options.execution);
+                return pm::hct_guided_spatial_indices(rows, options.maxKeypoints, scaleQuota, width, height,
+                                                      source_scale, oriented);
+            }
+#endif
+            return selectSpatial(rows, limit, width, height, source_scale, oriented, options.execution);
         };
         if (overLimit(points))
-            points = points.index_select(0, selectSpatial(points, options.maxKeypoints, width, height,
-                                                          source_scale, false, options.execution));
+            points = points.index_select(0, select(points, false));
         DeviceFeatures features{points, indices(points.size(0), points), {}};
         advance(Stage::Orient);
         bool grouped = false;
@@ -247,8 +271,7 @@ namespace plamatch::tensor_detail
             if (grouped)
                 features = take(features, stableOrder({features.detector, column(features.points, Bin)}, options.execution));
             if (overLimit(features.points))
-                features = take(features, selectSpatial(features.points, options.maxKeypoints, width, height,
-                                                         source_scale, true, options.execution));
+                features = take(features, select(features.points, true));
             detail::checkCancelled(options.execution);
             const auto positive = column(features.points, Polarity).gt(0);
             // A stable two-way partition needs no comparison sort.
@@ -269,6 +292,7 @@ namespace plamatch::tensor_detail
         result.execution = deviceName(device) + " (pyramid, candidates, refine, orientation, mldb, selection)";
         exportFeatures(features, result.keypoints, &result.descriptors, nullptr, source_scale, options.execution);
         result.validate();
+        if (retained && device.is_cuda()) *retained = std::move(features.descriptor);
         return result;
     }
 } // namespace plamatch::tensor_detail
