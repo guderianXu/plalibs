@@ -284,6 +284,8 @@ sudo cmake --install .
 
 ## 4. 验证
 
+启用 `PLAMATRIX_BUILD_TESTS=ON` 后，构建 `plamatrix_tensor_tests` 并传入 `--gtest_filter=HctGuided.*:HctSpatial.*` 验证引导 HCT。关闭 CUDA 时执行 CPU 参考测试。开启 `PLAMATRIX_WITH_CUDA=ON` 且 CUDA 设备可用时，同一套用例还会检查设备端配额、网格预测与局部汉明搜索。接口由 `plamatrix/tensor/ops/hct_guided.h` 提供，无需额外开关。设备网格算子单独禁用乘加融合。`TensorCudaPool.*` 覆盖 `<plamatrix/tensor/cuda_retention.h>` 的设备检查与交错释放。
+
 ### 运行测试
 
 ```bash

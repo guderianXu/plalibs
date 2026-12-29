@@ -3,6 +3,7 @@
 #include <numeric>
 
 #include "hct_selection.h"
+#include "plamatrix/tensor/ops/hct_guided.h"
 #include "plamatrix/internal/tensor/storage.h"
 #include "plamatrix/tensor/ops/indexing.h"
 
@@ -12,7 +13,8 @@ namespace plamatrix::v1
     {
         using namespace internal::candidates;
 
-        void selectSpatialCpu(const Tensor& points, SpatialGrid grid, int limit, bool oriented, Tensor& keep)
+        void selectSpatialCpu(const Tensor& points, SpatialGrid grid, int limit, bool oriented,
+                              float response_fraction, Tensor& keep)
         {
             const auto* data = points.data_ptr<float>();
             const int n = static_cast<int>(points.size(0));
@@ -44,14 +46,23 @@ namespace plamatrix::v1
                 const int extra = count > low && remaining > 0;
                 remaining -= extra;
                 const int quota = std::min(count, low) + extra;
-                for (int k = 0; k < quota; ++k) mask[order[start + k]] = true;
+                const int response = response_fraction == 1.f ? quota :
+                    int(std::min<Index>(quota, Index(float(quota) * response_fraction)));
+                for (int k = 0; k < response; ++k) mask[order[start + k]] = true;
+                if (response < quota)
+                {
+                    // Response winners are already in the correct prefix.
+                    std::sort(order.begin() + start + response, order.begin() + start + count,
+                              SpatialLess{data, cells.data(), grid, oriented, mask});
+                    for (int k = response; k < quota; ++k) mask[order[start + k]] = true;
+                }
                 start += count;
             }
         }
     }
 
-    Tensor hct_spatial_indices(const Tensor& points, Index limit, Index width, Index height, float source_scale,
-                               bool oriented)
+    static Tensor spatialIndices(const Tensor& points, Index limit, Index width, Index height, float source_scale,
+                                 bool oriented, float response_fraction)
     {
         if (points.dim() != 2 || points.size(1) != 9 || points.dtype() != kFloat32 ||
             (!points.is_cpu() && !points.is_cuda()) || limit < 0 || width <= 0 || height <= 0 ||
@@ -66,12 +77,29 @@ namespace plamatrix::v1
         const auto input = points.contiguous();
         auto keep = internal::tensor::emptyForWrite({count}, points.options().dtype(kBool));
 #ifdef PLAMATRIX_WITH_CUDA
-        if (input.is_cuda()) selectSpatialCuda(input, grid, static_cast<int>(limit), oriented, keep);
+        if (input.is_cuda()) selectSpatialCuda(input, grid, static_cast<int>(limit), oriented, response_fraction, keep);
         else
 #endif
-            selectSpatialCpu(input, grid, static_cast<int>(limit), oriented, keep);
+            selectSpatialCpu(input, grid, static_cast<int>(limit), oriented, response_fraction, keep);
         // Compact in original row order, avoiding a second permutation sort.
         const auto selected = keep.nonzero();
         return selected.view({selected.numel()});
+    }
+
+    Tensor hct_spatial_indices(const Tensor& points, Index limit, Index width, Index height, float source_scale,
+                               bool oriented)
+    {
+        return spatialIndices(points, limit, width, height, source_scale, oriented, 1.f);
+    }
+
+    Tensor hct_guided_spatial_indices(const Tensor& points, Index response_limit, Index scale_limit,
+                                      Index width, Index height, float source_scale, bool oriented)
+    {
+        if (response_limit <= 0 || scale_limit <= 0)
+            throw std::invalid_argument("guided HCT requires positive response and scale quotas");
+        if (response_limit > std::numeric_limits<Index>::max() - scale_limit)
+            throw std::overflow_error("guided HCT quota sum overflow");
+        const Index total = response_limit + scale_limit;
+        return spatialIndices(points, total, width, height, source_scale, oriented, float(response_limit) / float(total));
     }
 }

@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 #include <plamatrix/tensor.h>
+#include <plamatrix/tensor/cuda_retention.h>
 #include <plamatrix/linalg.h>
 #include <plamatrix/internal/cuda/device_guard.h>
 #include <plamatrix/internal/tensor/storage.h>
@@ -22,9 +23,32 @@ namespace
     {
         EXPECT_THROW(pm::cudaMemoryStats(pm::kCPU), std::invalid_argument);
         EXPECT_THROW(pm::trimCudaMemory(pm::kCPU), std::invalid_argument);
+        EXPECT_THROW(pm::ScopedCudaRetention(pm::kCPU, 1), std::invalid_argument);
     }
 
 #ifdef PLAMATRIX_WITH_CUDA
+    TEST(TensorCudaPool, OverlappingRetentionScopesRestoreThreshold)
+    {
+        if (!pm::isAvailable(pm::kCUDA, pm::kInt64)) GTEST_SKIP();
+        const auto ctx = pm::internal::tensor::contextFor(pm::kCUDA, pm::kInt64);
+        const auto original = pm::empty({1}, pm::TensorOptions().device(pm::kCUDA).dtype(pm::kInt64));
+        if (!pm::cudaMemoryStats().poolEnabled) GTEST_SKIP();
+        const auto threshold = [&] { auto lock = ctx->acquire(); return ctx->cuda_pool->threshold(); };
+        const auto base = threshold();
+        const auto bytes = pm::cudaMemoryStats().activeBytes;
+        auto a = std::make_unique<pm::ScopedCudaRetention>(pm::kCUDA, 2 * base);
+        auto b = std::make_unique<pm::ScopedCudaRetention>(pm::kCUDA, 3 * base);
+        auto c = std::make_unique<pm::ScopedCudaRetention>(pm::kCUDA, 2 * base);
+        EXPECT_EQ(threshold(), 3 * base);
+        a.reset();
+        EXPECT_EQ(threshold(), 3 * base);
+        b.reset();
+        EXPECT_EQ(threshold(), 2 * base);
+        c.reset();
+        EXPECT_EQ(threshold(), base);
+        EXPECT_EQ(pm::cudaMemoryStats().activeBytes, bytes);
+    }
+
     TEST(TensorCudaPool, StatisticsTrackLiveViewsReuseAndTrim)
     {
         if (!pm::isAvailable(pm::kCUDA, pm::kInt64)) GTEST_SKIP();

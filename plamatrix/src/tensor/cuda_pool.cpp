@@ -1,4 +1,5 @@
 #include "plamatrix/internal/cuda/device_guard.h"
+#include <algorithm>
 #include <cstdlib>
 #include <string>
 
@@ -35,8 +36,7 @@ namespace plamatrix::internal::tensor
         {
             // A release threshold, not a limit on live Tensor memory. CUDA attempts to
             // return excess unused pages at synchronization points.
-            std::uint64_t retained = 128 * 1024 * 1024;
-            PLAMATRIX_CHECK_CUDA(cudaMemPoolSetAttribute(_pool, cudaMemPoolAttrReleaseThreshold, &retained));
+            applyThreshold();
             const auto* disabled_cache = std::getenv("PLAMATRIX_TENSOR_DISABLE_READY_CACHE");
             if (!(disabled_cache && std::string(disabled_cache) == "1"))
             {
@@ -175,6 +175,46 @@ namespace plamatrix::internal::tensor
         PLAMATRIX_CHECK_CUDA(cudaMemcpyAsync(target, source, bytes, cudaMemcpyDeviceToDevice,
             cuda::NativeAccess::stream(_execution)));
         _execution.synchronize();
+    }
+
+    std::uint64_t CudaPool::threshold() const noexcept
+    {
+        constexpr std::uint64_t DEFAULT_BYTES = 128 * 1024 * 1024;
+        return _retention.empty() ? DEFAULT_BYTES : std::max(DEFAULT_BYTES, *_retention.rbegin());
+    }
+
+    void CudaPool::applyThreshold()
+    {
+#if CUDART_VERSION >= 11020
+        if (!_pool) return;
+        ::plamatrix::internal::cuda::DeviceGuard device_guard(_device);
+        auto retained = threshold();
+        PLAMATRIX_CHECK_CUDA(cudaMemPoolSetAttribute(_pool, cudaMemPoolAttrReleaseThreshold, &retained));
+#endif
+    }
+
+    void CudaPool::acquireRetention(std::uint64_t bytes)
+    {
+        const auto old = threshold();
+        const auto it = _retention.insert(bytes);
+        try
+        {
+            if (threshold() != old) applyThreshold();
+        }
+        catch (...)
+        {
+            _retention.erase(it);
+            throw;
+        }
+    }
+
+    void CudaPool::releaseRetention(std::uint64_t bytes)
+    {
+        const auto old = threshold();
+        const auto it = _retention.find(bytes);
+        if (it == _retention.end()) throw std::logic_error("unbalanced CUDA pool retention");
+        _retention.erase(it);
+        if (threshold() != old) applyThreshold();
     }
 
     void CudaPool::trim()

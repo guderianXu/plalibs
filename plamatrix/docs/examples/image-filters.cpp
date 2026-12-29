@@ -1,5 +1,6 @@
 #include <plamatrix/tensor.h>
 #include <plamatrix/tensor/ops/distance.h>
+#include <plamatrix/tensor/ops/hct_guided.h>
 #include <plamatrix/tensor/ops/hct_matching.h>
 #include <plamatrix/tensor/ops/hct_pyramid.h>
 #include <plamatrix/tensor/ops/hct_selection.h>
@@ -43,7 +44,21 @@ int main()
     auto result = stream.nearest2(binary, binary, pm::DistanceMetric::Hamming, true).wait();
     pm::HctMatchGroup group{order, order, result[0], result[1], result[2], result[3]};
     auto matches = pm::hct_match_candidates(order, order, order, order, {group}, 0.8f);
-    return detected.numel() == 0 && keep.nonzero().numel() == 0 &&
+    auto mixed = pm::hct_guided_spatial_indices(candidates, 1, 1, 17, 17, 1.f, false);
+    auto query = pm::zeros({1, 64}, options.dtype(pm::kUInt8));
+    auto targets = pm::full({256, 64}, 255, options.dtype(pm::kUInt8));
+    targets.narrow(0, 17, 1).copy_(query);
+    int spans[]{0, 128, 128, 256, 0, 0};
+    auto ranges = pm::from_blob(spans, {1, 6}, options.dtype(pm::kInt32));
+    auto hit = pm::hct_guided_search(query, targets, ranges, 0.8f);
+    int codes[]{0}, offsets[]{0, 256, 256};
+    float sums[]{8.f, 8.f, 1.f, 0.f};
+    auto grid_hit = pm::hct_guided_grid_search(
+        query, targets, pm::from_blob(codes, {1}, options.dtype(pm::kInt32)),
+        pm::from_blob(offsets, {3}, options.dtype(pm::kInt32)), pm::from_blob(sums, {1, 4}, options),
+        pm::HctGuidedGrid{1, 17, 1, 1, 17, 17, 17}, 0.8f);
+    return grid_hit.data_ptr<int>()[0] == 17 && detected.numel() == 0 && keep.nonzero().numel() == 0 &&
+           mixed.numel() == 2 && hit.data_ptr<int>()[0] == 17 &&
            matches.directional_count == 4 && matches.pairs.size(0) == 2 &&
            peaks.first.nonzero().numel() == 0 && points.numel() == 0 &&
            distances.data_ptr<float>()[1] == 2.f && neighbors.data_ptr<pm::Index>()[1] == 1 &&

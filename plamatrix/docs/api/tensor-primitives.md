@@ -272,6 +272,8 @@ check_errors=true 会检查 info 并在失败时抛出 runtime_error，false 保
 
 ## CUDA 内存与并发统计
 
+包含 `<plamatrix/tensor/cuda_retention.h>` 后可用 `plamatrix::ScopedCudaRetention keep(device, bytes)` 临时提高该设备私有 Tensor 池的空闲页释放阈值。它不会预分配或限制活动张量。并发或嵌套请求取最大值，下限为默认 128 MiB。作用域结束后恢复阈值，超额空闲页在下次同步时可回收。池被禁用时无效果。参数须为可用 CUDA 设备，非 CUDA 设备抛出 `invalid_argument`。
+
 ```cpp
 const plamatrix::Device device(plamatrix::kCUDA, 0);
 auto stats = plamatrix::cudaMemoryStats(device);
@@ -371,6 +373,17 @@ CTest 的 `TensorVulkanNoInt64` 在新进程中设置 PLAMATRIX_VULKAN_DISABLE_S
 
 - 包含 `<plamatrix/tensor/ops/hct_selection.h>` 后可调用 `hct_spatial_indices(points, limit, width, height, source_scale, oriented)`。返回按输入行号递增排列的 Int64 一维索引。上限为零或不少于 N 时直接返回全部行。其余情况将点映射到原图网格，各格平分配额，用不完的名额分给未满的格子，余数按行优先分配。格内依次按响应、原图尺度、正极性、组、层、y、x 降序比较，`oriented` 为真时再比较角度，最终按输入行号打破并列。无效组号、非有限的几何或排序字段及无效网格索引在筛选时被忽略。上限须非负，原图宽高及源尺度须为正，源尺度放大 32 倍后须有限。实际筛选超过 Int32 行数上限时抛出 `overflow_error`。
 - 包含 `<plamatrix/tensor/ops/hct_pyramid.h>` 后可调用 `hct_pyramid_histogram36(planes, points)` 及 `hct_pyramid_mldb498(planes, points)`。传入 1 到 6 组非空二维图像，每组依次放入第 1、2、3 层。同组尺寸一致，所有输入设备相同。按每行的组号和层号选取图像，返回原行序的 Float32 [N,36] 方向直方图或 UInt8 [N,64] 描述子，组号或层号无效时该行全零。直方图的高斯标准差为 1.5 倍尺度，最大半径为 20。描述子的方向取自第 4 列。
+
+## 引导 HCT
+
+包含 `<plamatrix/tensor/ops/hct_guided.h>`。支持 CPU 和 CUDA，同一调用的所有输入须在同一设备上，允许非连续视图。见[图像算子示例](../examples/image-filters.cpp)。
+
+- `hct_guided_spatial_indices(points, response_limit, scale_limit, width, height, source_scale, oriented)` 沿用 `hct_spatial_indices` 的 Float32 [N,9] 布局、网格配额和输出行序。两项上限都必须为正，总和溢出抛出 `overflow_error`。每格先按响应选取 `floor(格配额 × 响应占比)` 行，再按尺度从未入选行中补足配额。比例和乘法均使用 Float32。返回 Int64 一维行号。
+- `hct_guided_search(queries, targets, ranges, ratio)` 接受 UInt8 [N,64]、UInt8 [M,64] 和 Int32 [N,6]。每个查询的六个整数依次给出三个有序、不相交的半开区间，空区间忽略。返回 Int32 [N,3]，依次为目标行号、最近和次近汉明距离。区间非法、候选少于 256 或未通过 `best < ratio * second` 时返回 `(-1,513,513)`。比值须在 (0,1) 内。形状、类型、设备或比值不合法时抛出 `invalid_argument`，目标行数超过 Int32 范围时抛出 `overflow_error`。
+
+- `hct_guided_grid_search(queries, targets, codes, offsets, sums, grid, ratio)` 复用上述描述子、比值和返回格式。`HctGuidedGrid` 指定源列数和步长、目标列数、行数、步长、目标影像宽高及行主序单应矩阵。两端网格行优先，每端最多一千万格。Int32 [N] 的查询编码为源格号 × 2 加极性位（正为 1）。Int32 [2T+1] 是先负后正的 T 个目标格的两组连续行偏移，末值为目标行数。Float32 [C,4] 是每个源格的目标横纵坐标之和、种子数和等距偏好。偏好为从 1 开始的源格号，0 表示行序优先。每格先找半径 4 格内最近的非空源格，以均值预测。没有邻格时将源格中心按单应矩阵投影，全零矩阵关闭该回退。越界投影、编码非法、区间无效或不足 256 个候选均不匹配。无效网格和张量参数抛出 `invalid_argument`。
+
+- `hct_guided_grid_pair(first, second, ratio)` 使用两份 `HctGuidedSide`，依次给出本图描述子、源格编码、本图目标偏移、指向另一图的种子统计与网格参数。结果为 Int32 [N+M,3]，前 N 行为正向，其余为反向。参数检查和单方向相同。CUDA 在同一条流上复用窗口工作区，双向查询完成后同步一次。
 
 ## HCT 匹配与邻域筛选
 

@@ -68,6 +68,7 @@ add_executable(plamatrix_tensor_tests
     unit/tensor/image_filters_test.cpp
     unit/tensor/hct_selection_test.cpp
     unit/tensor/hct_matching_test.cpp
+    unit/tensor/hct_guided_test.cpp
     unit/tensor/cuda_scatter_test.cpp
     unit/tensor/cuda_cast_test.cpp
     unit/tensor/cuda_scalar_test.cpp

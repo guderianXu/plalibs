@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <set>
 
 #include "plamatrix/internal/cuda/native.h"
 
@@ -34,6 +35,9 @@ namespace plamatrix::internal::tensor
         void copy(void* target, const void* source, std::size_t bytes);
         // Caller holds the context mutex. Live allocations are never invalidated.
         void trim();
+        void acquireRetention(std::uint64_t bytes);
+        void releaseRetention(std::uint64_t bytes);
+        std::uint64_t threshold() const noexcept;
         std::uint64_t reservedBytes() const;
         // Retained payload only; excludes active allocations, events and CUDA-pool reserved pages.
         std::size_t cachedBytes() const noexcept;
@@ -43,6 +47,8 @@ namespace plamatrix::internal::tensor
         std::uint64_t evictions() const noexcept;
 
     private:
+        void applyThreshold();
+        std::multiset<std::uint64_t> _retention;
         ExecutionContext& _execution;
         int _device;
         bool _buckets = true, _defer = true;

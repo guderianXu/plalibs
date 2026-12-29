@@ -58,6 +58,8 @@ CPU 块 Schur 求解器会在显式 workspace 中复用固定拓扑的 CSR 结�
 
 ## 后端能力
 
+引导 HCT 的[混合空间配额、网格预测与局部汉明 Top-2](docs/api/tensor-primitives.md#引导-hct)支持 CPU 和 CUDA。包含 `<plamatrix/tensor/ops/hct_guided.h>` 即可调用，参见[图像算子示例](docs/examples/image-filters.cpp)。连续大图处理可用 [ScopedCudaRetention](docs/api/tensor-primitives.md#cuda-内存与并发统计) 临时提高 Tensor 私有池的释放阈值。
+
 | 后端 | 当前范围 | 主要依赖 |
 |------|----------|----------|
 | CPU | 密集/稀疏运算、分解、求解、点云运算、块 Schur/LM | OpenMP |

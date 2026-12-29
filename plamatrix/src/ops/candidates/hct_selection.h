@@ -45,6 +45,9 @@ namespace plamatrix::internal::candidates
         const int* cells;
         SpatialGrid grid;
         bool oriented;
+        // In the second pass, retain the response winners at the front of
+        // each cell. Rank all other rows by scale, then by response.
+        const bool* winners = nullptr;
 
         PM_SELECT_HD bool operator()(int a, int b) const
         {
@@ -52,9 +55,11 @@ namespace plamatrix::internal::candidates
             if (cells[a] == grid.cells()) return a < b;
             const auto* x = points + Index(a) * 9;
             const auto* y = points + Index(b) * 9;
-            if (x[4] != y[4]) return x[4] > y[4];
+            if (winners && winners[a] != winners[b]) return winners[a];
+            if (!winners && x[4] != y[4]) return x[4] > y[4];
             const float sx = x[2] * grid.factor(x), sy = y[2] * grid.factor(y);
             if (sx != sy) return sx > sy;
+            if (winners && x[4] != y[4]) return x[4] > y[4];
             if ((x[7] > 0) != (y[7] > 0)) return x[7] > 0;
             if (x[6] != y[6]) return x[6] > y[6];
             if (x[5] != y[5]) return x[5] > y[5];
@@ -66,7 +71,8 @@ namespace plamatrix::internal::candidates
     };
 
 #ifdef PLAMATRIX_WITH_CUDA
-    void selectSpatialCuda(const Tensor& points, SpatialGrid grid, int limit, bool oriented, Tensor& keep);
+    void selectSpatialCuda(const Tensor& points, SpatialGrid grid, int limit, bool oriented,
+                           float response_fraction, Tensor& keep);
 #endif
 }
 #undef PM_SELECT_HD

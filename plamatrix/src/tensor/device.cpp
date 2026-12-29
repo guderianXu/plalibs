@@ -1,6 +1,8 @@
 #include "plamatrix/internal/tensor/storage.h"
 #include "plamatrix/internal/tensor/cuda_pool.h"
 
+#include "plamatrix/tensor/cuda_retention.h"
+
 #include <map>
 #include <utility>
 
@@ -139,6 +141,45 @@ namespace plamatrix::internal::tensor
 
 namespace plamatrix::v1
 {
+    struct ScopedCudaRetention::Lease
+    {
+        std::shared_ptr<internal::tensor::Context> context;
+        std::uint64_t bytes;
+    };
+
+    ScopedCudaRetention::ScopedCudaRetention(Device device, std::uint64_t bytes)
+    {
+        if (!device.is_cuda()) throw std::invalid_argument("Expected a CUDA device");
+        auto context = internal::tensor::contextFor(device, kInt64);
+#ifdef PLAMATRIX_WITH_CUDA
+        auto lock = context->acquire();
+        auto& pool = context->cuda_pool;
+        if (!pool) pool = std::make_shared<internal::tensor::CudaPool>(*context->execution);
+        if (pool->enabled())
+        {
+            auto lease = std::make_unique<Lease>(Lease{context, bytes});
+            pool->acquireRetention(bytes);
+            _lease = std::move(lease);
+        }
+#else
+        (void)bytes;
+        (void)context;
+#endif
+    }
+
+    ScopedCudaRetention::~ScopedCudaRetention() noexcept
+    {
+#ifdef PLAMATRIX_WITH_CUDA
+        if (!_lease) return;
+        try
+        {
+            auto lock = _lease->context->acquire();
+            _lease->context->cuda_pool->releaseRetention(_lease->bytes);
+        }
+        catch (...) {} // Do not mask the original exception during stack unwinding.
+#endif
+    }
+
     CudaMemoryStats cudaMemoryStats(Device device)
     {
         if (!device.is_cuda()) throw std::invalid_argument("Expected a CUDA device");
