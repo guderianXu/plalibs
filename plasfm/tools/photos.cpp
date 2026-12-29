@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace
@@ -32,9 +33,10 @@ int process(std::span<const fs::path> args)
     if (args.empty() || args.front() == "--help")
     {
         std::cout << "plasfm_photos --output DIR [--focal-px F|auto] [--require-geometric-focal] "
-                     "[--matcher guided-hct|hct] [--masks DIR] [--pairs FILE] [--adaptive] "
+                     "[--matcher guided-hct|hct] [--execution cpu|auto|gpu] [--masks DIR] [--pairs FILE] [--adaptive] "
                      "[--recover-components] [--fixed-intrinsics] [--max-focal-drift FRACTION] "
-                     "[--keypoints-per-mpx N] [--tiepoint-limit N] [--downscale N] IMAGE...\n"
+                     "[--keypoints-per-mpx N] [--tiepoint-limit N] [--downscale N] [--guided-cache-mib N] IMAGE...\n"
+                     "--guided-cache-mib budgets CUDA seed/detail data (default 512, 0 for one pair at a time).\n"
                      "Default: infer a shared focal length from image pairs. Weak motion uses a diagonal prior "
                      "unless --require-geometric-focal is set.\n"
                      "--pairs, track_pair_selected and *_1based fields use one-based image IDs.\n"
@@ -87,6 +89,14 @@ int process(std::span<const fs::path> args)
             options.solver.intrinsicPolicy = IntrinsicPolicy::Fixed;
         else if (arg == "--adaptive")
             options.solver.refineSharedIntrinsics = false;
+        else if (arg == "--execution")
+        {
+            const auto& mode = next();
+            if (mode == "cpu") options.execution = PhotoExecution::Cpu;
+            else if (mode == "auto") options.execution = PhotoExecution::PlaMatrixAuto;
+            else if (mode == "gpu") options.execution = PhotoExecution::PlaMatrixGpu;
+            else throw std::invalid_argument("select --execution cpu, auto or gpu");
+        }
         else if (arg == "--matcher")
         {
             const auto& matcher = next();
@@ -105,6 +115,14 @@ int process(std::span<const fs::path> args)
             options.focalLengthPixels = value == "auto" ? 0 : number<double>(value);
             if (value != "auto" && (!std::isfinite(options.focalLengthPixels) || options.focalLengthPixels <= 0))
                 throw std::invalid_argument("expected a positive focal length or auto");
+        }
+        else if (arg == "--guided-cache-mib")
+        {
+            const auto mib = number<std::size_t>(next());
+            constexpr std::size_t unit = 1024 * 1024;
+            if (mib > std::numeric_limits<std::size_t>::max() / unit)
+                throw std::invalid_argument("guided cache size exceeds addressable memory");
+            options.guidedCacheBytes = mib * unit;
         }
         else if (arg == "--keypoints-per-mpx")
             options.keypointsPerMegapixel = number<std::size_t>(next());
@@ -131,6 +149,12 @@ int process(std::span<const fs::path> args)
               << " images=" << out.features.size() << " pairs=" << out.pairs.size()
               << " stationary=" << out.removedStationary << " masked=" << out.removedByMask
               << " tracks=" << out.input.tracks.size() << '\n';
+    if (options.execution != PhotoExecution::Cpu && !out.featureExecution.empty())
+    {
+        std::cout << "extraction=" << out.featureExecution << " matching=" << out.matchExecution << '\n';
+        if (options.matcher == PhotoMatcher::GuidedHct)
+            std::cout << "guided=" << (out.guidedExecution.empty() ? "skipped" : out.guidedExecution) << '\n';
+    }
     const auto& init = out.calibration;
     if (init.source != FocalSource::Unavailable)
         std::cout << "focal_source=" << tools::focalSource(init.source) << " initial_f_px="

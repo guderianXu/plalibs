@@ -1,7 +1,7 @@
 # PlaSFM
 
 PlaSFM reconstructs sparse structure from photos, verified image matches or
-prebuilt tracks. The optional photo target uses PlaMatch for CPU HCT feature
+prebuilt tracks. The optional photo target uses PlaMatch for CPU or CUDA HCT feature
 extraction and matching. The core uses PlaCamera for geometry, PlaCoordinate
 for coordinate types, PlaMatrix for numerics and PlaBundle for bundle adjustment.
 
@@ -60,6 +60,13 @@ Enable `PLASFM_WITH_PHOTOS=ON` and set `PLASFM_PLAMATCH_SOURCE_DIR` to the
 PlaMatch checkout containing `plamatch/guided_hct.h`, or supply its installed
 CMake package. Link `plasfm::photos` and include `<plasfm/photos.hpp>`.
 The core-only build keeps its four pinned dependencies.
+
+For Guided HCT on CUDA, build PlaMatch with `PLAMATCH_WITH_PLAMATRIX=ON`
+against a CUDA-enabled PlaMatrix that includes `hct_guided.h`. Select
+`PhotoOptions::execution = PhotoExecution::PlaMatrixGpu` or pass
+`--matcher guided-hct --execution gpu`. CPU remains the default.
+The CLI reports the extraction, seed matching and expansion backends.
+See [photo execution options](docs/photo-reconstruction.md) for details.
 
 ```cpp
 std::vector<plasfm::Photo> photos;

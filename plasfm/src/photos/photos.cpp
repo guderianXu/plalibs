@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <list>
 #include <memory>
 #include <set>
 #include <stdexcept>
@@ -80,7 +81,18 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
     const bool guided = options.matcher == PhotoMatcher::GuidedHct;
     if (!guided && options.matcher != PhotoMatcher::Hct)
         throw std::invalid_argument("unknown photo matcher");
+    MatchOptions matching;
+    switch (options.execution)
+    {
+    case PhotoExecution::Cpu: break;
+    case PhotoExecution::PlaMatrixAuto: matching.execution.execution = Execution::PlaMatrixAuto; break;
+    case PhotoExecution::PlaMatrixGpu: matching.execution.execution = Execution::PlaMatrixGpu; break;
+    default: throw std::invalid_argument("unknown photo execution device");
+    }
     GuidedHctBuilder builder;
+    const bool batchGuided = guided && options.execution != PhotoExecution::Cpu;
+    bool keepScene = false;
+    std::size_t capacity = 0, chunkLimit = 1;
     std::vector<GuidedHctIndex> levels;
     std::vector<HctIndex> direct;
     photos::FeatureViews features;
@@ -103,9 +115,21 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
         if (guided)
         {
             GuidedHctOptions extraction;
+            extraction.execution = matching.execution.execution;
             extraction.detailLimit = limit;
             extraction.seedLimit = std::max<std::size_t>(2000, limit / 10);
             extraction.downscale = options.downscale;
+            if (batchGuided)
+            {
+                // Per seed: 64 descriptor bytes, XY, two IDs and one row index.
+                // Each detail row has a descriptor and Int32 source code. Allow
+                // another byte per row for the two target offset tables.
+                const auto imageBytes = 69 * extraction.detailLimit + 96 * extraction.seedLimit;
+                capacity = options.guidedCacheBytes / imageBytes;
+                keepScene = capacity >= images.size();
+                chunkLimit = keepScene ? 16 : std::clamp<std::size_t>(capacity / 2, 1, 16);
+                extraction.preloadDeviceDetail = keepScene;
+            }
             auto& f = levels.emplace_back(builder.extract(gray, extraction));
             features.emplace_back(f.detail);
             output.features.push_back({f.seeds.features().keypoints.size(), f.detail.keypoints.size()});
@@ -113,36 +137,92 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
         else
         {
             HctOptions extraction;
+            extraction.execution = matching.execution;
             extraction.maxKeypoints = limit;
             extraction.downscale = options.downscale;
             auto& index = direct.emplace_back(extractHct(gray, extraction));
             features.emplace_back(index.features());
             output.features.push_back({0, index.features().keypoints.size()});
         }
+        if (i == 0) output.featureExecution = features.back().get().execution;
     }
 
     photos::TrackBuilder tracks(features);
     const auto pairCount = options.candidatePairs ? edges.size() : images.size() * (images.size() - 1) / 2;
-    const auto match = [&](std::size_t a, std::size_t b) {
-        if (!callbacks.report(Stage::TrackConstruction, WorkUnit::PhotoPairs, output.pairs.size(), pairCount) ||
-            !continueAt(0.4 + 0.55 * output.pairs.size() / pairCount))
-            return false;
-        std::size_t seeds = 0;
-        MatchResult pair;
-        if (guided)
-        {
-            auto result = matchGuidedHct(levels[a], levels[b]);
-            seeds = result.seeds.matches.size();
-            pair = std::move(result.expanded);
-        }
+    std::vector<std::array<std::size_t, 2>> pending;
+    pending.reserve(chunkLimit);
+    // Keep recently used endpoints between chunks without changing edge order.
+    // Each chunk has at most capacity distinct endpoints, except the one-pair minimum.
+    std::list<std::size_t> recent;
+    std::vector<std::list<std::size_t>::iterator> slots;
+    if (batchGuided && !keepScene && capacity >= 2) slots.assign(images.size(), recent.end());
+    const auto touch = [&](std::size_t index) {
+        auto& it = slots[index];
+        if (it != recent.end())
+            recent.splice(recent.begin(), recent, it);
         else
-            pair = matchHct(direct[a], direct[b]);
-        const auto& matches = pair.matches;
-        const bool accepted = matches.size() >= 10;
-        output.pairs.push_back({a + 1, b + 1, seeds, pair.beforeLocalFilter, accepted ? matches.size() : 0});
-        if (accepted)
-            tracks.connect(a, b, matches);
+        {
+            if (recent.size() == capacity)
+            {
+                const auto old = recent.back();
+                levels[old].clearDeviceCache();
+                slots[old] = recent.end();
+                recent.pop_back();
+            }
+            recent.push_front(index);
+            it = recent.begin();
+        }
+    };
+    const auto reportPair = [&] {
+        return callbacks.report(Stage::TrackConstruction, WorkUnit::PhotoPairs, output.pairs.size(), pairCount) &&
+               continueAt(0.4 + 0.55 * output.pairs.size() / pairCount);
+    };
+    const auto flush = [&] {
+        if (pending.empty()) return true;
+        if (!reportPair()) return false;
+        if (!slots.empty())
+            for (const auto& edge : pending)
+                for (auto index : edge) touch(index);
+        std::vector<GuidedHctResult> batch;
+        if (batchGuided) batch = matchGuidedHctBatch(levels, pending, matching);
+        for (std::size_t i = 0; i < pending.size(); ++i)
+        {
+            if (i && !reportPair()) return false;
+            const auto [a, b] = pending[i];
+            std::size_t seeds = 0;
+            MatchResult pair;
+            if (guided)
+            {
+                auto result = batchGuided ? std::move(batch[i]) : matchGuidedHct(levels[a], levels[b], matching);
+                if (output.pairs.empty()) output.matchExecution = result.seeds.execution;
+                if (output.guidedExecution.empty() && result.seeds.matches.size() >= 10 &&
+                    !levels[a].detail.keypoints.empty() && !levels[b].detail.keypoints.empty())
+                    output.guidedExecution = result.expanded.execution;
+                seeds = result.seeds.matches.size();
+                pair = std::move(result.expanded);
+            }
+            else
+            {
+                pair = matchHct(direct[a], direct[b], matching);
+                if (output.pairs.empty()) output.matchExecution = pair.execution;
+            }
+            const auto& matches = pair.matches;
+            const bool accepted = matches.size() >= 10;
+            output.pairs.push_back({a + 1, b + 1, seeds, pair.beforeLocalFilter, accepted ? matches.size() : 0});
+            if (accepted) tracks.connect(a, b, matches);
+        }
+        if (batchGuided && capacity < 2)
+            for (const auto& [a, b] : pending)
+            {
+                levels[a].clearDeviceCache();
+                levels[b].clearDeviceCache();
+            }
+        pending.clear();
         return true;
+    };
+    const auto match = [&](std::size_t a, std::size_t b) {
+        pending.push_back({a, b});
+        return pending.size() < chunkLimit || flush();
     };
     if (options.candidatePairs)
     {
@@ -157,6 +237,9 @@ bool makeTracks(std::span<const Photo> images, const PhotoOptions& options, cons
                 if (!match(a, b))
                     return false;
     }
+    if (!flush()) return false;
+    if (batchGuided)
+        for (const auto& image : levels) image.clearDeviceCache();
     if (!callbacks.report(Stage::TrackConstruction, WorkUnit::PhotoPairs, pairCount, pairCount) || !continueAt(0.95))
         return false;
     tracks.finish(images, options, output);

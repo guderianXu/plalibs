@@ -4,6 +4,7 @@
 
 #include <filesystem>
 #include <span>
+#include <string>
 
 namespace plasfm
 {
@@ -13,6 +14,9 @@ enum class PhotoMatcher
     GuidedHct, ///< Scale-ranked seed matches guide a second, local Hamming search.
     Hct,       ///< Single-pass PlaMatch HCT with canonical detector identities.
 };
+
+/// Execution device for feature extraction and pair matching only.
+enum class PhotoExecution { Cpu, PlaMatrixAuto, PlaMatrixGpu };
 
 struct Photo
 {
@@ -41,6 +45,10 @@ struct PhotoOptions
     /** Optional undirected matching graph. One-based IDs in photo order.
      * Duplicate edges are coalesced. An explicitly empty graph is invalid. */
     std::optional<std::vector<std::array<EntityId, 2>>> candidatePairs;
+    PhotoExecution execution = PhotoExecution::Cpu;
+    /// Soft CUDA seed/detail payload budget. At least one image pair must fit.
+    /// Zero disables reuse across batches. Temporary workspaces are separate.
+    std::size_t guidedCacheBytes = 512ULL * 1024 * 1024;
 };
 
 /** Initialization evidence, separate from the optimized camera models.
@@ -78,6 +86,9 @@ struct PhotoResult
     std::size_t removedByMask = 0;
     Result reconstruction;
     PhotoCalibration calibration;
+    std::string featureExecution; ///< Actual PlaMatch extraction backend, empty before the first image.
+    std::string matchExecution;   ///< Actual seed or direct matching backend, empty before the first pair.
+    std::string guidedExecution;  ///< First guided expansion backend, empty if all pairs skipped expansion.
 };
 
 /** Reconstruct same-size global-shutter frames with one shared calibration.

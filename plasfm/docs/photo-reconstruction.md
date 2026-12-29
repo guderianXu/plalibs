@@ -1,5 +1,23 @@
 # 从照片重建并与 Metashape 比较
 
+## 在 CUDA 上运行引导 HCT
+
+使用同一版本的 PlaLibs 源码，配置照片目标时开启 `PLASFM_WITH_PHOTOS`、`PLAMATCH_WITH_PLAMATRIX` 和 `PLAMATRIX_WITH_CUDA`，将 `PLASFM_PLA_ROOT` 设为 PlaLibs 根目录，`PLASFM_PLAMATCH_SOURCE_DIR` 指向其中的 `plamatch`。若使用安装包，需重建并安装含 `hct_guided.h` 的 PlaMatrix 和启用该后端的 PlaMatch，再构建 PlaSFM。`PLASFM_TEST_REQUIRE_GPU=ON` 会在照片测试中加入六张照片的 CUDA 重建检查。
+
+```powershell
+plasfm_photos --matcher guided-hct --execution gpu --focal-px 700 --output result @photos
+```
+
+示例中的 `$photos` 是按顺序排列的照片路径数组，700 px 为下文六张样片的初值。默认 `--execution cpu`，`auto` 使用 PlaMatrix 默认设备。指定 `gpu` 时，缺少 CUDA 支持会报错。C++ 可将 `PhotoOptions::execution` 设为 `PhotoExecution::PlaMatrixGpu`。`PhotoResult` 的 `featureExecution`、`matchExecution`、`guidedExecution` 分别记录特征提取、种子或普通匹配和首次引导扩展使用的后端。所有像对都未进入扩展时，最后一项为空。
+
+设备选择仅作用于特征与匹配阶段。种子使用 GPU 精确检索，可能与 CPU 有限预算搜索选出不同的匹配。CUDA 根据网格统计预测位置并生成同极性候选区间。CPU 保留按顺序累加种子、等距消歧、单应估计和双向去重。命令行的设备选项不会切换后续成轨和重建求解器。
+
+### 多张影像和显存预算
+
+引导匹配的 Tensor 路径按既定像对顺序分批运行，每批至多 16 对。用 `--guided-cache-mib 512` 或 `PhotoOptions::guidedCacheBytes` 调整种子与细节缓存的软预算。命令行单位为 MiB，C++ 单位为字节。默认 512 MiB。每图按种子上限 × 96 字节加细节上限 × 69 字节估算，包含网格编号及网格偏移的估计值。全场景可容纳时从一次 CUDA 提取中同时预装两层描述子和查询元数据。超出时按需载入，优先淘汰最近最少使用的影像。设为 0 时一次处理一个像对，完成后释放缓存。
+
+预算只覆盖索引数据，至少要能容纳当前一个像对。金字塔、算子工作区、CUDA 上下文和分配器空闲块另占显存。大图的 CUDA 预装阶段会临时提高私有内存池的空闲页释放阈值，最多 2 GiB。提取后恢复阈值，下一次同步时可归还多余页。成轨前释放匹配缓存。可配合 `--pairs` 限制像对数量。成轨、匹配统计及回调沿用原始边顺序，回调取消在批结果交付时检查。
+
 ## 限制照片匹配的连接图
 
 默认遍历全部无序像对。大数据可传入 `PhotoOptions::candidatePairs` 或 CLI 的 `--pairs FILE`。文件每行两个由空白分隔的影像 ID，按命令行照片顺序从 1 开始。允许空行和 `#` 注释。重复边和反向边合并，每个无序像对只匹配一次。显式空图、自环和越界 ID 会在提取前返回 `InvalidInput`。

@@ -65,6 +65,8 @@ int main(int argc, char** argv)
     const bool perturbed = std::string(argv[2]) == "perturbed";
     const bool automatic = std::string(argv[2]) == "auto";
     const bool strict = std::string(argv[2]) == "strict";
+    const bool window = std::string(argv[2]) == "window";
+    const bool gpu = window || std::string(argv[2]) == "gpu";
     auto photos = scene(argv[1], masked);
     PhotoOptions options;
     options.requireGeometricFocal = strict;
@@ -73,6 +75,10 @@ int main(int argc, char** argv)
     options.solver.refineSharedIntrinsics = !masked;
     if (ordinary)
         options.matcher = PhotoMatcher::Hct;
+    if (gpu)
+        options.execution = PhotoExecution::PlaMatrixGpu;
+    if (window)
+        options.guidedCacheBytes = 2 * 1024 * 1024; // Two pairs per batch and a final partial batch.
     assert(runPhotos({}, options).reconstruction.status == Status::InvalidInput);
     PhotoOptions negative;
     negative.focalLengthPixels = -1;
@@ -116,6 +122,20 @@ int main(int argc, char** argv)
         return 0;
     }
     const auto out = runPhotos(photos, options);
+    if (gpu)
+    {
+        assert(out.featureExecution.starts_with("plamatrix:cuda:"));
+        assert(out.matchExecution.starts_with("plamatrix:cuda:"));
+        assert(out.guidedExecution.starts_with("plamatrix:cuda:"));
+        assert(out.features.size() == 6 && out.pairs.size() == 15);
+        for (const auto& f : out.features) assert(f.seeds == 2000 && f.detail == 3840);
+        assert(out.input.tracks.size() > 1500 && out.reconstruction.succeeded());
+        assert(out.reconstruction.quality.registeredCameras == 6);
+        assert(out.reconstruction.points.size() > 800);
+        tools::exportPhotos(argv[3], out);
+        return 0;
+    }
+    assert(out.featureExecution == "cpu" && out.matchExecution == "cpu");
     if (automatic || strict)
     {
         assert(out.calibration.source == FocalSource::DiagonalPrior);

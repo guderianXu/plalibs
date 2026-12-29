@@ -16,7 +16,7 @@
 | 带类型坐标框架和刚体变换 | `placoordinate::types` | 已验证 | `placamera` 的公开类型直接引用该库 |
 | 矩阵、SVD、Schur 和数值后端 | `plamatrix::plamatrix` | 已验证 | 作为 `plasfm` 的私有数值依赖；公共头文件不暴露其实现类型 |
 | BA 问题、轨迹、约束和求解器 | `plabundle::plabundle` | 已验证（安装前缀） | 已通过安装前缀的 target 编译链接 |
-| 照片解码、HCT 特征与匹配 | `PlaMatch::plamatch` | 可选，已验证 | `plasfm::photos` 支持 CPU 引导 HCT 和普通 HCT。核心库可单独构建 |
+| 照片解码、HCT 特征与匹配 | `PlaMatch::plamatch` | 可选，已验证 | `plasfm::photos` 支持引导 HCT 和普通 HCT，默认用 CPU，可指定 CUDA 提取和匹配。核心库可单独构建 |
 | 照片自动标定 | `plasfm::photos` + PlaMatch + PlaBundle | 可选，已验证 | 稳健基础矩阵、焦距可观测性检查、逆深度精化与分阶段共享标定。可拒绝几何约束不足的输入 |
 | 帧式 BA 的 perspective/fisheye/equidistant/equisolid 支持 | `plabundle` | 已验证 | 仍需建立和当前 SfM 阶段的结果差分 |
 | 线阵 BA | `plabundle::linescan` | 待加入差分测试 | 依赖库已有独立路径 |

@@ -12,7 +12,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(PLASFM_BUILD_TESTS "Build PlaSFM tests" ${BUILD_TESTING})
 option(PLASFM_WITH_PHOTOS "Build the optional PlaMatch HCT photo pipeline and CLI" OFF)
-set(PLASFM_PLAMATCH_SOURCE_DIR "" CACHE PATH "PlaMatch sources with CPU guided HCT (or use find_package)")
+option(PLASFM_TEST_REQUIRE_GPU "Exercise Guided HCT on CUDA in the six-photo integration test" OFF)
+set(PLASFM_PLAMATCH_SOURCE_DIR "" CACHE PATH "PlaMatch sources with guided HCT (or use find_package)")
 set(PLASFM_PLA_ROOT "" CACHE PATH
     "Optional PlaScan third-party root containing placamera, plabundle, plamatrix and placoordinate")
 set(_plasfm_install_default ON)
@@ -294,6 +295,12 @@ if(PLASFM_BUILD_TESTS)
             "${CMAKE_CURRENT_BINARY_DIR}/photo-cases")
         add_executable(plasfm_photos_test tests/photos_test.cpp tools/photo_export.cpp)
         target_link_libraries(plasfm_photos_test PRIVATE plasfm::photos)
+        if(PLASFM_TEST_REQUIRE_GPU)
+            add_test(NAME plasfm_photos_guided_gpu COMMAND plasfm_photos_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" gpu "${CMAKE_CURRENT_BINARY_DIR}/photos-gpu")
+            add_test(NAME plasfm_photos_guided_window COMMAND plasfm_photos_test
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" window "${CMAKE_CURRENT_BINARY_DIR}/photos-window")
+        endif()
         foreach(mode IN ITEMS hct perturbed strict graph)
             add_test(NAME plasfm_photos_${mode} COMMAND plasfm_photos_test
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/six_photos" ${mode} "${CMAKE_CURRENT_BINARY_DIR}/photos-${mode}")
